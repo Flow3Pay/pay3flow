@@ -130,14 +130,14 @@ impl Role {
 ///
 /// Everscale is only ever the EVER leg; it is not a stablecoin network in this
 /// product, so a caller that asks for it as a USD destination is rejected.
-/// The stablecoin payer must be on an EVM network we can sign for. The payout
-/// side may be the same network or any network reachable through NEAR Intents;
-/// non-EVM sources keep the legacy direct/routed path.
-pub(crate) fn evm_temp_source(send_chain_usd: &str) -> Result<Option<Chain>> {
+/// Any chain we can sign for (EVM, Solana, NEAR, TON, Tron, Aptos) may be a
+/// stablecoin source. The payout side may be the same network or any network
+/// reachable through NEAR Intents.
+pub(crate) fn temp_source(send_chain_usd: &str) -> Result<Option<Chain>> {
     let Ok(send) = Chain::parse(send_chain_usd) else {
         return Ok(None);
     };
-    Ok(send.is_evm().then_some(send))
+    Ok(Some(send))
 }
 
 /// The concrete wallet set Accept creates for one deal.
@@ -149,15 +149,12 @@ pub(crate) fn plan(
     payer_network: &str,
     payout_network: &str,
 ) -> Result<Option<Vec<(Role, Chain)>>> {
-    let Some(send) = evm_temp_source(payer_network)? else {
+    let Some(send) = temp_source(payer_network)? else {
         return Ok(None);
     };
     let Ok(get) = Chain::parse(payout_network) else {
         return Ok(None);
     };
-    if !get.is_evm() {
-        return Ok(None);
-    }
     let mut wallets = vec![(Role::Ever, Chain::Everscale)];
     if get == send {
         wallets.push((Role::Usd, send));
@@ -705,12 +702,14 @@ mod tests {
     }
 
     #[test]
-    fn only_evm_sources_use_temporary_wallets() {
-        assert_eq!(evm_temp_source("ethereum").unwrap(), Some(Chain::Ethereum));
-        assert_eq!(evm_temp_source("polygon").unwrap(), Some(Chain::PolygonPos));
-        assert_eq!(evm_temp_source("base").unwrap(), None);
-        assert_eq!(evm_temp_source("tron").unwrap(), None);
-        assert_eq!(evm_temp_source("solana").unwrap(), None);
+    fn any_supported_chain_can_be_a_temp_source() {
+        assert_eq!(temp_source("ethereum").unwrap(), Some(Chain::Ethereum));
+        assert_eq!(temp_source("polygon").unwrap(), Some(Chain::PolygonPos));
+        assert_eq!(temp_source("tron").unwrap(), Some(Chain::Tron));
+        assert_eq!(temp_source("solana").unwrap(), Some(Chain::Solana));
+        assert_eq!(temp_source("near").unwrap(), Some(Chain::Near));
+        assert_eq!(temp_source("ton").unwrap(), Some(Chain::Ton));
+        assert_eq!(temp_source("base").unwrap(), None);
     }
 
     #[test]
@@ -736,8 +735,8 @@ mod tests {
                 (Role::Usd, Chain::PolygonPos)
             ]
         );
-        assert!(plan("tron", "avalanche-c").unwrap().is_none());
-        assert!(plan("ethereum", "tron").unwrap().is_none());
+        assert!(plan("base", "ethereum").unwrap().is_none());
+        assert!(plan("ethereum", "base").unwrap().is_none());
     }
 
     #[test]
@@ -754,12 +753,9 @@ mod tests {
             plan("ethereum", "ethereum").unwrap().unwrap(),
             vec![(Role::Ever, Chain::Everscale), (Role::Usd, Chain::Ethereum)]
         );
-        // A payout network without a verified temp signer stays non-custodial.
+        // An unknown chain stays non-custodial.
         assert!(plan("ethereum", "base").unwrap().is_none());
-        assert!(plan("ethereum", "near").unwrap().is_none());
-        // A non-EVM payer keeps the legacy flow.
-        assert!(plan("tron", "ethereum").unwrap().is_none());
-        assert!(plan("solana", "solana").unwrap().is_none());
+        assert!(plan("base", "ethereum").unwrap().is_none());
     }
 
     #[test]
