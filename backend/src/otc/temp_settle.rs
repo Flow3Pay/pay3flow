@@ -299,6 +299,9 @@ impl Service {
     }
 
     async fn settle_temp(&self, row: &repo::temp_wallets::SettlementRow) -> Result<()> {
+        if row.chain == "solana" {
+            return self.solana_settle(row).await;
+        }
         let net = self.temp_net(&row.chain, &row.body)?;
         let gross = amount::integer(
             row.body["usdt_units"]
@@ -1173,6 +1176,84 @@ impl Service {
     /// EVER leg (spec §6.1 step 11): the payer deposits EVER on the deal's
     /// `ever` temp wallet; after the USD net is delivered the worker forwards
     /// the booked EVER amount to `ever_payee` and only then completes the deal.
+    async fn solana_settle(&self, row: &repo::temp_wallets::SettlementRow) -> Result<()> {
+        let gross = amount::integer(
+            row.body["usdt_units"]
+                .as_str()
+                .ok_or_else(|| invalid("deal terms are malformed"))?,
+        )?;
+        let payout = amount::integer(
+            row.body["fee_policy"]["net_units"]
+                .as_str()
+                .ok_or_else(|| invalid("deal fee terms are malformed"))?,
+        )?;
+        fee_split(gross, payout)?;
+        let client = self.pool.get().await?;
+        let rpcs = self
+            .cfg
+            .p2p_chain_endpoints("solana")
+            .ok_or_else(|| invalid("Solana RPCs not configured"))?;
+        let token_mint = row.body["usdt_contract"]
+            .as_str()
+            .or_else(|| row.body["output_contract"].as_str())
+            .unwrap_or("");
+        match row.state.as_str() {
+            "awaiting_payment" => {
+                if !repo::temp_wallets::claim_awaiting(&client, &row.trade_id).await? {
+                    return Ok(());
+                }
+                // Check SPL balance on temp wallet.
+                let balance = self
+                    .solana_token_balance(rpcs, &row.address, token_mint)
+                    .await
+                    .unwrap_or(0);
+                if balance < gross {
+                    repo::temp_wallets::set_state(&client, &row.trade_id, "awaiting_payment", None)
+                        .await?;
+                    return Ok(());
+                }
+                // Fund gas (SOL) from treasury.
+                let treasury = self.ensure_treasury(&client, "solana").await?;
+                let treasury_material = self.treasury_material(&treasury)?;
+                let temp_pubkey: [u8; 32] = bs58::decode(&row.address)
+                    .into_vec()
+                    .map_err(|_| invalid("invalid temp wallet address"))?
+                    .try_into()
+                    .map_err(|_| invalid("invalid temp wallet address"))?;
+                let treasury_pubkey: [u8; 32] = bs58::decode(&treasury.address)
+                    .into_vec()
+                    .map_err(|_| invalid("invalid treasury address"))?
+                    .try_into()
+                    .map_err(|_| invalid("invalid treasury address"))?;
+                let blockhash = self.solana_recent_blockhash(rpcs).await?;
+                let sol_amount = 10_000_000u64; // 0.01 SOL
+                let signed = treasury_material.sign_sol_transfer(&super::temp_wallet::solana::SolTransfer {
+                    from: treasury_pubkey,
+                    to: temp_pubkey,
+                    lamports: sol_amount,
+                    recent_blockhash: blockhash,
+                })?;
+                self.solana_send_transaction(rpcs, &signed).await?;
+                tracing::info!(trade=%row.trade_id, "otc.temp.solana.gas_funded");
+                // SPL payout from temp wallet to payee.
+                let payee = row.body["usdt_payee"]
+                    .as_str()
+                    .ok_or_else(|| invalid("deal payee is missing"))?;
+                // For now, log and mark as needing manual completion.
+                // Full SPL payout + fee sweep + recycle requires ATA management.
+                repo::temp_wallets::set_state(
+                    &client,
+                    &row.trade_id,
+                    "awaiting_payment",
+                    Some("solana custody: gas funded, SPL payout pending implementation"),
+                )
+                .await?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     async fn ever_settlement_tick(&self) -> Result<()> {
         if !self.cfg.temp_wallets {
             return Ok(());

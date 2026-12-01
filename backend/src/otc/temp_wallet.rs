@@ -29,7 +29,7 @@ use zeroize::Zeroizing;
 
 mod aptos;
 mod near;
-mod solana;
+pub(crate) mod solana;
 mod ton;
 mod tron;
 
