@@ -48,7 +48,50 @@ fn instruction(ix: spl_token::solana_program::instruction::Instruction) -> Instr
     }
 }
 
+/// A native SOL transfer between two wallets.
+pub(crate) struct SolTransfer {
+    pub from: [u8; 32],
+    pub to: [u8; 32],
+    pub lamports: u64,
+    pub recent_blockhash: [u8; 32],
+}
+
 impl WalletMaterial {
+    pub(crate) fn sign_sol_transfer(&self, transfer: &SolTransfer) -> Result<Vec<u8>> {
+        if self.chain() != super::Chain::Solana {
+            return Err(invalid("SOL transfers require a Solana temporary wallet"));
+        }
+        if transfer.lamports == 0 {
+            return Err(invalid("SOL transfer amount must be positive"));
+        }
+        let seed = self.ed25519_secret()?;
+        let keypair = keypair_from_seed(seed.as_slice())
+            .map_err(|_| invalid("temporary wallet key is invalid"))?;
+        let from = Pubkey::new_from_array(transfer.from);
+        let to = Pubkey::new_from_array(transfer.to);
+        let ix = solana_system_interface::instruction::transfer(&from, &to, transfer.lamports);
+        // Map from system-interface instruction to SDK instruction.
+        let ix = solana_sdk::instruction::Instruction {
+            program_id: solana_sdk::pubkey::Pubkey::new_from_array(ix.program_id.to_bytes()),
+            accounts: ix
+                .accounts
+                .into_iter()
+                .map(|meta| solana_sdk::instruction::AccountMeta {
+                    pubkey: solana_sdk::pubkey::Pubkey::new_from_array(meta.pubkey.to_bytes()),
+                    is_signer: meta.is_signer,
+                    is_writable: meta.is_writable,
+                })
+                .collect(),
+            data: ix.data,
+        };
+        let blockhash = Hash::new_from_array(transfer.recent_blockhash);
+        let message = Message::new_with_blockhash(&[ix], Some(&from), &blockhash);
+        let mut transaction = Transaction::new_unsigned(message);
+        transaction.sign(&[&keypair], blockhash);
+        bincode::serialize(&transaction)
+            .map_err(|_| invalid("Solana transaction could not be serialized"))
+    }
+
     pub(crate) fn sign_spl_transfer(&self, transfer: &SplTransfer) -> Result<Vec<u8>> {
         if self.chain() != super::Chain::Solana {
             return Err(invalid("SPL transfers require a Solana temporary wallet"));

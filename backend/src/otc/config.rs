@@ -366,6 +366,15 @@ impl Config {
                 networks.push(network.to_string());
             }
         }
+        // Non-EVM custody chains (Solana first).
+        for network in ["solana"] {
+            if self
+                .p2p_chain_endpoints(network)
+                .is_some_and(|endpoints| endpoints.len() >= 2)
+            {
+                networks.push(network.to_string());
+            }
+        }
         networks
     }
 }

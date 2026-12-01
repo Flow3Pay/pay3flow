@@ -197,6 +197,99 @@ impl Service {
         Err(last.unwrap_or_else(|| invalid("Solana balance read failed")))
     }
 
+    /// Broadcasts a serialized Solana transaction. Returns the signature.
+    pub(crate) async fn solana_send_transaction(
+        &self,
+        endpoints: &[String],
+        signed_tx: &[u8],
+    ) -> Result<String> {
+        use base64::Engine;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(signed_tx);
+        let mut last = None;
+        for endpoint in endpoints.iter().take(2) {
+            match self
+                .solana_read(
+                    endpoint,
+                    "sendTransaction",
+                    json!([encoded, {"encoding": "base64", "preflightCommitment": "finalized"}]),
+                )
+                .await
+            {
+                Ok(value) => {
+                    if let Some(sig) = value.as_str() {
+                        return Ok(sig.to_string());
+                    }
+                    return Err(invalid("Solana sendTransaction returned no signature"));
+                }
+                Err(error) => last = Some(error),
+            }
+        }
+        Err(last.unwrap_or_else(|| invalid("Solana broadcast failed")))
+    }
+
+    /// Fetches the latest finalized blockhash for signing.
+    pub(crate) async fn solana_recent_blockhash(
+        &self,
+        endpoints: &[String],
+    ) -> Result<[u8; 32]> {
+        let mut last = None;
+        for endpoint in endpoints.iter().take(2) {
+            match self
+                .solana_read(
+                    endpoint,
+                    "getLatestBlockhash",
+                    json!([{"commitment": "finalized"}]),
+                )
+                .await
+            {
+                Ok(value) => {
+                    let hash_str = value["value"]["blockhash"]
+                        .as_str()
+                        .ok_or_else(|| invalid("Solana blockhash missing"))?;
+                    let bytes = bs58::decode(hash_str)
+                        .into_vec()
+                        .map_err(|_| invalid("invalid Solana blockhash"))?;
+                    if bytes.len() != 32 {
+                        return Err(invalid("Solana blockhash has wrong length"));
+                    }
+                    let mut arr = [0u8; 32];
+                    arr.copy_from_slice(&bytes);
+                    return Ok(arr);
+                }
+                Err(error) => last = Some(error),
+            }
+        }
+        Err(last.unwrap_or_else(|| invalid("Solana blockhash fetch failed")))
+    }
+
+    /// Reads native SOL balance (in lamports).
+    pub(crate) async fn solana_native_balance(
+        &self,
+        endpoints: &[String],
+        owner: &str,
+    ) -> Result<u128> {
+        let mut last = None;
+        for endpoint in endpoints.iter().take(2) {
+            match self
+                .solana_read(
+                    endpoint,
+                    "getBalance",
+                    json!([owner, {"commitment": "finalized"}]),
+                )
+                .await
+            {
+                Ok(value) => {
+                    let lamports = value["value"]
+                        .as_u64()
+                        .ok_or_else(|| invalid("Solana balance missing"))?;
+                    return Ok(u128::from(lamports));
+                }
+                Err(error) => last = Some(error),
+            }
+        }
+        Err(last.unwrap_or_else(|| invalid("Solana native balance read failed")))
+    }
+
     pub(crate) async fn solana_evidence(
         &self,
         reference: &str,

@@ -25,7 +25,7 @@ impl Service {
         if !self.cfg.temp_wallets {
             return json!({"enabled": false, "networks": {}});
         }
-        let networks = ["ethereum", "polygon-pos", "avalanche-c"];
+        let networks = ["ethereum", "polygon-pos", "avalanche-c", "solana"];
         let client = match self.pool.get().await {
             Ok(client) => client,
             Err(error) => {
@@ -40,7 +40,14 @@ impl Service {
         let reserve = amount::units(&self.cfg.temp_gas_reserve, 18).unwrap_or(u128::MAX);
         let threshold = reserve.saturating_mul(2);
         for chain in networks {
-            let Some(rpcs) = self.cfg.p2p_evm_rpcs(chain).filter(|rpcs| rpcs.len() >= 2) else {
+            // Non-EVM chains use p2p_chain_rpcs, not p2p_evm_rpcs.
+            let is_evm = chain != "solana" && chain != "near" && chain != "ton";
+            let rpcs = if is_evm {
+                self.cfg.p2p_evm_rpcs(chain)
+            } else {
+                self.cfg.p2p_chain_endpoints(chain)
+            };
+            let Some(rpcs) = rpcs.filter(|rpcs| rpcs.len() >= 2) else {
                 status.insert(
                     chain.to_string(),
                     json!({"ready": false, "reason": "two independent RPC endpoints are not configured"}),
@@ -64,6 +71,39 @@ impl Service {
                     continue;
                 }
             };
+            // Solana readiness: check native SOL balance.
+            if chain == "solana" {
+                let reading = self
+                    .solana_native_balance(&rpcs, &treasury.address)
+                    .await;
+                match reading {
+                    Ok(balance) => {
+                        let required = 1_000_000_000u128; // 1 SOL in lamports
+                        status.insert(
+                            chain.to_string(),
+                            json!({
+                                "ready": balance >= required,
+                                "treasury_gas_ready": balance >= required,
+                                "treasury_address": treasury.address,
+                                "native_balance_lamports": balance.to_string(),
+                                "required_native_balance_lamports": required.to_string(),
+                                "reason": if balance < required {
+                                    json!("treasury SOL balance below reserve")
+                                } else {
+                                    Value::Null
+                                },
+                            }),
+                        );
+                    }
+                    Err(error) => {
+                        status.insert(
+                            chain.to_string(),
+                            json!({"ready": false, "treasury_address": treasury.address, "reason": format!("Solana RPC readiness check failed: {error}")}),
+                        );
+                    }
+                }
+                continue;
+            }
             let net = super::chain::EvmNet {
                 rpcs: rpcs.to_vec(),
                 chain_id: super::config::evm_chain_id(chain).unwrap_or_default(),
@@ -1012,6 +1052,25 @@ impl Service {
     /// deal wallet and still pay its own transactions. This keeps a new deal
     /// from parking in `awaiting_payment` for lack of gas.
     pub(crate) async fn temp_treasury_gas_preflight(&self, chain: &str) -> Result<()> {
+        // Non-EVM chains: verify treasury exists and has native gas.
+        if chain == "solana" {
+            let rpcs = self
+                .cfg
+                .p2p_chain_endpoints(chain)
+                .filter(|endpoints| endpoints.len() >= 2)
+                .ok_or_else(|| invalid("two independent Solana endpoints are required"))?;
+            let client = self.pool.get().await?;
+            let treasury = self.ensure_treasury(&client, chain).await?;
+            let balance = self.solana_native_balance(rpcs, &treasury.address).await?;
+            let required = 1_000_000_000u128; // 1 SOL
+            if balance < required {
+                return Err(super::error::Error::Conflict(format!(
+                    "the {chain} treasury {} holds {} lamports but needs {}; fund it before accepting",
+                    treasury.address, balance, required
+                )));
+            }
+            return Ok(());
+        }
         let chain_id = super::config::evm_chain_id(chain)
             .ok_or_else(|| invalid("temporary wallet network is not EVM"))?;
         let rpcs = self
@@ -1051,6 +1110,25 @@ impl Service {
         token: &str,
         payout: u128,
     ) -> Result<()> {
+        if chain == "solana" {
+            // Solana: check SOL gas balance only (token fronting not yet implemented).
+            let rpcs = self
+                .cfg
+                .p2p_chain_endpoints(chain)
+                .filter(|endpoints| endpoints.len() >= 2)
+                .ok_or_else(|| invalid("two independent Solana endpoints are required"))?;
+            let client = self.pool.get().await?;
+            let treasury = self.ensure_treasury(&client, chain).await?;
+            let balance = self.solana_native_balance(rpcs, &treasury.address).await?;
+            let required = 1_000_000_000u128;
+            if balance < required {
+                return Err(super::error::Error::Conflict(format!(
+                    "the {chain} treasury {} needs native gas before accepting same-network deals",
+                    treasury.address
+                )));
+            }
+            return Ok(());
+        }
         let chain_id = super::config::evm_chain_id(chain)
             .ok_or_else(|| invalid("temporary wallet network is not EVM"))?;
         let rpcs = self
