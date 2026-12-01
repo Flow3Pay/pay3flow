@@ -47,14 +47,14 @@ pub(crate) fn minimum_stablecoin_units(network: &str, leg: StablecoinLeg) -> u12
     }
 }
 
-/// Minimum stablecoin value accepted by the OTC P2P product, in six-decimal
-/// units. Per-network technical route minimums may raise this floor.
-pub(crate) const P2P_PRODUCT_MIN_STABLECOIN_UNITS: u128 = 30_000_000;
-
-/// Effective minimum for a P2P deal: the product floor or technical route
-/// minimum, whichever is larger.
-pub(crate) fn required_stablecoin_units(network: &str, leg: StablecoinLeg) -> u128 {
-    P2P_PRODUCT_MIN_STABLECOIN_UNITS.max(minimum_stablecoin_units(network, leg))
+/// Effective minimum for a P2P deal: the operator-configured `min_usdt` floor
+/// or the technical route minimum, whichever is larger.
+pub(crate) fn required_stablecoin_units(
+    min_usdt_units: u128,
+    network: &str,
+    leg: StablecoinLeg,
+) -> u128 {
+    min_usdt_units.max(minimum_stablecoin_units(network, leg))
 }
 
 /// Fixed fee charged when the stablecoin is delivered on `network`, in
@@ -157,6 +157,9 @@ pub(crate) struct Config {
     pub usdt_wallet: String,
     pub ever_gas_reserve: String,
     pub eth_gas_reserve: String,
+    /// Minimum stablecoin amount for P2P offers and desk RFQs, in USDT units.
+    /// Per-network technical route minimums may raise this floor. Defaults to
+    /// `"30"`.
     pub min_usdt: String,
     pub max_usdt: String,
     pub quote_seconds: u32,
@@ -469,6 +472,12 @@ fn valid_fee_recipient(network: &str, address: &str) -> bool {
 }
 
 impl Config {
+    /// Operator-configured minimum stablecoin amount for P2P offers and desk
+    /// RFQs, in six-decimal units.
+    pub(crate) fn min_stablecoin_units(&self) -> Result<u128> {
+        super::amount::units(&self.min_usdt, 6)
+    }
+
     pub fn validate(&self) -> Result<()> {
         if let Some(policy) = &self.escrow {
             policy.validate()?;
@@ -511,7 +520,7 @@ impl Config {
             return Err(invalid("invalid OTC route policy"));
         }
 
-        let min = super::amount::units(&self.min_usdt, 6)?;
+        let min = self.min_stablecoin_units()?;
         if min > super::amount::units(&self.max_usdt, 6)? {
             return Err(invalid("invalid OTC trade limits"));
         }

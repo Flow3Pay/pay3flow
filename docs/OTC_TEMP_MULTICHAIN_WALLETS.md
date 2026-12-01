@@ -106,9 +106,9 @@ Aliases when accepting config/UI input: `polygon` → `polygon-pos`,
 
 ### 3.1 P2P product minimum
 
-The P2P product minimum is **30 USDT/USDC**. Per-network technical route
-minimums can raise this floor. Private desk RFQs retain their separately
-configured `min_usdt` minimum.
+The P2P product minimum is the operator-configured `min_usdt` (default
+`"30"` USDT/USDC). Per-network technical route minimums can raise this floor.
+Private desk RFQs use the same configured minimum.
 
 ### 3.2 Technical Intents floors
 
@@ -121,7 +121,7 @@ and technical minimum.
 Effective rule:
 
 ```text
-required = max(30 USDT product floor, network/leg Intents technical floor)
+required = max(configured min_usdt, network/leg Intents technical floor)
 ```
 
 ### 3.3 Service fee
@@ -562,7 +562,8 @@ defined verification path before marking funded.
 
 ### Phase A — Spec locked (this doc)
 
-- [x] Product rules: $30 floor, 2/3 wallets, 3% withhold, dust recycle
+- [x] Product rules: configurable `min_usdt` floor, 2/3 wallets, 3% withhold,
+      dust recycle
 - [x] Custody + salt encryption described
 - [x] Cross-chain and same-chain paths described
 
@@ -628,7 +629,8 @@ defined verification path before marking funded.
 
 ### Phase F — P2P amount floors + docs/API
 
-- [x] Enforce a $30 P2P product floor alongside technical Intents floors
+- [x] Enforce the configurable `min_usdt` P2P product floor alongside technical
+      Intents floors
 - [x] Expose the product floor as `min_stablecoin_amount`; expose technical
       route floors via `swap_minimums`
 - [x] Update `otc-service.md` and `OTC_MULTI_CHAIN_REQUIREMENTS.md`; the assets
@@ -769,5 +771,5 @@ When behavior ships, keep this file as the behavioral source of truth for temp
 wallets. Narrower API field lists belong in OpenAPI; step-by-step incident and
 secrets handling belongs in
 [`otc-temp-wallet-runbook.md`](otc-temp-wallet-runbook.md) and the deployment
-runbook. If product changes the 2/3 rule, $30 floor, or
+runbook. If product changes the 2/3 rule, configured floor, or
 custody model, update this document in the same change set as the code.

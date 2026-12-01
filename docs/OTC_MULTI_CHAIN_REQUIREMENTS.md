@@ -16,7 +16,7 @@ is expected to use NEAR Intents rather than assuming that a wallet address
 identifies a network.
 
 A later product track adds **platform-signed temporary intermediary wallets**
-(custodial temps, ≥ $30 product floor, 2/3 wallets per deal). That design is
+(custodial temps, configurable `min_usdt` product floor, 2/3 wallets per deal). That design is
 specified in [OTC_TEMP_MULTICHAIN_WALLETS.md](OTC_TEMP_MULTICHAIN_WALLETS.md) and
 does not replace this document’s asset/network identity or Intents catalog
 rules.
@@ -184,13 +184,12 @@ withdrawal fee and stays near the Ethereum floor.
 
 The technical limits live in `otc::config::minimum_stablecoin_units` as
 six-decimal units per network and leg. They are a lower bound, not the product
-rule: every new P2P offer must also list at least **30 USDT/USDC**
-(`30_000_000` six-decimal units), so the 3% fee is not consumed by route costs.
-`otc::config::required_stablecoin_units` returns
-`max(30 USDT, technical floor)` and is enforced when an offer is published, when
-it is accepted (older offers can predate both floors), and for desk RFQs, whose
-`min_usdt` defaults to `"30"` and cannot be configured below the product floor.
-A deal may therefore clear $30 and still be rejected on a specific route: TRON
+rule: every new P2P offer must also list at least the operator-configured
+`min_usdt` (default `"30"`, six-decimal units), so the 3% fee is not consumed by
+route costs. `otc::config::required_stablecoin_units` returns
+`max(min_usdt, technical floor)` and is enforced when an offer is published, when
+it is accepted (older offers can predate both floors), and for desk RFQs.
+A deal may therefore clear `min_usdt` and still be rejected on a specific route: TRON
 as a source keeps its ~100.1 USDT technical minimum. TRON is currently omitted
 from the OTC asset catalog and new offer publication/acceptance is rejected;
 the underlying TRON address generator remains available for wallet tooling.

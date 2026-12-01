@@ -328,6 +328,24 @@ exits nonzero for failed checks. It never enables trading, sends funds or change
 cluster resources. Wallet ownership, relay delivery, independent provider
 operation and actual settlement still require verification.
 
+### Runtime OTC configuration
+
+`pay3flow-otc-wallet-config` is mounted at `/app/otc-wallet.json`; the OTC JSON
+is not baked into the backend image. Change `min_usdt` or any other OTC field
+without rebuilding images:
+
+```sh
+scripts/otc_config.sh get /tmp/otc-wallet.json
+# edit /tmp/otc-wallet.json, then:
+scripts/otc_config.sh apply /tmp/otc-wallet.json
+```
+
+The script validates the JSON, updates the ConfigMap, and restarts the backend
+Deployment so the new pod mounts the updated file. The same change can be made
+manually with `kubectl -n pay3flow create configmap pay3flow-otc-wallet-config
+--from-file=otc-wallet.json=<file> --dry-run=client -o yaml | kubectl apply -f -`
+followed by `kubectl -n pay3flow rollout restart deployment/pay3flow-backend`.
+
 The backend exposes Prometheus metrics at `/metrics`. The optional monitoring
 stack in [`monitoring.yaml`](monitoring.yaml) adds Prometheus, Grafana,
 PostgreSQL and Redis exporters, Loki, and Alloy. It provisions the Pay3Flow

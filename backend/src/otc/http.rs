@@ -274,14 +274,16 @@ async fn p2p_trades(State(state): State<AppState>, headers: HeaderMap) -> Result
     let (_, actor) = state.otc.session(bearer(&headers)?).await?;
     Ok(Json(state.otc.p2p_trades(&actor).await?))
 }
-async fn p2p_assets(State(state): State<AppState>) -> Json<Value> {
+async fn p2p_assets(State(state): State<AppState>) -> Result<Json<Value>> {
+    let min_units = state.otc.cfg.min_stablecoin_units()?;
+    let min_stablecoin_amount = super::amount::decimal(min_units, 6);
     let custody_readiness = state.otc.temp_custody_readiness().await;
     let Some(provider) = state.otc.near_intents.as_ref() else {
-        return Json(json!({
+        return Ok(Json(json!({
             "assets":[],"destination_assets":[],"buy_destination_assets":[],
-            "min_stablecoin_amount":super::amount::decimal(super::config::P2P_PRODUCT_MIN_STABLECOIN_UNITS,6),
+            "min_stablecoin_amount":min_stablecoin_amount.clone(),
             "custody":{"enabled":state.otc.cfg.temp_wallets,"supported_networks":state.otc.cfg.temp_wallet_networks(),"readiness":custody_readiness,"note":"Intents provider unavailable; no routes are executable."}
-        }));
+        })));
     };
     let tokens = provider.supported_tokens().await;
     let mut candidates = Vec::new();
@@ -418,10 +420,10 @@ async fn p2p_assets(State(state): State<AppState>) -> Json<Value> {
             "contract_address": token.contract_address,
             "effective_minimum": {
                 "incoming": super::amount::decimal(super::config::required_stablecoin_units(
-                    network, super::config::StablecoinLeg::Incoming
+                    min_units, network, super::config::StablecoinLeg::Incoming
                 ), 6),
                 "outgoing": super::amount::decimal(super::config::required_stablecoin_units(
-                    network, super::config::StablecoinLeg::Outgoing
+                    min_units, network, super::config::StablecoinLeg::Outgoing
                 ), 6),
             },
         });
@@ -592,14 +594,11 @@ async fn p2p_assets(State(state): State<AppState>) -> Json<Value> {
             )
         })
         .collect::<serde_json::Map<String, Value>>();
-    Json(json!({
+    Ok(Json(json!({
         "assets":assets,
         "destination_assets":destination_assets,
         "buy_destination_assets":buy_destination_assets,
-        "min_stablecoin_amount":super::amount::decimal(
-            super::config::P2P_PRODUCT_MIN_STABLECOIN_UNITS,
-            6
-        ),
+        "min_stablecoin_amount":min_stablecoin_amount,
         "custody": {
             "enabled": state.otc.cfg.temp_wallets,
             "supported_networks": state.otc.cfg.temp_wallet_networks(),
@@ -607,7 +606,7 @@ async fn p2p_assets(State(state): State<AppState>) -> Json<Value> {
             "note": "Readiness reports permanent treasury native-gas balances. Deal preflight independently checks the token inventory required for the selected amount."
         },
         "swap_minimums":swap_minimums
-    }))
+    })))
 }
 async fn p2p_deal(
     State(state): State<AppState>,

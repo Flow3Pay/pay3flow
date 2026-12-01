@@ -137,7 +137,8 @@ impl PublicOfferDraft {
             Direction::Buy => super::config::StablecoinLeg::Incoming,
             Direction::Sell => super::config::StablecoinLeg::Outgoing,
         };
-        let minimum = super::config::required_stablecoin_units(&network, leg);
+        let minimum =
+            super::config::required_stablecoin_units(cfg.min_stablecoin_units()?, &network, leg);
         if usdt < minimum {
             return Err(invalid(&format!(
                 "stablecoin amount {} is below the {} deal minimum {}",
@@ -474,12 +475,13 @@ mod tests {
         assert!(item.terms(&cfg).is_err());
         item.usdt_amount = "30".into();
         assert!(item.terms(&cfg).is_ok());
+        let floor = cfg.min_stablecoin_units().unwrap();
         assert_eq!(
-            required_stablecoin_units("ethereum", StablecoinLeg::Outgoing),
+            required_stablecoin_units(floor, "ethereum", StablecoinLeg::Outgoing),
             30_000_000
         );
         assert_eq!(
-            required_stablecoin_units("solana", StablecoinLeg::Incoming),
+            required_stablecoin_units(floor, "solana", StablecoinLeg::Incoming),
             30_000_000
         );
 
@@ -490,6 +492,27 @@ mod tests {
         item.direction = Direction::Buy;
         item.usdt_amount = "100.2".into();
         assert!(item.terms(&cfg).is_err());
+    }
+
+    #[test]
+    fn offer_minimum_follows_configured_min_usdt() {
+        use super::super::config::StablecoinLeg;
+
+        let mut cfg = super::super::config::Config::default();
+        cfg.min_usdt = "1".into();
+        let mut item = draft();
+        item.usdt_amount = "0.999999".into();
+        assert!(item.terms(&cfg).is_err());
+        item.usdt_amount = "1".into();
+        assert!(item.terms(&cfg).is_ok());
+        assert_eq!(
+            super::super::config::required_stablecoin_units(
+                cfg.min_stablecoin_units().unwrap(),
+                "ethereum",
+                StablecoinLeg::Outgoing,
+            ),
+            1_000_000
+        );
     }
 
     #[test]
