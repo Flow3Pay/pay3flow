@@ -435,7 +435,7 @@ pub(crate) fn open(
     secret_key: &str,
     salt: &[u8],
     ciphertext: &[u8],
-) -> Result<Zeroizing<[u8; 32]>> {
+) -> Result<Zeroizing<Vec<u8>>> {
     if salt.len() < 16 || ciphertext.len() <= NONCE_LEN {
         return Err(invalid("stored temporary wallet material is malformed"));
     }
@@ -446,10 +446,10 @@ pub(crate) fn open(
             .decrypt(Nonce::from_slice(nonce), body)
             .map_err(|_| invalid("temporary wallet key cannot be decrypted"))?,
     );
-    let seed: [u8; 32] = plaintext
-        .as_slice()
-        .try_into()
-        .map_err(|_| invalid("stored temporary wallet seed has the wrong length"))?;
+    let seed = plaintext.to_vec();
+    if !(16..=64).contains(&seed.len()) {
+        return Err(invalid("stored temporary wallet seed has the wrong length"));
+    }
     Ok(Zeroizing::new(seed))
 }
 

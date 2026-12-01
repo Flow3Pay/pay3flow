@@ -1,0 +1,110 @@
+#!/usr/bin/env node
+// setup-treasury — make the main EVM wallet the OTC custody treasury.
+//
+// Usage:
+//   setup-treasury "word1 word2 ... word12"
+//
+// What it does:
+//   1. Fetches SECRETS_KEY from the prod k8s secret.
+//   2. Derives the 64-byte BIP39 seed from the mnemonic.
+//   3. Scans m/44'/60'/0'/0/0..19, finds the address that holds ETH.
+//   4. Seals the seed under SECRETS_KEY (matching backend temp_wallet::seal).
+//   5. Updates the ethereum treasury row in prod Postgres (address, salt,
+//      key_ciphertext, derivation_index) so the backend signs from this wallet.
+//
+// After this, custody uses the main wallet for gas. Top it up like any wallet.
+// Requires: ssh access to root@195.123.218.200 and kubectl in PATH on that host.
+
+const { execSync } = require("node:child_process");
+const crypto = require("node:crypto");
+const { createRequire } = require("node:module");
+const req = createRequire("/home/lion/workspaces/pay3flow/pay3low-svelte-frontend/");
+const { createPublicClient, http, formatEther } = req("viem");
+const { mainnet } = req("viem/chains");
+const { mnemonicToAccount, privateKeyToAccount } = req("viem/accounts");
+const { mnemonicToSeedSync } = req("@scure/bip39");
+const { HDKey } = req("@scure/bip32");
+
+const SSH = "ssh -o BatchMode=yes root@195.123.218.200";
+const KUBECTL = "k3s kubectl -n pay3flow";
+const INFO = Buffer.from("otc-temp-wallet-v1");
+
+async function main() {
+const mnemonic = (process.argv[2] || "").trim();
+if (!mnemonic) {
+  console.error('Usage: setup-treasury "word1 word2 ... word12"');
+  process.exit(2);
+}
+
+// 1. Fetch SECRETS_KEY
+console.log("Fetching SECRETS_KEY from prod...");
+const secretsKey = execSync(
+  `${SSH} "${KUBECTL} get secret pay3flow-secrets -o jsonpath='{.data.SECRETS_KEY}' | base64 -d"`,
+  { encoding: "utf8" }
+).trim();
+if (secretsKey.length < 32) {
+  console.error("SECRETS_KEY too short or empty.");
+  process.exit(3);
+}
+console.log("SECRETS_KEY ok.");
+
+// 2. Derive seed + scan addresses
+const seed = Buffer.from(mnemonicToSeedSync(mnemonic));
+console.log("Derived 64-byte BIP39 seed.");
+
+const publicClient = createPublicClient({ chain: mainnet, transport: http("https://ethereum-rpc.publicnode.com") });
+
+const derived = [];
+for (let i = 0; i < 20; i++) {
+  const root = HDKey.fromMasterSeed(seed);
+  const child = root.derive(`m/44'/60'/0'/0/${i}`);
+  const pk = "0x" + Buffer.from(child.privateKey).toString("hex");
+  const account = privateKeyToAccount(pk);
+  const balance = await publicClient.getBalance({ address: account.address });
+  derived.push({ index: i, account, balance });
+}
+
+console.log("Derived addresses:");
+for (const { index, account, balance } of derived) {
+  console.log(`  [${index}] ${account.address}  ${formatEther(balance)} ETH`);
+}
+
+const source = derived.find(({ balance }) => balance > 0n);
+if (!source) {
+  console.error("\nNo derived address holds ETH. Aborting.");
+  process.exit(4);
+}
+const { index: derivationIndex, account } = source;
+console.log(`\nUsing index ${derivationIndex}: ${account.address}`);
+
+// 3. Seal seed under SECRETS_KEY
+function seal(secretKey, seedBuf) {
+  const salt = crypto.randomBytes(32);
+  const key = crypto.createHash("sha256").update(secretKey, "utf8").update(salt).update(INFO).digest();
+  const nonce = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, nonce);
+  const encrypted = Buffer.concat([cipher.update(seedBuf), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  const ciphertext = Buffer.concat([nonce, encrypted, tag]);
+  return { salt, ciphertext };
+}
+const { salt, ciphertext } = seal(secretsKey, seed);
+console.log("Sealed seed under SECRETS_KEY.");
+
+// 4. Update treasury row in prod DB
+const saltHex = "\\x" + salt.toString("hex");
+const ctHex = "\\x" + ciphertext.toString("hex");
+const sql = `UPDATE otc_temp_wallets SET address='${account.address}', derivation_index=${derivationIndex}, salt='${saltHex}', key_ciphertext='${ctHex}', updated_at=now() WHERE chain='ethereum' AND role='treasury';`;
+
+console.log("\nApplying SQL to prod DB...");
+execSync(
+  `${SSH} "${KUBECTL} exec pay3flow-postgres-0 -- psql -U pay3flow -d pay3flow -v ON_ERROR_STOP=1 -c \\"${sql}\\""`,
+  { encoding: "utf8", stdio: "inherit" }
+);
+
+console.log("\nDone. Main wallet is now the ethereum treasury.");
+console.log("Backend will sign gas/USDT transfers from", account.address);
+console.log("Verify: curl -s https://pay3flow.lefine.pro/api/otc/p2p/assets | python3 -c 'import json,sys;print(json.load(sys.stdin)[\"custody\"][\"readiness\"][\"networks\"][\"ethereum\"])'");
+
+}
+main().catch(e => { console.error(e); process.exit(1); });

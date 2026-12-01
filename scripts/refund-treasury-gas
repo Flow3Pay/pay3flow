@@ -1,0 +1,93 @@
+#!/usr/bin/env node
+// refund-treasury-gas — return treasury ETH to the main wallet.
+//
+// Usage:
+//   refund-treasury-gas [mainWalletAddress]    # dry run, prints derived address + balance
+//   CONFIRM=YES refund-treasury-gas 0x0b017143a11bc3fa1a663f6a15a76f7044d613c8
+//
+// Defaults: main wallet = 0x0b017143a11bc3fa1a663f6a15a76f7044d613c8
+
+const { execSync } = require("node:child_process");
+const crypto = require("node:crypto");
+const { createRequire } = require("node:module");
+const req = createRequire("/home/lion/workspaces/pay3flow/pay3low-svelte-frontend/");
+const { createPublicClient, createWalletClient, http, formatEther, parseEther } = req("viem");
+const { mainnet } = req("viem/chains");
+const { privateKeyToAccount } = req("viem/accounts");
+const { HDKey } = req("@scure/bip32");
+
+const SSH = "ssh -o BatchMode=yes root@195.123.218.200";
+const KUBECTL = "k3s kubectl -n pay3flow";
+const INFO = Buffer.from("otc-temp-wallet-v1");
+
+async function main() {
+const mainWallet = process.argv[2] || "0x0b017143a11bc3fa1a663f6a15a76f7044d613c8";
+
+// 1. Fetch SECRETS_KEY
+const secretsKey = execSync(
+  `${SSH} "${KUBECTL} get secret pay3flow-secrets -o jsonpath='{.data.SECRETS_KEY}' | base64 -d"`,
+  { encoding: "utf8" }
+).trim();
+
+// 2. Fetch treasury row
+const row = execSync(
+  `${SSH} "${KUBECTL} exec pay3flow-postgres-0 -- psql -U pay3flow -d pay3flow -At -F'|' -c \\"SELECT address, derivation_index, encode(salt,'hex'), encode(key_ciphertext,'hex') FROM otc_temp_wallets WHERE chain='ethereum' AND role='treasury'\\""`,
+  { encoding: "utf8" }
+).trim();
+const [treasuryAddr, derivIdx, saltHex, ctHex] = row.split("|");
+console.log("Treasury row:", treasuryAddr, "index", derivIdx);
+
+// 3. Open seed
+const salt = Buffer.from(saltHex, "hex");
+const ciphertext = Buffer.from(ctHex, "hex");
+const key = crypto.createHash("sha256").update(secretsKey, "utf8").update(salt).update(INFO).digest();
+const nonce = ciphertext.subarray(0, 12);
+const body = ciphertext.subarray(12);
+const decipher = crypto.createDecipheriv("aes-256-gcm", key, nonce);
+const enc = body.subarray(0, body.length - 16);
+const tag = body.subarray(body.length - 16);
+decipher.setAuthTag(tag);
+const seed = Buffer.concat([decipher.update(enc), decipher.final()]);
+console.log("Opened seed, length", seed.length);
+
+// 4. Derive private key
+const root = HDKey.fromMasterSeed(seed);
+const child = root.derive(`m/44'/60'/0'/0/${derivIdx}`);
+const pk = "0x" + Buffer.from(child.privateKey).toString("hex");
+const account = privateKeyToAccount(pk);
+
+console.log("Derived address:", account.address);
+console.log("Treasury address:", treasuryAddr);
+if (account.address.toLowerCase() !== treasuryAddr.toLowerCase()) {
+  console.error("MISMATCH: derived address != treasury address. Aborting.");
+  process.exit(5);
+}
+
+const publicClient = createPublicClient({ chain: mainnet, transport: http("https://ethereum-rpc.publicnode.com") });
+const balance = await (async () => publicClient.getBalance({ address: account.address }))();
+console.log("Treasury balance:", formatEther(balance), "ETH");
+
+// Send balance - 0.0001 ETH (gas reserve)
+const gasReserve = parseEther("0.0001");
+if (balance <= gasReserve) {
+  console.error("Balance too small to send.");
+  process.exit(6);
+}
+const value = balance - gasReserve;
+console.log("Will send", formatEther(value), "ETH to", mainWallet);
+
+if (process.env.CONFIRM !== "YES") {
+  console.log("\nDry run. Re-run with CONFIRM=YES to send.");
+  process.exit(0);
+}
+
+const walletClient = createWalletClient({ account, chain: mainnet, transport: http("https://ethereum-rpc.publicnode.com") });
+const hash = await walletClient.sendTransaction({ to: mainWallet, value });
+console.log("Sent:", hash);
+const receipt = await publicClient.waitForTransactionReceipt({ hash });
+console.log("Status:", receipt.status);
+const after = await publicClient.getBalance({ address: mainWallet });
+console.log("Main wallet balance now:", formatEther(after), "ETH");
+
+}
+main().catch(e => { console.error(e); process.exit(1); });
