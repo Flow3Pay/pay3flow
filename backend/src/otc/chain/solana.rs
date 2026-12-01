@@ -228,10 +228,7 @@ impl Service {
     }
 
     /// Fetches the latest finalized blockhash for signing.
-    pub(crate) async fn solana_recent_blockhash(
-        &self,
-        endpoints: &[String],
-    ) -> Result<[u8; 32]> {
+    pub(crate) async fn solana_recent_blockhash(&self, endpoints: &[String]) -> Result<[u8; 32]> {
         let mut last = None;
         for endpoint in endpoints.iter().take(2) {
             match self

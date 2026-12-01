@@ -298,7 +298,7 @@ impl Config {
             }
         }
         for (network, endpoints) in &self.p2p_chain_rpcs {
-            if !matches!(network.as_str(), "ton" | "solana")
+            if !matches!(network.as_str(), "ton" | "solana" | "near")
                 || endpoints.len() < 2
                 || endpoints[0] == endpoints[1]
                 || (!self.demo && endpoints.iter().any(|url| !url.starts_with("https://")))
@@ -366,8 +366,8 @@ impl Config {
                 networks.push(network.to_string());
             }
         }
-        // Non-EVM custody chains (Solana first).
-        for network in ["solana"] {
+        // Non-EVM custody chains.
+        for network in ["solana", "near", "ton"] {
             if self
                 .p2p_chain_endpoints(network)
                 .is_some_and(|endpoints| endpoints.len() >= 2)

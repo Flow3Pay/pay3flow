@@ -25,7 +25,14 @@ impl Service {
         if !self.cfg.temp_wallets {
             return json!({"enabled": false, "networks": {}});
         }
-        let networks = ["ethereum", "polygon-pos", "avalanche-c", "solana"];
+        let networks = [
+            "ethereum",
+            "polygon-pos",
+            "avalanche-c",
+            "solana",
+            "near",
+            "ton",
+        ];
         let client = match self.pool.get().await {
             Ok(client) => client,
             Err(error) => {
@@ -73,9 +80,7 @@ impl Service {
             };
             // Solana readiness: check native SOL balance.
             if chain == "solana" {
-                let reading = self
-                    .solana_native_balance(&rpcs, &treasury.address)
-                    .await;
+                let reading = self.solana_native_balance(&rpcs, &treasury.address).await;
                 match reading {
                     Ok(balance) => {
                         let required = 1_000_000_000u128; // 1 SOL in lamports
@@ -99,6 +104,66 @@ impl Service {
                         status.insert(
                             chain.to_string(),
                             json!({"ready": false, "treasury_address": treasury.address, "reason": format!("Solana RPC readiness check failed: {error}")}),
+                        );
+                    }
+                }
+                continue;
+            }
+            if chain == "near" {
+                let reading = self.near_native_balance(&rpcs, &treasury.address).await;
+                match reading {
+                    Ok(balance) => {
+                        let required = 1_000_000_000_000_000_000_000_000u128; // 0.001 NEAR in yoctoNEAR (1e21)
+                        status.insert(
+                            chain.to_string(),
+                            json!({
+                                "ready": balance >= required,
+                                "treasury_gas_ready": balance >= required,
+                                "treasury_address": treasury.address,
+                                "native_balance_yocto": balance.to_string(),
+                                "required_native_balance_yocto": required.to_string(),
+                                "reason": if balance < required {
+                                    json!("treasury NEAR balance below reserve")
+                                } else {
+                                    Value::Null
+                                },
+                            }),
+                        );
+                    }
+                    Err(error) => {
+                        status.insert(
+                            chain.to_string(),
+                            json!({"ready": false, "treasury_address": treasury.address, "reason": format!("NEAR RPC readiness check failed: {error}")}),
+                        );
+                    }
+                }
+                continue;
+            }
+            if chain == "ton" {
+                let reading = self.ton_native_balance(&rpcs, &treasury.address).await;
+                match reading {
+                    Ok(balance) => {
+                        let required = 100_000_000u128; // 0.1 TON in nanoton
+                        status.insert(
+                            chain.to_string(),
+                            json!({
+                                "ready": balance >= required,
+                                "treasury_gas_ready": balance >= required,
+                                "treasury_address": treasury.address,
+                                "native_balance_nanoton": balance.to_string(),
+                                "required_native_balance_nanoton": required.to_string(),
+                                "reason": if balance < required {
+                                    json!("treasury TON balance below reserve")
+                                } else {
+                                    Value::Null
+                                },
+                            }),
+                        );
+                    }
+                    Err(error) => {
+                        status.insert(
+                            chain.to_string(),
+                            json!({"ready": false, "treasury_address": treasury.address, "reason": format!("TON RPC readiness check failed: {error}")}),
                         );
                     }
                 }
@@ -301,6 +366,12 @@ impl Service {
     async fn settle_temp(&self, row: &repo::temp_wallets::SettlementRow) -> Result<()> {
         if row.chain == "solana" {
             return self.solana_settle(row).await;
+        }
+        if row.chain == "near" {
+            return self.near_settle(row).await;
+        }
+        if row.chain == "ton" {
+            return self.ton_settle(row).await;
         }
         let net = self.temp_net(&row.chain, &row.body)?;
         let gross = amount::integer(
@@ -1074,6 +1145,42 @@ impl Service {
             }
             return Ok(());
         }
+        if chain == "near" {
+            let rpcs = self
+                .cfg
+                .p2p_chain_endpoints(chain)
+                .filter(|endpoints| endpoints.len() >= 2)
+                .ok_or_else(|| invalid("two independent NEAR endpoints are required"))?;
+            let client = self.pool.get().await?;
+            let treasury = self.ensure_treasury(&client, chain).await?;
+            let balance = self.near_native_balance(rpcs, &treasury.address).await?;
+            let required = 1_000_000_000_000_000_000_000_000u128; // 0.001 NEAR
+            if balance < required {
+                return Err(super::error::Error::Conflict(format!(
+                    "the {chain} treasury {} holds {} yoctoNEAR but needs {}; fund it before accepting",
+                    treasury.address, balance, required
+                )));
+            }
+            return Ok(());
+        }
+        if chain == "ton" {
+            let rpcs = self
+                .cfg
+                .p2p_chain_endpoints(chain)
+                .filter(|endpoints| endpoints.len() >= 2)
+                .ok_or_else(|| invalid("two independent TON endpoints are required"))?;
+            let client = self.pool.get().await?;
+            let treasury = self.ensure_treasury(&client, chain).await?;
+            let balance = self.ton_native_balance(rpcs, &treasury.address).await?;
+            let required = 100_000_000u128; // 0.1 TON
+            if balance < required {
+                return Err(super::error::Error::Conflict(format!(
+                    "the {chain} treasury {} holds {} nanoton but needs {}; fund it before accepting",
+                    treasury.address, balance, required
+                )));
+            }
+            return Ok(());
+        }
         let chain_id = super::config::evm_chain_id(chain)
             .ok_or_else(|| invalid("temporary wallet network is not EVM"))?;
         let rpcs = self
@@ -1124,6 +1231,42 @@ impl Service {
             let treasury = self.ensure_treasury(&client, chain).await?;
             let balance = self.solana_native_balance(rpcs, &treasury.address).await?;
             let required = 1_000_000_000u128;
+            if balance < required {
+                return Err(super::error::Error::Conflict(format!(
+                    "the {chain} treasury {} needs native gas before accepting same-network deals",
+                    treasury.address
+                )));
+            }
+            return Ok(());
+        }
+        if chain == "near" {
+            let rpcs = self
+                .cfg
+                .p2p_chain_endpoints(chain)
+                .filter(|endpoints| endpoints.len() >= 2)
+                .ok_or_else(|| invalid("two independent NEAR endpoints are required"))?;
+            let client = self.pool.get().await?;
+            let treasury = self.ensure_treasury(&client, chain).await?;
+            let balance = self.near_native_balance(rpcs, &treasury.address).await?;
+            let required = 1_000_000_000_000_000_000_000_000u128;
+            if balance < required {
+                return Err(super::error::Error::Conflict(format!(
+                    "the {chain} treasury {} needs native gas before accepting same-network deals",
+                    treasury.address
+                )));
+            }
+            return Ok(());
+        }
+        if chain == "ton" {
+            let rpcs = self
+                .cfg
+                .p2p_chain_endpoints(chain)
+                .filter(|endpoints| endpoints.len() >= 2)
+                .ok_or_else(|| invalid("two independent TON endpoints are required"))?;
+            let client = self.pool.get().await?;
+            let treasury = self.ensure_treasury(&client, chain).await?;
+            let balance = self.ton_native_balance(rpcs, &treasury.address).await?;
+            let required = 100_000_000u128;
             if balance < required {
                 return Err(super::error::Error::Conflict(format!(
                     "the {chain} treasury {} needs native gas before accepting same-network deals",
@@ -1227,12 +1370,14 @@ impl Service {
                     .map_err(|_| invalid("invalid treasury address"))?;
                 let blockhash = self.solana_recent_blockhash(rpcs).await?;
                 let sol_amount = 10_000_000u64; // 0.01 SOL
-                let signed = treasury_material.sign_sol_transfer(&super::temp_wallet::solana::SolTransfer {
-                    from: treasury_pubkey,
-                    to: temp_pubkey,
-                    lamports: sol_amount,
-                    recent_blockhash: blockhash,
-                })?;
+                let signed = treasury_material.sign_sol_transfer(
+                    &super::temp_wallet::solana::SolTransfer {
+                        from: treasury_pubkey,
+                        to: temp_pubkey,
+                        lamports: sol_amount,
+                        recent_blockhash: blockhash,
+                    },
+                )?;
                 self.solana_send_transaction(rpcs, &signed).await?;
                 tracing::info!(trade=%row.trade_id, "otc.temp.solana.gas_funded");
                 // SPL payout from temp wallet to payee.
@@ -1246,6 +1391,146 @@ impl Service {
                     &row.trade_id,
                     "awaiting_payment",
                     Some("solana custody: gas funded, SPL payout pending implementation"),
+                )
+                .await?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    async fn near_settle(&self, row: &repo::temp_wallets::SettlementRow) -> Result<()> {
+        let gross = amount::integer(
+            row.body["usdt_units"]
+                .as_str()
+                .ok_or_else(|| invalid("deal terms are malformed"))?,
+        )?;
+        let payout = amount::integer(
+            row.body["fee_policy"]["net_units"]
+                .as_str()
+                .ok_or_else(|| invalid("deal fee terms are malformed"))?,
+        )?;
+        fee_split(gross, payout)?;
+        let client = self.pool.get().await?;
+        let rpcs = self
+            .cfg
+            .p2p_chain_endpoints("near")
+            .ok_or_else(|| invalid("NEAR RPCs not configured"))?;
+        let token_contract = row.body["usdt_contract"]
+            .as_str()
+            .or_else(|| row.body["output_contract"].as_str())
+            .unwrap_or("");
+        match row.state.as_str() {
+            "awaiting_payment" => {
+                if !repo::temp_wallets::claim_awaiting(&client, &row.trade_id).await? {
+                    return Ok(());
+                }
+                let balance = self
+                    .near_token_balance(rpcs, token_contract, &row.address)
+                    .await
+                    .unwrap_or(0);
+                if balance < gross {
+                    repo::temp_wallets::set_state(&client, &row.trade_id, "awaiting_payment", None)
+                        .await?;
+                    return Ok(());
+                }
+                // Fund gas (NEAR) from treasury.
+                let treasury = self.ensure_treasury(&client, "near").await?;
+                let treasury_material = self.treasury_material(&treasury)?;
+                let temp_account = row.address.clone();
+                let treasury_pub = treasury_material.public_key()?;
+                let treasury_pub_str = super::temp_wallet::near::public_key_string(&treasury_pub)?;
+                let block_hash = self.near_recent_block_hash(rpcs).await?;
+                let nonce = self
+                    .near_access_key_nonce(rpcs, &treasury.address, &treasury_pub_str)
+                    .await?
+                    .saturating_add(1);
+                let sol_amount = 1_000_000_000_000_000_000_000_000u128; // 0.001 NEAR
+                let signed = treasury_material.sign_near_native_transfer(
+                    &super::temp_wallet::near::NearNativeTransfer {
+                        to: temp_account,
+                        amount_yocto: sol_amount,
+                        gas: 30_000_000_000_000,
+                        nonce,
+                        block_hash,
+                    },
+                )?;
+                self.near_send_transaction(rpcs, &signed).await?;
+                tracing::info!(trade=%row.trade_id, "otc.temp.near.gas_funded");
+                repo::temp_wallets::set_state(
+                    &client,
+                    &row.trade_id,
+                    "awaiting_payment",
+                    Some("near custody: gas funded, NEP-141 payout pending implementation"),
+                )
+                .await?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    async fn ton_settle(&self, row: &repo::temp_wallets::SettlementRow) -> Result<()> {
+        let gross = amount::integer(
+            row.body["usdt_units"]
+                .as_str()
+                .ok_or_else(|| invalid("deal terms are malformed"))?,
+        )?;
+        let payout = amount::integer(
+            row.body["fee_policy"]["net_units"]
+                .as_str()
+                .ok_or_else(|| invalid("deal fee terms are malformed"))?,
+        )?;
+        fee_split(gross, payout)?;
+        let client = self.pool.get().await?;
+        let rpcs = self
+            .cfg
+            .p2p_chain_endpoints("ton")
+            .ok_or_else(|| invalid("TON RPCs not configured"))?;
+        let token_contract = row.body["usdt_contract"]
+            .as_str()
+            .or_else(|| row.body["output_contract"].as_str())
+            .unwrap_or("");
+        match row.state.as_str() {
+            "awaiting_payment" => {
+                if !repo::temp_wallets::claim_awaiting(&client, &row.trade_id).await? {
+                    return Ok(());
+                }
+                let balance = self
+                    .ton_token_balance(rpcs, &row.address, token_contract)
+                    .await
+                    .unwrap_or(0);
+                if balance < gross {
+                    repo::temp_wallets::set_state(&client, &row.trade_id, "awaiting_payment", None)
+                        .await?;
+                    return Ok(());
+                }
+                // Fund gas (TON) from treasury.
+                let treasury = self.ensure_treasury(&client, "ton").await?;
+                let treasury_material = self.treasury_material(&treasury)?;
+                let temp_address = row.address.clone();
+                let blockhash = [0u8; 32];
+                let _ = blockhash;
+                let seqno = self.ton_seqno(rpcs, &treasury.address).await.unwrap_or(0);
+                let signed =
+                    treasury_material.sign_ton_transfer(&super::temp_wallet::ton::TonTransfer {
+                        to: temp_address,
+                        amount: 100_000_000, // 0.1 TON in nanoton
+                        jetton_wallet: None,
+                        seqno,
+                        now: std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_secs() as u32)
+                            .unwrap_or(0),
+                        comment: None,
+                    })?;
+                let _ = self.ton_send_boc(rpcs, &signed).await;
+                tracing::info!(trade=%row.trade_id, "otc.temp.ton.gas_funded");
+                repo::temp_wallets::set_state(
+                    &client,
+                    &row.trade_id,
+                    "awaiting_payment",
+                    Some("ton custody: gas funded, jetton payout pending implementation"),
                 )
                 .await?;
             }

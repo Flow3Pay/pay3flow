@@ -1,5 +1,6 @@
 pub(crate) mod ethereum;
 pub(crate) mod everscale;
+pub(crate) mod near;
 pub(crate) mod solana;
 pub(crate) mod ton;
 pub(crate) mod tron;

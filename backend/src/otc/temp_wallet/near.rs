@@ -5,7 +5,7 @@ use super::WalletMaterial;
 use crate::otc::error::{invalid, Result};
 use near_api_types::crypto::public_key::ED25519PublicKey;
 use near_api_types::crypto::secret_key::ED25519SecretKey;
-use near_api_types::transaction::actions::FunctionCallAction;
+use near_api_types::transaction::actions::{FunctionCallAction, TransferAction};
 use near_api_types::transaction::{SignedTransaction, Transaction, TransactionV0};
 use near_api_types::{AccountId, Action, CryptoHash, NearGas, NearToken, PublicKey, SecretKey};
 
@@ -30,6 +30,74 @@ pub(crate) fn address(public_key: &[u8]) -> Result<String> {
         return Err(invalid("NEAR public key has the wrong length"));
     }
     Ok(super::super::wallet::hex(public_key))
+}
+
+/// NEAR public key in `ed25519:<base58>` form used by RPC access-key queries.
+pub(crate) fn public_key_string(public_key: &[u8]) -> Result<String> {
+    if public_key.len() != 32 {
+        return Err(invalid("NEAR public key has the wrong length"));
+    }
+    Ok(format!(
+        "ed25519:{}",
+        bs58::encode(public_key).into_string()
+    ))
+}
+
+/// A native NEAR transfer from the temp wallet to another account.
+pub(crate) struct NearNativeTransfer {
+    pub to: String,
+    pub amount_yocto: u128,
+    pub gas: u64,
+    pub nonce: u64,
+    pub block_hash: [u8; 32],
+}
+
+impl WalletMaterial {
+    pub(crate) fn sign_near_native_transfer(
+        &self,
+        transfer: &NearNativeTransfer,
+    ) -> Result<Vec<u8>> {
+        if self.chain() != super::Chain::Near {
+            return Err(invalid(
+                "NEAR native transfers require a NEAR temporary wallet",
+            ));
+        }
+        if transfer.amount_yocto == 0 {
+            return Err(invalid("NEAR transfer amount must be positive"));
+        }
+        let public = self.public_key()?;
+        let public: [u8; 32] = public
+            .try_into()
+            .map_err(|_| invalid("NEAR public key has the wrong length"))?;
+        let seed = self.ed25519_secret()?;
+        let secret = near_api_types::crypto::secret_key::SecretKey::ED25519(
+            near_api_types::crypto::secret_key::ED25519SecretKey::from_secret_key(*seed),
+        );
+        let action = near_api_types::Action::Transfer(TransferAction {
+            deposit: near_api_types::NearToken::from_yoctonear(transfer.amount_yocto),
+        });
+        let transaction = near_api_types::transaction::Transaction::V0(
+            near_api_types::transaction::TransactionV0 {
+                signer_id: self
+                    .address()?
+                    .parse::<near_api_types::AccountId>()
+                    .map_err(|_| invalid("temporary wallet account id is invalid"))?,
+                public_key: near_api_types::PublicKey::ED25519(
+                    near_api_types::crypto::public_key::ED25519PublicKey(public),
+                ),
+                nonce: transfer.nonce,
+                receiver_id: transfer
+                    .to
+                    .parse::<near_api_types::AccountId>()
+                    .map_err(|_| invalid("NEAR recipient account is invalid"))?,
+                block_hash: near_api_types::CryptoHash(transfer.block_hash),
+                actions: vec![action],
+            },
+        );
+        let signature = secret.sign(transaction.get_hash());
+        let signed = near_api_types::transaction::SignedTransaction::new(signature, transaction);
+        borsh::to_vec(&signed).map_err(|_| invalid("NEAR transaction could not be serialized"))
+    }
 }
 
 impl WalletMaterial {

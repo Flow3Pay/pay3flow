@@ -28,9 +28,9 @@ use std::str::FromStr;
 use zeroize::Zeroizing;
 
 mod aptos;
-mod near;
+pub(crate) mod near;
 pub(crate) mod solana;
-mod ton;
+pub(crate) mod ton;
 mod tron;
 
 const INFO: &[u8] = b"otc-temp-wallet-v1";
@@ -428,11 +428,7 @@ pub(crate) fn seal(secret_key: &str, seed: &[u8]) -> Result<SealedSeed> {
 
 /// Decrypts a stored seed; a wrong `SECRETS_KEY` or a tampered blob fails
 /// closed instead of returning garbage key material.
-pub(crate) fn open(
-    secret_key: &str,
-    salt: &[u8],
-    ciphertext: &[u8],
-) -> Result<Zeroizing<Vec<u8>>> {
+pub(crate) fn open(secret_key: &str, salt: &[u8], ciphertext: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
     if salt.len() < 16 || ciphertext.len() <= NONCE_LEN {
         return Err(invalid("stored temporary wallet material is malformed"));
     }

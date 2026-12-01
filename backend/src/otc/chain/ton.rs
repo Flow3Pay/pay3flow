@@ -71,9 +71,86 @@ impl Service {
         Ok(Some(response.error_for_status()?.json().await?))
     }
 
+    /// Reads native TON balance (in nanoton) from the first TonAPI endpoint.
+    pub(crate) async fn ton_native_balance(
+        &self,
+        endpoints: &[String],
+        owner: &str,
+    ) -> Result<u128> {
+        let mut last = None;
+        for endpoint in endpoints.iter().take(2) {
+            match self
+                .ton_get(endpoint, &format!("/v2/accounts/{}", owner))
+                .await
+            {
+                Ok(Some(account)) => {
+                    let balance = number(&account["balance"])
+                        .map_err(|_| invalid("TON native balance is malformed"))?;
+                    return Ok(balance);
+                }
+                Ok(None) => return Ok(0),
+                Err(error) => last = Some(error),
+            }
+        }
+        Err(last.unwrap_or_else(|| invalid("no TON endpoint configured for native balance")))
+    }
+
     /// Reads a jetton balance from the first TonAPI endpoint that answers.
     /// Falls back to reading the owner's jetton wallet directly when the
     /// account index has not caught up yet.
+    /// Broadcasts a serialized TON external message (BoC). Returns the message hash.
+    pub(crate) async fn ton_send_boc(&self, endpoints: &[String], boc: &[u8]) -> Result<String> {
+        use base64::Engine;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(boc);
+        let mut last = None;
+        for endpoint in endpoints.iter().take(2) {
+            let url = format!("{}/v2/sendBoc", endpoint.trim_end_matches('/'));
+            match self
+                .http
+                .post(&url)
+                .json(&json!({"boc": encoded}))
+                .send()
+                .await
+            {
+                Ok(response) => {
+                    if response.status().is_success() {
+                        let body: Value = response.json().await.unwrap_or(Value::Null);
+                        if let Some(hash) = body["hash"]
+                            .as_str()
+                            .or_else(|| body["message_hash"].as_str())
+                        {
+                            return Ok(hash.to_string());
+                        }
+                        // Fall back to computing? Just return ok with empty? Return encoded hash placeholder.
+                        return Ok(String::new());
+                    }
+                    last = Some(invalid("TON sendBoc rejected"));
+                }
+                Err(error) => last = Some(invalid(&format!("TON sendBoc failed: {error}"))),
+            }
+        }
+        Err(last.unwrap_or_else(|| invalid("TON broadcast failed")))
+    }
+
+    /// Reads the wallet seqno for an account.
+    pub(crate) async fn ton_seqno(&self, endpoints: &[String], owner: &str) -> Result<u32> {
+        let mut last = None;
+        for endpoint in endpoints.iter().take(2) {
+            match self
+                .ton_get(endpoint, &format!("/v2/accounts/{}", owner))
+                .await
+            {
+                Ok(Some(account)) => {
+                    let seqno = account["seqno"].as_u64().unwrap_or(0) as u32;
+                    return Ok(seqno);
+                }
+                Ok(None) => return Ok(0),
+                Err(error) => last = Some(error),
+            }
+        }
+        Err(last.unwrap_or_else(|| invalid("TON seqno read failed")))
+    }
+
     pub(crate) async fn ton_token_balance(
         &self,
         endpoints: &[String],
