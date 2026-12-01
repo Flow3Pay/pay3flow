@@ -1,0 +1,99 @@
+#!/usr/bin/env node
+// fund-treasury — fund the OTC custody treasury with gas from a mnemonic.
+//
+// Usage:
+//   fund-treasury "word1 word2 ... word12"
+//
+// The mnemonic is read from argv[1] (quoted). It is never echoed. The script
+// scans the standard Ethereum derivation paths m/44'/60'/0'/0/0..19, prints
+// every address it derives (so you can see which one matched), picks the first
+// address that actually holds ETH, and sends 0.002 ETH to the Ethereum treasury
+// 0xa24d932284b561790ab66e0a79cf39001919af78.
+//
+// Amount / destination can be overridden:
+//   AMOUNT_ETH=0.005 TO=0x... ETH_RPC=... fund-treasury "mnemonic"
+//
+// No CONFIRM step: invoking the script with your mnemonic is the confirmation.
+
+import { createRequire } from "node:module";
+
+const require = createRequire("/home/lion/workspaces/pay3flow/pay3low-svelte-frontend/");
+const { createWalletClient, createPublicClient, http, parseEther, formatEther } = require("viem");
+const { mainnet } = require("viem/chains");
+const { mnemonicToAccount } = require("viem/accounts");
+
+const mnemonic = (process.argv[2] || "").trim();
+if (!mnemonic) {
+  console.error('Usage: fund-treasury "word1 word2 ... word12"');
+  process.exit(2);
+}
+
+const to = process.env.TO || "0xa24d932284b561790ab66e0a79cf39001919af78";
+const amountEth = process.env.AMOUNT_ETH || "0.002";
+const rpc = process.env.ETH_RPC || "https://ethereum-rpc.publicnode.com";
+
+const publicClient = createPublicClient({ chain: mainnet, transport: http(rpc) });
+
+// Scan standard Ethereum derivation paths.
+const derived = [];
+for (let i = 0; i < 20; i++) {
+  try {
+    const account = mnemonicToAccount(mnemonic, { addressIndex: i });
+    const balance = await publicClient.getBalance({ address: account.address });
+    derived.push({ index: i, account, balance });
+  } catch (e) {
+    console.error("Cannot derive from this mnemonic:", e.message);
+    process.exit(1);
+  }
+}
+
+console.log("Derived addresses:");
+for (const { index, account, balance } of derived) {
+  console.log(`  [${index}] ${account.address}  ${formatEther(balance)} ETH`);
+}
+
+const source = derived.find(({ balance }) => balance > 0n);
+if (!source) {
+  console.error("\nNo derived address holds ETH. Check the mnemonic.");
+  process.exit(3);
+}
+
+const { account } = source;
+console.log(`\nUsing: ${account.address} (index ${source.index})`);
+console.log(`To:    ${to}`);
+console.log(`Amount: ${amountEth} ETH`);
+
+const value = parseEther(amountEth);
+if (source.balance < value + parseEther("0.0005")) {
+  console.error("Balance does not cover amount + gas. Aborting.");
+  process.exit(4);
+}
+
+const walletClient = createWalletClient({ account, chain: mainnet, transport: http(rpc) });
+const hash = await walletClient.sendTransaction({ to, value });
+console.log(`Sent: ${hash}`);
+const receipt = await publicClient.waitForTransactionReceipt({ hash });
+console.log(`Status: ${receipt.status}`);
+
+const after = await publicClient.getBalance({ address: to });
+console.log(`Treasury balance now: ${formatEther(after)} ETH`);
+
+// USDT (ERC-20) balance on the source wallet, for manual payout funding.
+const usdt = "0xdac17f958d2ee523a2206206994597c13d831ec7";
+const usdtBalHex = await publicClient.readContract({
+  address: usdt,
+  abi: [{ name: "balanceOf", type: "function", stateMutability: "view", inputs: [{ name: "a", type: "address" }], outputs: [{ name: "", type: "uint256" }] }],
+  functionName: "balanceOf",
+  args: [account.address],
+});
+console.log(`Source USDT balance: ${Number(usdtBalHex) / 1e6} USDT`);
+if (usdtBalHex > 0n) {
+  console.log("To also fund USDT payouts: AMOUNT_USDT=2 fund-treasury \"mnemonic\" (not yet automated; send manually or extend script).");
+} else {
+  console.log("Treasury still needs 2-5 USDT on Ethereum for payouts; fund it manually (main wallet has 0 USDT).");
+}
+
+if (receipt.status !== "success") {
+  process.exit(5);
+}
+console.log("\nDone. Re-check /api/otc/p2p/assets for readiness.");
