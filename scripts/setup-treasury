@@ -3,7 +3,9 @@
 //
 // Usage:
 //   setup-treasury "word1 word2 ... word12"
+//   read -rsp 'mnemonic: ' M && printf %s "$M" | setup-treasury -
 //
+// Set EXPECT_ADDRESS to refuse unless that address is the one selected.
 // What it does:
 //   1. Fetches SECRETS_KEY from the prod k8s secret.
 //   2. Derives the 64-byte BIP39 seed from the mnemonic.
@@ -96,6 +98,19 @@ if (!source) {
 }
 const { index: derivationIndex, account } = source;
 console.log(`\nUsing index ${derivationIndex}: ${account.address}`);
+
+// The script picks the first funded address, which is only the intended wallet
+// when that wallet is the lowest funded index. EXPECT_ADDRESS pins the choice so
+// a mnemonic with several funded accounts cannot repoint the treasury by accident.
+const expect = (process.env.EXPECT_ADDRESS || "").trim();
+if (expect && expect.toLowerCase() !== account.address.toLowerCase()) {
+  const funded = derived.filter(({ balance }) => balance > 0n)
+    .map(({ index, account }) => `  [${index}] ${account.address}`)
+    .join("\n");
+  console.error(`\nPicked ${account.address} but EXPECT_ADDRESS is ${expect}. Refusing to write.`);
+  console.error(`Funded derived addresses:\n${funded}`);
+  process.exit(5);
+}
 
 // 3. Seal seed under SECRETS_KEY
 function seal(secretKey, seedBuf) {
