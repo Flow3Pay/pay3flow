@@ -124,6 +124,9 @@ impl Service {
     pub fn start(&self) {
         let service = self.clone();
         tokio::spawn(async move {
+            // Provision the custody treasuries once so their addresses are public
+            // and can be funded before the first deal needs gas.
+            service.bootstrap_treasuries().await;
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(5));
             loop {
                 interval.tick().await;

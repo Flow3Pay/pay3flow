@@ -23,6 +23,26 @@ impl Service {
     /// Reports whether every configured EVM custody route has an existing,
     /// readable treasury with the configured minimum native gas reserve.
     /// This is an observation only; it does not provision wallets or sign.
+    /// Provisions one treasury wallet per configured custody network so its
+    /// address exists, and can be funded, before the first deal needs gas.
+    pub(crate) async fn bootstrap_treasuries(&self) {
+        if !self.cfg.temp_wallets {
+            return;
+        }
+        let client = match self.pool.get().await {
+            Ok(client) => client,
+            Err(error) => {
+                tracing::warn!(error = %error, "otc.temp.treasury_bootstrap_pool_failed");
+                return;
+            }
+        };
+        for chain in self.cfg.temp_wallet_networks() {
+            if let Err(error) = self.ensure_treasury(&client, &chain).await {
+                tracing::warn!(chain, error = %error, "otc.temp.treasury_bootstrap_failed");
+            }
+        }
+    }
+
     pub(crate) async fn temp_custody_readiness(&self) -> Value {
         if !self.cfg.temp_wallets {
             return json!({"enabled": false, "networks": {}});
