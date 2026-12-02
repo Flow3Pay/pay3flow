@@ -1,10 +1,12 @@
 //! Settlement of stablecoin temporary wallets.
 //!
-//! Phase D/E: the payer's EVM stablecoin lands on a platform wallet. The worker
+//! Phase D/E: the payer's stablecoin lands on a platform wallet. The worker
 //! pays the agreed net to the real payee (directly on the same network, or
-//! through an exact-output NEAR Intents route), withholds the service fee, then
-//! recycles the address. Non-EVM sources still use the legacy direct/routed
-//! flow because no temp-wallet signer exists for them.
+//! through an exact-output NEAR Intents route for EVM outputs), withholds the
+//! service fee, then recycles the address. EVM deals settle from the treasury
+//! or the temporary wallet itself; Solana, NEAR and TON always pay from the
+//! temporary wallet with its own signed NEP/SPL/jetton transfer, so no direct
+//! payer-to-payee transfer is required on those networks.
 use super::{
     amount,
     error::{invalid, Result},

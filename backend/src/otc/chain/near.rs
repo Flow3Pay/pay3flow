@@ -1,6 +1,28 @@
 //! NEAR direct settlement readers and RPC helpers.
 use super::super::error::{invalid, Result};
+use super::super::model::{Evidence, Leg};
+use chrono::{DateTime, TimeZone, Utc};
 use serde_json::{json, Value};
+
+pub(crate) fn reference_valid(reference: &str) -> bool {
+    bs58::decode(reference)
+        .into_vec()
+        .is_ok_and(|bytes| bytes.len() == 32)
+}
+
+/// Instructions the payer's wallet needs to build a NEP-141 `ft_transfer`.
+pub(crate) fn call(leg: &Leg, contract: &str) -> Value {
+    json!({
+        "family": "near",
+        "contract": contract,
+        "from": leg.sender,
+        "to": leg.recipient,
+        "amount": leg.transfer_amount,
+        "decimals": 6,
+        "gas": 30_000_000_000_000u64,
+        "deposit": "1",
+    })
+}
 
 impl super::super::Service {
     async fn near_read_raw(&self, endpoint: &str, body: Value) -> Result<Value> {
@@ -127,6 +149,110 @@ impl super::super::Service {
             }
         }
         Err(last.unwrap_or_else(|| invalid("NEAR transaction status read failed")))
+    }
+
+    async fn near_block_time(&self, endpoint: &str, block_hash: &str) -> Result<DateTime<Utc>> {
+        if block_hash.is_empty() {
+            return Ok(Utc::now());
+        }
+        let body = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "block",
+            "params": {"block_id": block_hash}
+        });
+        let value = self.near_read(endpoint, body).await?;
+        let nanos = value["result"]["header"]["timestamp"]
+            .as_u64()
+            .ok_or_else(|| invalid("NEAR block timestamp is missing"))?;
+        let seconds = i64::try_from(nanos / 1_000_000_000).unwrap_or(0);
+        Ok(Utc
+            .timestamp_opt(seconds, 0)
+            .single()
+            .unwrap_or_else(Utc::now))
+    }
+
+    /// Reads a finalized NEP-141 handoff. Two independent RPCs must agree on the
+    /// sender, recipient, amount and outcome before the deposit is credited.
+    pub(crate) async fn near_evidence(
+        &self,
+        reference: &str,
+        leg: &Leg,
+        contract: &str,
+        endpoints: &[String],
+    ) -> Result<Option<Evidence>> {
+        if !reference_valid(reference) {
+            return Err(invalid("invalid NEAR transaction hash"));
+        }
+        if endpoints.len() < 2 {
+            return Err(invalid("two independent NEAR endpoints required"));
+        }
+        if contract.is_empty() {
+            return Err(invalid("NEP-141 token contract is missing"));
+        }
+        let mut readings = Vec::new();
+        for endpoint in endpoints.iter().take(2) {
+            let body = json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tx",
+                "params": [reference, leg.sender]
+            });
+            let response = self.near_read_raw(endpoint, body).await?;
+            if let Some(error) = response.get("error") {
+                let message = error["message"].as_str().unwrap_or_default();
+                let cause = error["cause"]["name"].as_str().unwrap_or_default();
+                if message.contains("UNKNOWN_TRANSACTION")
+                    || cause.contains("UNKNOWN_TRANSACTION")
+                    || message.contains("doesn't exist")
+                {
+                    return Ok(None);
+                }
+                return Err(invalid("NEAR transaction read failed"));
+            }
+            let tx = &response["result"];
+            let transfer = near_ft_transfer(tx, leg, contract)?;
+            let successful = tx["status"].get("SuccessValue").is_some();
+            // Only a finalized execution credits a deposit; an executed but
+            // unfinalized transaction is read again on the next tick.
+            let finalized = tx["final_execution_status"]
+                .as_str()
+                .is_none_or(|status| status.starts_with("FINAL"));
+            let block_hash = tx["transaction_outcome"]["block_hash"]
+                .as_str()
+                .unwrap_or_default();
+            let included_at = self
+                .near_block_time(endpoint, block_hash)
+                .await
+                .unwrap_or_else(|_| Utc::now());
+            readings.push(Evidence {
+                chain: "near".into(),
+                identity: reference.to_string(),
+                leg: leg.clone(),
+                included_at,
+                canonical: true,
+                finalized,
+                successful,
+                raw: json!({
+                    "provider": "near",
+                    "transaction": tx,
+                    "transfer": transfer,
+                }),
+            });
+        }
+        let first = readings.remove(0);
+        let core = |evidence: &Evidence| {
+            json!({
+                "identity": evidence.identity,
+                "successful": evidence.successful,
+                "finalized": evidence.finalized,
+                "transfer": evidence.raw["transfer"],
+            })
+        };
+        if readings.iter().any(|reading| core(reading) != core(&first)) {
+            return Err(invalid("independent NEAR readings disagree"));
+        }
+        Ok(Some(first))
     }
 
     /// Reads native NEAR balance (in yoctoNEAR) via view_account.
@@ -297,6 +423,60 @@ impl super::super::Service {
     }
 }
 
+/// The single `ft_transfer` in a NEAR transaction that matches the leg, or an
+/// error when it is absent or ambiguous.
+fn near_ft_transfer(tx: &Value, leg: &Leg, contract: &str) -> Result<Value> {
+    let transaction = &tx["transaction"];
+    if transaction["signer_id"].as_str() != Some(leg.sender.as_str())
+        || transaction["receiver_id"].as_str() != Some(contract)
+    {
+        return Err(invalid(
+            "NEAR transaction is not a handoff from the payer to the deal token",
+        ));
+    }
+    let mut matched = 0usize;
+    for action in transaction["actions"].as_array().into_iter().flatten() {
+        let Some(call) = action.get("FunctionCall") else {
+            continue;
+        };
+        if call["method_name"].as_str() != Some("ft_transfer") {
+            continue;
+        }
+        let args = near_action_args(&call["args"])
+            .ok_or_else(|| invalid("NEAR ft_transfer arguments are malformed"))?;
+        if args["receiver_id"].as_str() != Some(leg.recipient.as_str())
+            || args["amount"].as_str() != Some(leg.transfer_amount.as_str())
+        {
+            continue;
+        }
+        matched += 1;
+    }
+    if matched != 1 {
+        return Err(invalid(
+            "exact NEP-141 ft_transfer evidence missing or ambiguous",
+        ));
+    }
+    Ok(json!({
+        "sender": leg.sender,
+        "recipient": leg.recipient,
+        "contract": contract,
+        "amount": leg.transfer_amount,
+    }))
+}
+
+/// `ft_transfer` arguments, which the RPC returns base64-encoded.
+fn near_action_args(value: &Value) -> Option<Value> {
+    if value.is_object() {
+        return Some(value.clone());
+    }
+    use base64::Engine;
+    let encoded = value.as_str()?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
 /// The JSON-RPC `result.result` array as raw bytes.
 fn near_result_bytes(value: &Value) -> Result<Vec<u8>> {
     let result = value["result"]["result"]
@@ -306,6 +486,72 @@ fn near_result_bytes(value: &Value) -> Result<Vec<u8>> {
         .iter()
         .filter_map(|byte| byte.as_u64().map(|byte| byte as u8))
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn leg() -> Leg {
+        Leg {
+            chain: "near".into(),
+            amount: "1000000".into(),
+            transfer_amount: "1000000".into(),
+            sender: "ab".repeat(32),
+            recipient: "cd".repeat(32),
+        }
+    }
+
+    fn transaction(value: &Leg) -> Value {
+        use base64::Engine;
+        let args = json!({"receiver_id": value.recipient, "amount": value.transfer_amount});
+        let args =
+            base64::engine::general_purpose::STANDARD.encode(serde_json::to_vec(&args).unwrap());
+        json!({
+            "final_execution_status": "FINAL",
+            "status": {"SuccessValue": ""},
+            "transaction": {
+                "signer_id": value.sender,
+                "receiver_id": "usdt.near",
+                "actions": [{"FunctionCall": {
+                    "method_name": "ft_transfer",
+                    "args": args,
+                    "gas": 30_000_000_000_000u64,
+                    "deposit": "1",
+                }}],
+            },
+            "transaction_outcome": {"block_hash": "11111111111111111111111111111111"},
+        })
+    }
+
+    #[test]
+    fn near_requires_exactly_one_matching_ft_transfer() {
+        let value = leg();
+        let tx = transaction(&value);
+        assert!(near_ft_transfer(&tx, &value, "usdt.near").is_ok());
+        let mut wrong = tx.clone();
+        wrong["transaction"]["receiver_id"] = json!("usdc.near");
+        assert!(near_ft_transfer(&wrong, &value, "usdt.near").is_err());
+        let mut duplicated = tx.clone();
+        let action = duplicated["transaction"]["actions"][0].clone();
+        duplicated["transaction"]["actions"] = json!([action.clone(), action]);
+        assert!(near_ft_transfer(&duplicated, &value, "usdt.near").is_err());
+    }
+
+    #[test]
+    fn near_references_are_32_byte_base58_hashes() {
+        assert!(reference_valid(&bs58::encode([1u8; 32]).into_string()));
+        assert!(!reference_valid(&bs58::encode([1u8; 20]).into_string()));
+        assert!(!reference_valid("not-base58"));
+    }
+
+    #[test]
+    fn near_call_keeps_the_token_identity() {
+        let value = call(&leg(), "usdt.near");
+        assert_eq!(value["family"], "near");
+        assert_eq!(value["contract"], "usdt.near");
+        assert_eq!(value["amount"], "1000000");
+    }
 }
 
 fn base64_encode(value: &Value) -> String {

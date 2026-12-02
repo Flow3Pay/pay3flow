@@ -49,12 +49,11 @@ test("payment networks are restricted to routes for the exact destination token"
     "USDT@tron", "tron-usdt", "tron",
   ), false);
   assert.equal(p2pDirectDirectionAllowed("buy", "tron"), false);
-  for (const network of ["ton", "solana"]) {
+  for (const network of ["ton", "solana", "near"]) {
     assert.equal(p2pDirectDirectionAllowed("buy", network), true);
     assert.equal(p2pDirectDirectionAllowed("sell", network), false);
   }
   assert.equal(p2pDirectDirectionAllowed("sell", "base"), true);
-  assert.equal(p2pDirectDirectionAllowed("buy", "near"), false);
 });
 
 function deal(overrides: Partial<P2pDeal> = {}): P2pDeal {

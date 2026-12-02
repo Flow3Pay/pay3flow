@@ -7,7 +7,7 @@ export function otcNetworkAllowed(network: string): boolean {
 const directNetworks = new Set([
   "ethereum", "optimism", "bnb-smart-chain", "gnosis",
   "polygon-pos", "avalanche-c", "arbitrum-one", "base", "sei",
-  "ton", "solana",
+  "ton", "solana", "near",
 ]);
 const evmDirectNetworks = new Set([
   "ethereum", "optimism", "bnb-smart-chain", "gnosis",

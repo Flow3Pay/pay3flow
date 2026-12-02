@@ -140,11 +140,28 @@ pub(crate) fn temp_source(send_chain_usd: &str) -> Result<Option<Chain>> {
     Ok(Some(send))
 }
 
+impl Chain {
+    /// Chains with a signed custody settlement worker. TRON and Aptos can still
+    /// be paid directly, but they get no temporary wallet until a worker exists,
+    /// so no deal can be parked on an address nothing would settle.
+    pub(crate) fn custody_settlement(self) -> bool {
+        matches!(
+            self,
+            Self::Ethereum
+                | Self::PolygonPos
+                | Self::AvalancheC
+                | Self::Solana
+                | Self::Near
+                | Self::Ton
+        )
+    }
+}
+
 /// The concrete wallet set Accept creates for one deal.
 ///
-/// A verified EVM-to-EVM custodial route reserves the EVER wallet and either
-/// one USD wallet or separate input/output wallets. Other route families stay
-/// on the legacy execution path until their signed settlement workers exist.
+/// A verified custodial route reserves the EVER wallet and either one USD
+/// wallet (same network) or separate input/output wallets. Chains without a
+/// settlement worker stay on the legacy execution path.
 pub(crate) fn plan(
     payer_network: &str,
     payout_network: &str,
@@ -155,6 +172,9 @@ pub(crate) fn plan(
     let Ok(get) = Chain::parse(payout_network) else {
         return Ok(None);
     };
+    if !send.custody_settlement() || !get.custody_settlement() {
+        return Ok(None);
+    }
     let mut wallets = vec![(Role::Ever, Chain::Everscale)];
     if get == send {
         wallets.push((Role::Usd, send));

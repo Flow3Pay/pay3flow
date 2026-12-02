@@ -955,7 +955,31 @@ export async function executeOtcTransfer(call: OtcTransferCall, wallet: Connecte
     if (!call.jetton) throw new Error("The jetton master is missing");
     return executeTonTransfer(wallet, call.jetton, call.to, amount, call.decimals ?? 6);
   }
+  if (call.family === "near") {
+    if (wallet.family !== "near") throw new Error("Select a NEAR wallet for this transfer.");
+    if (!call.contract) throw new Error("The NEP-141 token contract is missing");
+    return executeNearTransfer(asNear(wallet), call.contract, call.to, amount);
+  }
   throw new Error("Unsupported wallet transfer.");
+}
+
+/** A NEP-141 `ft_transfer` from the payer to the deal handoff address. */
+async function executeNearTransfer(
+  wallet: NearConnection,
+  contract: string,
+  recipient: string,
+  amount: bigint,
+): Promise<string> {
+  const selected = await wallet.selector.wallet();
+  const { actionCreators } = await import("@near-js/transactions");
+  const args = new TextEncoder().encode(JSON.stringify({ receiver_id: recipient, amount: amount.toString() }));
+  const outcome = await selected.signAndSendTransaction({
+    receiverId: contract,
+    actions: [actionCreators.functionCall("ft_transfer", args, 30_000_000_000_000n, 1n)],
+  });
+  const reference = outcome?.transaction?.hash ?? outcome?.transaction_outcome?.id;
+  if (!reference) throw new Error("NEAR wallet did not return a transaction hash");
+  return reference;
 }
 
 async function executeTronDeposit(action: Extract<RouteExecutionAction, { kind: "near_deposit" }>, wallet: TronConnection) {

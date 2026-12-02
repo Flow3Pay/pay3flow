@@ -171,13 +171,15 @@ settlement on EVM receiving networks is configured with `p2p_evm_rpcs`, a JSON
 object mapping canonical network IDs (`base`, `arbitrum-one`, `optimism`,
 `bnb-smart-chain`, `gnosis`, `polygon-pos`, `avalanche-c`) to two independently
 operated HTTPS RPC URLs. Ethereum uses `p2p_ethereum_rpc`; other networks with
-no configured pair remain unavailable for direct settlement. TRON, TON and
-Solana use `p2p_chain_rpcs`, a JSON object mapping `tron`, `ton` or `solana` to
-two independently operated HTTPS endpoints (TronGrid-compatible solidity API,
-TonAPI v2, and Solana JSON-RPC respectively). The backend checks each EVM pair's
-chain ID before preparing a transfer and observes the exact token transfer on
-the booked network. NEAR Intents is used for supported routed cross-network
-payments; direct same-network NEAR, Sui and Aptos settlement is not implemented.
+no configured pair remain unavailable for direct settlement. TRON, TON, NEAR
+and Solana use `p2p_chain_rpcs`, a JSON object mapping `tron`, `ton`, `near` or
+`solana` to two independently operated HTTPS endpoints (TronGrid-compatible
+solidity API, TonAPI v2, NEAR JSON-RPC, and Solana JSON-RPC respectively). The
+backend checks each EVM pair's chain ID before preparing a transfer and observes
+the exact token transfer on the booked network; a NEAR handoff is credited only
+when the finalized `ft_transfer` names the booked payer, token, recipient and
+amount. NEAR Intents is used for supported routed cross-network payments; direct
+same-network Sui and Aptos settlement is not implemented.
 
 The deal stores the receiving network, exact catalog asset identity, token
 contract and EVM chain ID. Direct same-network settlement is enabled only when

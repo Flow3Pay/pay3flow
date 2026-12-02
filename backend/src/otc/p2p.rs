@@ -1100,6 +1100,7 @@ impl Service {
                     "tron" => super::chain::tron::call(&leg, token),
                     "ton" => super::chain::ton::call(&leg, token),
                     "solana" => super::chain::solana::call(&leg, token),
+                    "near" => super::chain::near::call(&leg, token),
                     _ => {
                         return Err(Error::Conflict(
                             "direct settlement is not configured for this network".into(),
@@ -1853,6 +1854,10 @@ impl Service {
             if !super::chain::solana::reference_valid(reference) {
                 return Err(invalid("invalid Solana transaction reference"));
             }
+        } else if chain == "near" {
+            if !super::chain::near::reference_valid(reference) {
+                return Err(invalid("invalid NEAR transaction reference"));
+            }
         } else {
             let bytes = wallet::unhex(reference)?;
             if bytes.len() != 32
@@ -2069,6 +2074,10 @@ impl Service {
                     "ton" => self.ton_evidence(&reference, &leg, token, &endpoints).await,
                     "solana" => {
                         self.solana_evidence(&reference, &leg, token, &endpoints)
+                            .await
+                    }
+                    "near" => {
+                        self.near_evidence(&reference, &leg, token, &endpoints)
                             .await
                     }
                     _ => Err(invalid("unsupported deal network")),
