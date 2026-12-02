@@ -43,6 +43,18 @@ pub(crate) fn public_key_string(public_key: &[u8]) -> Result<String> {
     ))
 }
 
+/// A `storage_deposit` call that registers a payee or the treasury with a
+/// NEP-141 token before it can receive a transfer.
+pub(crate) struct NearStorageDeposit {
+    pub contract: String,
+    pub account_id: String,
+    /// Attached deposit; 0.00125 NEAR is the usual storage cost.
+    pub amount_yocto: u128,
+    pub gas: u64,
+    pub nonce: u64,
+    pub block_hash: [u8; 32],
+}
+
 /// A native NEAR transfer from the temp wallet to another account.
 pub(crate) struct NearNativeTransfer {
     pub to: String,
@@ -146,7 +158,65 @@ impl WalletMaterial {
 
     /// Borsh bytes of a signed `ft_transfer`, the form the RPC accepts.
     pub(crate) fn sign_near_ft_transfer(&self, transfer: &FtTransfer) -> Result<Vec<u8>> {
+        Ok(self.sign_near_ft_transfer_with_hash(transfer)?.1)
+    }
+
+    /// The transaction hash together with the signed envelope. The hash is
+    /// what the settlement state machine polls, and it must be known before
+    /// broadcast so a lost RPC response cannot cause a second transfer.
+    pub(crate) fn sign_near_ft_transfer_with_hash(
+        &self,
+        transfer: &FtTransfer,
+    ) -> Result<(String, Vec<u8>)> {
         let signed = self.near_ft_transfer(transfer)?;
+        let hash = bs58::encode(signed.transaction.get_hash().0).into_string();
+        let bytes = borsh::to_vec(&signed)
+            .map_err(|_| invalid("NEAR transaction could not be serialized"))?;
+        Ok((hash, bytes))
+    }
+
+    /// Borsh bytes of a signed `storage_deposit` call.
+    pub(crate) fn sign_near_storage_deposit(
+        &self,
+        deposit: &NearStorageDeposit,
+    ) -> Result<Vec<u8>> {
+        if self.chain() != super::Chain::Near {
+            return Err(invalid(
+                "NEAR storage deposits require a NEAR temporary wallet",
+            ));
+        }
+        let public = self.public_key()?;
+        let public: [u8; 32] = public
+            .try_into()
+            .map_err(|_| invalid("NEAR public key has the wrong length"))?;
+        let seed = self.ed25519_secret()?;
+        let secret = SecretKey::ED25519(ED25519SecretKey::from_secret_key(*seed));
+        let args = serde_json::to_vec(&serde_json::json!({
+            "account_id": deposit.account_id,
+        }))
+        .map_err(|_| invalid("NEAR storage-deposit arguments could not be encoded"))?;
+        let action = Action::FunctionCall(Box::new(FunctionCallAction {
+            method_name: "storage_deposit".to_string(),
+            args,
+            gas: NearGas::from_gas(deposit.gas),
+            deposit: NearToken::from_yoctonear(deposit.amount_yocto),
+        }));
+        let transaction = Transaction::V0(TransactionV0 {
+            signer_id: self
+                .address()?
+                .parse::<AccountId>()
+                .map_err(|_| invalid("temporary wallet account id is invalid"))?,
+            public_key: PublicKey::ED25519(ED25519PublicKey(public)),
+            nonce: deposit.nonce,
+            receiver_id: deposit
+                .contract
+                .parse::<AccountId>()
+                .map_err(|_| invalid("NEP-141 token account is invalid"))?,
+            block_hash: CryptoHash(deposit.block_hash),
+            actions: vec![action],
+        });
+        let signature = secret.sign(transaction.get_hash());
+        let signed = SignedTransaction::new(signature, transaction);
         borsh::to_vec(&signed).map_err(|_| invalid("NEAR transaction could not be serialized"))
     }
 }
@@ -186,5 +256,27 @@ mod tests {
         // The broadcast bytes are the SDK's Borsh encoding of that transaction.
         let bytes = material.sign_near_ft_transfer(&transfer).unwrap();
         assert_eq!(bytes, borsh::to_vec(&signed).unwrap());
+        let (hash, signed_bytes) = material.sign_near_ft_transfer_with_hash(&transfer).unwrap();
+        assert_eq!(signed_bytes, bytes);
+        assert_eq!(
+            hash,
+            bs58::encode(signed.transaction.get_hash().0).into_string()
+        );
+    }
+
+    #[test]
+    fn storage_deposit_is_signed_before_broadcast() {
+        let material = material();
+        let bytes = material
+            .sign_near_storage_deposit(&NearStorageDeposit {
+                contract: "usdt.near".into(),
+                account_id: "ab".repeat(32),
+                amount_yocto: 1_250_000_000_000_000_000_000,
+                gas: 30_000_000_000_000,
+                nonce: 9,
+                block_hash: [4u8; 32],
+            })
+            .unwrap();
+        assert!(!bytes.is_empty());
     }
 }

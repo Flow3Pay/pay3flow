@@ -47,6 +47,16 @@ fn wallet(public_key: &[u8], secret_key: Vec<u8>) -> Result<TonWallet> {
     .map_err(|_| invalid("temporary wallet TON address could not be derived"))
 }
 
+/// The hash TonAPI uses to address an external message, computed locally so
+/// the settlement row can be persisted before the message is broadcast.
+pub(crate) fn message_hash(boc: &[u8]) -> Result<String> {
+    let boc = BagOfCells::parse(boc).map_err(|_| invalid("TON message could not be parsed"))?;
+    let root = boc
+        .root(0)
+        .map_err(|_| invalid("TON message has no root cell"))?;
+    Ok(root.cell_hash().to_hex())
+}
+
 pub(crate) fn address(public_key: &[u8]) -> Result<String> {
     let wallet = wallet(public_key, Vec::new())?;
     Ok(wallet.address.to_base64_url_flags(true, false))
@@ -196,5 +206,6 @@ mod tests {
             .unwrap();
         let boc = BagOfCells::parse(&bytes).unwrap();
         assert_eq!(boc.num_roots(), 1);
+        assert_eq!(message_hash(&bytes).unwrap().len(), 64);
     }
 }

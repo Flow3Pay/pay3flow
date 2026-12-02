@@ -69,6 +69,7 @@ tonlib-core = "0.26.11"
 num-bigint = "0.4"
 aptos-bcs = "0.1.4"
 solana-system-interface = { version = "3.3.0", features = ["bincode"] }
+spl-associated-token-account = "7"
 
 [dev-dependencies]
 bip39 = "2"

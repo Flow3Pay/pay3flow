@@ -211,7 +211,35 @@ impl Service {
         .await
     }
 
-    async fn ton_jetton_wallet(
+    /// `None` while the message is not indexed yet, otherwise whether the
+    /// wallet transaction that carried it succeeded.
+    pub(crate) async fn ton_message_confirmed(
+        &self,
+        endpoints: &[String],
+        hash: &str,
+    ) -> Result<Option<bool>> {
+        let mut last = None;
+        for endpoint in endpoints.iter().take(2) {
+            match self.ton_transaction(endpoint, hash).await {
+                Ok(Some(transaction)) => {
+                    let success = transaction["success"]
+                        .as_bool()
+                        .or_else(|| {
+                            transaction["description"]["aborted"]
+                                .as_bool()
+                                .map(|aborted| !aborted)
+                        })
+                        .unwrap_or(true);
+                    return Ok(Some(success));
+                }
+                Ok(None) => return Ok(None),
+                Err(error) => last = Some(error),
+            }
+        }
+        Err(last.unwrap_or_else(|| invalid("TON message status read failed")))
+    }
+
+    pub(crate) async fn ton_jetton_wallet(
         &self,
         endpoint: &str,
         owner: &str,

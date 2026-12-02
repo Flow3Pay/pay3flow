@@ -31,6 +31,9 @@ const SET_STATE: &str =
 const STALL_EXPIRED_INTENTS: &str = "UPDATE otc_temp_settlements SET state='stalled',last_error='NEAR Intents status remained pending for over two hours; operator review required',updated_at=now() WHERE trade_id=$1 AND state='intents_submitted' AND intents_started_at < now()-interval '2 hours'";
 const SET_PAYOUT_REFERENCE: &str = "UPDATE otc_temp_settlements SET reference=$2,state='payout_submitted',last_error=NULL,updated_at=now() WHERE trade_id=$1 AND state IN ('awaiting_payment','payout_claim')";
 const SET_FEE_REFERENCE: &str = "UPDATE otc_temp_settlements SET fee_reference=$2,fee_signed_transaction=$3,state='fee_submitted',last_error=NULL,updated_at=now() WHERE trade_id=$1 AND state IN ('payout_submitted','intents_submitted','intents_payout_submitted')";
+/// Non-EVM payouts are signed by the deal wallet itself, so the exact envelope
+/// is stored before broadcast and replayed if the first response is lost.
+const SET_TEMP_PAYOUT_REFERENCE: &str = "UPDATE otc_temp_settlements SET reference=$2,payout_signed_transaction=$3,state='payout_submitted',last_error=NULL,updated_at=now() WHERE trade_id=$1 AND state IN ('awaiting_payment','payout_claim')";
 const SET_TREASURY_PAYMENT: &str = "UPDATE otc_temp_settlements SET reference=$2,reserve_units=$3,payout_signed_transaction=$4,state='payout_submitted',last_error=NULL,updated_at=now() WHERE trade_id=$1 AND state IN ('awaiting_payment','payout_claim')";
 const SET_INTENTS_QUOTE: &str = "UPDATE otc_temp_settlements SET reference=$2,deposit_address=$3,deposit_memo=$4,quote_id=$5,source_units=$6,minimum_units=$7,intents_started_at=now(),state='intents_submitted',last_error=NULL,updated_at=now() WHERE trade_id=$1 AND state IN ('awaiting_payment','payout_claim')";
 const WALLET_SECRET_FOR_ROLE: &str = "SELECT chain,address,derivation_index,salt,key_ciphertext FROM otc_temp_wallets WHERE trade_id=$1 AND role=$2 AND status='active' LIMIT 1";
@@ -280,6 +283,26 @@ pub(crate) async fn set_payout_reference(
     client
         .execute(SET_PAYOUT_REFERENCE, &[trade_id, &reference])
         .await?;
+    Ok(())
+}
+
+pub(crate) async fn set_temp_payout_reference(
+    client: &(impl GenericClient + Sync),
+    trade_id: &Uuid,
+    reference: &str,
+    signed_transaction: &[u8],
+) -> Result<()> {
+    let updated = client
+        .execute(
+            SET_TEMP_PAYOUT_REFERENCE,
+            &[trade_id, &reference, &signed_transaction],
+        )
+        .await?;
+    if updated != 1 {
+        return Err(crate::otc::error::Error::Conflict(
+            "temporary payout claim was lost before it was persisted".into(),
+        ));
+    }
     Ok(())
 }
 

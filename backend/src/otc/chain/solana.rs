@@ -287,6 +287,47 @@ impl Service {
         Err(last.unwrap_or_else(|| invalid("Solana native balance read failed")))
     }
 
+    /// `None` while the signature is unknown or unfinalized, `Some(true)` once
+    /// it is confirmed without error, `Some(false)` when it is confirmed but
+    /// reverted. Confirmation is read from chain state, never assumed.
+    pub(crate) async fn solana_signature_confirmed(
+        &self,
+        endpoints: &[String],
+        signature: &str,
+    ) -> Result<Option<bool>> {
+        let mut last = None;
+        for endpoint in endpoints.iter().take(2) {
+            match self
+                .solana_read(
+                    endpoint,
+                    "getSignatureStatuses",
+                    json!([[signature], {"searchTransactionHistory": true}]),
+                )
+                .await
+            {
+                Ok(value) => {
+                    let status = value["value"]
+                        .as_array()
+                        .and_then(|statuses| statuses.first())
+                        .cloned()
+                        .unwrap_or(Value::Null);
+                    if status.is_null() {
+                        return Ok(None);
+                    }
+                    if !matches!(
+                        status["confirmationStatus"].as_str(),
+                        Some("confirmed") | Some("finalized")
+                    ) {
+                        return Ok(None);
+                    }
+                    return Ok(Some(status["err"].is_null()));
+                }
+                Err(error) => last = Some(error),
+            }
+        }
+        Err(last.unwrap_or_else(|| invalid("Solana signature status read failed")))
+    }
+
     pub(crate) async fn solana_evidence(
         &self,
         reference: &str,

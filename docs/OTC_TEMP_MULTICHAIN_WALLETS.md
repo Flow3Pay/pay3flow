@@ -33,8 +33,13 @@ the configured native reserve are funded from the permanent treasury by a
 signed transfer persisted in `otc_temp_gas` before broadcast; a retry after an
 ambiguous RPC response replays the same envelope. Accept requires the treasury
 to hold two reserves so it can fund the deal wallet and still pay its own
-transaction. Treasury top-up from collected fees, alerting, and settlement
-workers for NEAR, TON, Solana and Aptos are not implemented.
+transaction. Solana, NEAR and TON settlement
+workers are implemented: each pays the net from the deal wallet, sweeps the
+withheld fee to the treasury and recycles the address after the sweep
+confirms. Solana creates the payee's associated token account in the payout
+transaction and NEAR registers the payee's NEP-141 storage first. Aptos
+settlement, treasury top-up from collected fees, and alerting remain
+not implemented.
 Everscale payout now persists the exact signed external message before
 broadcast and retries that message after an ambiguous send. Recovery still
 requires operator review if the message expires without inclusion. Do not

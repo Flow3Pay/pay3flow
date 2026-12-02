@@ -10,8 +10,11 @@ USD deposit and payout are custodial; for a cross-network deal, Intents pays
 the `usd_out` temp, which then pays the recipient. Same-chain payouts come
 from the per-chain treasury while the full deposit remains on the USD temp.
 The EVER payer deposits on `temp_ever`; the worker forwards the booked amount
-to `ever_payee` after USD settlement. Automatic top-up of the treasury itself
-is not implemented, and non-EVM stablecoin custody is not available.
+to `ever_payee` after USD settlement. Solana, NEAR and TON deals use the same
+custodial flow once those chains are listed in the configured temporary-wallet
+networks: the worker funds native gas from the treasury, pays the net from the
+deal wallet, sweeps the fee to the treasury and recycles the address.
+Automatic top-up of the treasury itself is not implemented.
 
 A settlement that stops moving pages the operator without any scrape. The
 worker's alert tick raises a P1 incident for each live `delivery_pending` deal

@@ -3,7 +3,7 @@ use super::super::error::{invalid, Result};
 use serde_json::{json, Value};
 
 impl super::super::Service {
-    async fn near_read(&self, endpoint: &str, body: Value) -> Result<Value> {
+    async fn near_read_raw(&self, endpoint: &str, body: Value) -> Result<Value> {
         let response: Value = self
             .http
             .post(endpoint)
@@ -13,10 +13,120 @@ impl super::super::Service {
             .error_for_status()?
             .json()
             .await?;
+        Ok(response)
+    }
+
+    async fn near_read(&self, endpoint: &str, body: Value) -> Result<Value> {
+        let response = self.near_read_raw(endpoint, body).await?;
         if response.get("error").is_some() {
             return Err(invalid("NEAR RPC failed"));
         }
         Ok(response)
+    }
+
+    /// Reads a NEP-141 view function and decodes its JSON result.
+    async fn near_call_json(
+        &self,
+        endpoints: &[String],
+        contract: &str,
+        method: &str,
+        args: Value,
+    ) -> Result<Option<Value>> {
+        let mut last = None;
+        for endpoint in endpoints.iter().take(2) {
+            let body = json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "query",
+                "params": {
+                    "request_type": "call_function",
+                    "finality": "final",
+                    "account_id": contract,
+                    "method_name": method,
+                    "args_base64": base64_encode(&args)
+                }
+            });
+            match self.near_read(endpoint, body).await {
+                Ok(value) => {
+                    let bytes = near_result_bytes(&value)?;
+                    let text = String::from_utf8(bytes)
+                        .map_err(|_| invalid("NEAR view result is not UTF-8"))?;
+                    return Ok(Some(
+                        serde_json::from_str(text.trim()).unwrap_or(Value::Null),
+                    ));
+                }
+                Err(error) => last = Some(error),
+            }
+        }
+        Err(last.unwrap_or_else(|| invalid("NEAR view call failed")))
+    }
+
+    /// `true` when the account already holds NEP-141 storage on the contract;
+    /// a transfer to an unregistered account is rejected by the token.
+    pub(crate) async fn near_storage_deposited(
+        &self,
+        endpoints: &[String],
+        contract: &str,
+        account: &str,
+    ) -> Result<bool> {
+        let Some(value) = self
+            .near_call_json(
+                endpoints,
+                contract,
+                "storage_balance_of",
+                json!({"account_id": account}),
+            )
+            .await?
+        else {
+            return Ok(false);
+        };
+        let total = value["total"].as_str().unwrap_or("0");
+        Ok(total.parse::<u128>().unwrap_or(0) > 0)
+    }
+
+    /// `None` while the hash is unknown, `Some(true)` once the transaction
+    /// succeeded, `Some(false)` when it failed on chain.
+    pub(crate) async fn near_transaction_confirmed(
+        &self,
+        endpoints: &[String],
+        hash: &str,
+        sender: &str,
+    ) -> Result<Option<bool>> {
+        let mut last = None;
+        for endpoint in endpoints.iter().take(2) {
+            let body = json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tx",
+                "params": [hash, sender]
+            });
+            match self.near_read_raw(endpoint, body).await {
+                Ok(value) => {
+                    if let Some(error) = value.get("error") {
+                        let message = error["message"].as_str().unwrap_or_default();
+                        let cause = error["cause"]["name"].as_str().unwrap_or_default();
+                        if message.contains("UNKNOWN_TRANSACTION")
+                            || cause.contains("UNKNOWN_TRANSACTION")
+                            || message.contains("UnknownTransaction")
+                        {
+                            return Ok(None);
+                        }
+                        last = Some(invalid("NEAR transaction status failed"));
+                        continue;
+                    }
+                    let status = &value["result"]["status"];
+                    if status.get("SuccessValue").is_some() {
+                        return Ok(Some(true));
+                    }
+                    if status.get("Failure").is_some() {
+                        return Ok(Some(false));
+                    }
+                    return Ok(None);
+                }
+                Err(error) => last = Some(error),
+            }
+        }
+        Err(last.unwrap_or_else(|| invalid("NEAR transaction status read failed")))
     }
 
     /// Reads native NEAR balance (in yoctoNEAR) via view_account.
@@ -75,21 +185,11 @@ impl super::super::Service {
             });
             match self.near_read(endpoint, body).await {
                 Ok(value) => {
-                    let result = value["result"]["result"]
-                        .as_array()
-                        .ok_or_else(|| invalid("NEAR ft_balance_of missing"))?;
-                    let bytes: Vec<u8> = result
-                        .iter()
-                        .filter_map(|v| v.as_u64().map(|n| n as u8))
-                        .collect();
-                    let s = String::from_utf8(bytes)
+                    let bytes = near_result_bytes(&value)?;
+                    let text = String::from_utf8(bytes)
                         .map_err(|_| invalid("invalid NEAR balance bytes"))?;
-                    let s = s.trim_matches('"').trim_matches(char::from(0));
-                    // result is JSON string
-                    let parsed: Value =
-                        serde_json::from_str(s.trim()).unwrap_or(Value::String(s.to_string()));
-                    let amount_str = parsed.as_str().unwrap_or(s.trim());
-                    return amount_str
+                    let text = text.trim().trim_matches('"');
+                    return text
                         .parse::<u128>()
                         .map_err(|_| invalid("invalid NEAR token balance"));
                 }
@@ -195,6 +295,17 @@ impl super::super::Service {
         }
         Err(last.unwrap_or_else(|| invalid("NEAR access key nonce fetch failed")))
     }
+}
+
+/// The JSON-RPC `result.result` array as raw bytes.
+fn near_result_bytes(value: &Value) -> Result<Vec<u8>> {
+    let result = value["result"]["result"]
+        .as_array()
+        .ok_or_else(|| invalid("NEAR view result is missing"))?;
+    Ok(result
+        .iter()
+        .filter_map(|byte| byte.as_u64().map(|byte| byte as u8))
+        .collect())
 }
 
 fn base64_encode(value: &Value) -> String {
