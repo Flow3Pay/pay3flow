@@ -21,7 +21,7 @@ const { createRequire } = require("node:module");
 const req = createRequire("/home/lion/workspaces/pay3flow/pay3low-svelte-frontend/");
 const { createPublicClient, http, formatEther } = req("viem");
 const { mainnet } = req("viem/chains");
-const { mnemonicToAccount, privateKeyToAccount } = req("viem/accounts");
+const { privateKeyToAccount } = req("viem/accounts");
 const { mnemonicToSeedSync } = req("@scure/bip39");
 const { HDKey } = req("@scure/bip32");
 
@@ -29,10 +29,30 @@ const SSH = "ssh -o BatchMode=yes root@195.123.218.200";
 const KUBECTL = "k3s kubectl -n pay3flow";
 const INFO = Buffer.from("otc-temp-wallet-v1");
 
+function readStdin() {
+  try {
+    return require("node:fs").readFileSync(0, "utf8");
+  } catch {
+    return "";
+  }
+}
+
 async function main() {
-const mnemonic = (process.argv[2] || "").trim();
+// A mnemonic passed as an argument lands in shell history and the process
+// list, so it can also be piped in: setup-treasury - < file, or
+// read -rsp 'mnemonic: ' M && printf '%s' "$M" | setup-treasury -
+const arg = (process.argv[2] || "").trim();
+const mnemonic = (arg === "-" || (!arg && !process.stdin.isTTY)
+  ? readStdin()
+  : arg
+).trim().replace(/\s+/g, " ");
 if (!mnemonic) {
   console.error('Usage: setup-treasury "word1 word2 ... word12"');
+  console.error('   or: read -rsp "mnemonic: " M && printf %s "$M" | setup-treasury -');
+  process.exit(2);
+}
+if (mnemonic.split(" ").length < 12) {
+  console.error("Mnemonic looks too short (expected 12 or 24 words).");
   process.exit(2);
 }
 
