@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# Import an operator-provided mnemonic (or 32-byte hex key) as the permanent
+# treasury for one chain. The key is sealed into the backend's
+# OTC_TREASURY_KEY_<CHAIN> secret, the backend is restarted, and the resulting
+# treasury address is wired as that chain's fee recipient so gas source and fee
+# recipient match.
+#
+# Usage:
+#   ./scripts/setup-treasury-key <chain>            # reads mnemonic/key from stdin
+#   ./scripts/setup-treasury-key <chain> "mnemonic or hex key"
+# Chains: ethereum, solana, near, ton (and any custody chain id).
+set -euo pipefail
+
+CHAIN="${1:-}"
+if [[ -z "$CHAIN" ]]; then
+  echo "usage: $0 <chain> [mnemonic or 32-byte hex key]" >&2
+  exit 1
+fi
+shift || true
+
+INPUT="${*:-}"
+if [[ -z "$INPUT" ]]; then
+  read -r INPUT
+fi
+if [[ -z "$INPUT" ]]; then
+  echo "mnemonic or key required" >&2
+  exit 1
+fi
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+# Accept either a raw 32-byte hex key or a mnemonic.
+if [[ "$INPUT" =~ ^0[xX]?[0-9a-fA-F]{64}$ ]]; then
+  KEY="${INPUT#0x}"
+  KEY="${KEY#0X}"
+else
+  KEY="$(node "$PROJECT_ROOT/scripts/mnemonic-to-key.mjs" "$INPUT")"
+fi
+
+ENV_NAME="OTC_TREASURY_KEY_$(echo "$CHAIN" | tr 'a-z-' 'A-Z_')"
+echo "derived key for $CHAIN -> $ENV_NAME"
+
+SSH="ssh -o BatchMode=yes -o StrictHostKeyChecking=yes root@195.123.218.200"
+KUBECTL="sudo /run/current-system/sw/bin/k3s kubectl -n pay3flow"
+
+B64="$(python3 -c "import base64,sys; print(base64.b64encode(sys.argv[1].encode()).decode())" "$KEY")"
+$SSH "$KUBECTL patch secret pay3flow-secrets -p '{\"data\":{\"$ENV_NAME\":\"$B64\"}}'" >/dev/null
+
+$SSH "$KUBECTL rollout restart deployment/pay3flow-backend" >/dev/null
+$SSH "$KUBECTL rollout status --timeout=2m deployment/pay3flow-backend" >/dev/null
+
+ADDR=""
+for i in $(seq 1 30); do
+  ADDR="$(curl -s https://pay3flow.lefine.pro/api/otc/p2p/assets | python3 -c "
+import sys,json
+d=json.load(sys.stdin)
+nets=d.get('custody',{}).get('readiness',{}).get('networks',{})
+n=nets.get('$CHAIN',{})
+print(n.get('treasury_address',''))
+" 2>/dev/null || true)"
+  if [[ -n "$ADDR" ]]; then break; fi
+  sleep 2
+done
+if [[ -z "$ADDR" ]]; then
+  echo "could not read treasury address for $CHAIN" >&2
+  exit 1
+fi
+echo "treasury address: $ADDR"
+
+CUR_B64="$($SSH "$KUBECTL get secret pay3flow-secrets -o jsonpath='{.data.OTC_FEE_RECIPIENTS}'" 2>/dev/null || true)"
+if [[ -n "$CUR_B64" ]]; then
+  python3 - "$CUR_B64" "$CHAIN" "$ADDR" > /tmp/fee_b64_new.txt <<'PY'
+import sys, json, base64
+b64, chain, addr = sys.argv[1], sys.argv[2], sys.argv[3]
+items = json.loads(base64.b64decode(b64))
+items = [x for x in items if not str(x).startswith(chain + '=')]
+items.append(f'{chain}={addr}')
+print(base64.b64encode(json.dumps(items).encode()).decode(), end='')
+PY
+  NEW_B64="$(cat /tmp/fee_b64_new.txt)"
+  $SSH "$KUBECTL patch secret pay3flow-secrets -p '{\"data\":{\"OTC_FEE_RECIPIENTS\":\"$NEW_B64\"}}'" >/dev/null
+  $SSH "$KUBECTL rollout restart deployment/pay3flow-backend" >/dev/null
+  $SSH "$KUBECTL rollout status --timeout=2m deployment/pay3flow-backend" >/dev/null
+fi
+
+echo "done. treasury=$ADDR (gas+fee same wallet)"
+echo "verify: curl -s https://pay3flow.lefine.pro/api/otc/p2p/assets | python3 -c \"import sys,json;d=json.load(sys.stdin);print(d['custody']['readiness']['networks'].get('$CHAIN',{}))\""

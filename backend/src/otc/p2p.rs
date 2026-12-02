@@ -551,6 +551,7 @@ impl Service {
                             chain,
                             &seed[..],
                             derivation_index,
+                            false,
                         )?;
                         (material, None, slot.address, Some(slot.id))
                     } else {
@@ -617,6 +618,7 @@ impl Service {
                         &sealed.salt,
                         &sealed.ciphertext,
                         None,
+                        false,
                     )
                     .await?;
                     wallet_id

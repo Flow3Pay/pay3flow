@@ -47,3 +47,9 @@ UPDATE otc_p2p_attempts a SET temp_wallet_id = w.id
  WHERE a.temp_wallet_id IS NULL AND a.kind = 'payment'
    AND a.trade_id = w.trade_id
    AND a.instructions->'leg'->>'sender' = w.address;
+
+-- Raw imported keys (operator-provided) are stored verbatim instead of being
+-- HMAC-derived from a seed. The flag tells the loader which interpretation
+-- to use; generated rows keep the default false.
+ALTER TABLE otc_temp_wallets
+  ADD COLUMN IF NOT EXISTS raw BOOLEAN NOT NULL DEFAULT FALSE;

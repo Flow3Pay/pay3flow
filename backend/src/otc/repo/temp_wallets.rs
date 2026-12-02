@@ -8,14 +8,14 @@ use tokio_postgres::Row;
 use uuid::Uuid;
 
 const COLUMNS: &str = "id,trade_id,role,chain,address,derivation_index,status";
-const INSERT: &str = "INSERT INTO otc_temp_wallets(id,trade_id,role,chain,address,derivation_index,salt,key_ciphertext,parent_wallet_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING";
+const INSERT: &str = "INSERT INTO otc_temp_wallets(id,trade_id,role,chain,address,derivation_index,salt,key_ciphertext,parent_wallet_id,raw) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING";
 const FOR_TRADE: &str = "SELECT id,trade_id,role,chain,address,derivation_index,status FROM otc_temp_wallets WHERE trade_id=$1 ORDER BY created_at";
 const BY_ADDRESS: &str = "SELECT id,trade_id,role,chain,address,derivation_index,status FROM otc_temp_wallets WHERE chain=$1 AND address=$2 AND status='active' ORDER BY created_at DESC LIMIT 1";
 const SET_STATUS: &str = "UPDATE otc_temp_wallets SET status=$2,updated_at=now() WHERE id=$1";
 const RECYCLE: &str =
     "UPDATE otc_temp_wallets SET trade_id=NULL,status='recycled',updated_at=now() WHERE id=$1";
 const RETURN_TO_POOL: &str = "UPDATE otc_temp_wallets SET trade_id=NULL,status='active',updated_at=now() WHERE id=$1 AND status='active'";
-const TREASURY: &str = "SELECT id,chain,address,derivation_index,salt,key_ciphertext FROM otc_temp_wallets WHERE role='treasury' AND trade_id IS NULL AND chain=$1 AND status='active' ORDER BY created_at LIMIT 1";
+const TREASURY: &str = "SELECT id,chain,address,derivation_index,salt,key_ciphertext,raw FROM otc_temp_wallets WHERE role='treasury' AND trade_id IS NULL AND chain=$1 AND status='active' ORDER BY created_at LIMIT 1";
 const LOCK_POOL_SLOT: &str = "SELECT id,address,derivation_index,salt,key_ciphertext FROM otc_temp_wallets WHERE trade_id IS NULL AND chain=$1 AND role IN ('usd','usd_in') AND status='active' ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED";
 const ATTACH_POOL_SLOT: &str = "UPDATE otc_temp_wallets SET trade_id=$2,role=$3,updated_at=now() WHERE id=$1 AND trade_id IS NULL AND status='active'";
 const DELETE_ROLE: &str = "UPDATE otc_temp_wallets SET status='deleted',updated_at=now() WHERE trade_id=$1 AND role=$2 AND status<>'deleted'";
@@ -102,6 +102,7 @@ pub(crate) async fn insert(
     salt: &[u8],
     key_ciphertext: &[u8],
     parent_wallet_id: Option<&Uuid>,
+    raw: bool,
 ) -> Result<bool> {
     let index = i32::try_from(derivation_index)
         .map_err(|_| crate::otc::error::invalid("derivation index is out of range"))?;
@@ -118,6 +119,7 @@ pub(crate) async fn insert(
                 &salt,
                 &key_ciphertext,
                 &parent_wallet_id,
+                &raw,
             ],
         )
         .await?;
@@ -161,6 +163,7 @@ pub(crate) struct TreasuryWallet {
     pub derivation_index: i32,
     pub salt: Vec<u8>,
     pub key_ciphertext: Vec<u8>,
+    pub raw: bool,
 }
 
 /// A previously derived USD address atomically attached to one new deal.
@@ -596,6 +599,7 @@ pub(crate) async fn treasury(
             derivation_index: row.get("derivation_index"),
             salt: row.get("salt"),
             key_ciphertext: row.get("key_ciphertext"),
+            raw: row.get("raw"),
         }))
 }
 

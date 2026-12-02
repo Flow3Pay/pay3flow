@@ -331,7 +331,7 @@ impl Service {
         let chain = temp_wallet::Chain::parse(chain)?;
         let index = u32::try_from(derivation_index)
             .map_err(|_| invalid("temporary wallet derivation index is invalid"))?;
-        WalletMaterial::from_seed(chain, &seed[..], index)
+        WalletMaterial::from_seed(chain, &seed[..], index, false)
     }
 
     /// Makes sure a deal wallet can pay its own transaction. Gas comes from
@@ -908,7 +908,20 @@ impl Service {
             return Ok(treasury);
         }
         let parsed = temp_wallet::Chain::parse(chain)?;
-        let material = WalletMaterial::generate(parsed)?;
+        // Operator-provided raw key takes precedence over a generated one.
+        // Env var name: OTC_TREASURY_KEY_<CHAIN_UPPER> (dashes -> underscores),
+        // value is 32 bytes hex.
+        let env_name = format!(
+            "OTC_TREASURY_KEY_{}",
+            chain.to_ascii_uppercase().replace('-', "_")
+        );
+        let (material, raw) = if let Ok(hex_key) = std::env::var(&env_name) {
+            let bytes = super::wallet::unhex(hex_key.trim())
+                .map_err(|_| invalid("invalid OTC_TREASURY_KEY hex"))?;
+            (WalletMaterial::from_raw(parsed, &bytes)?, true)
+        } else {
+            (WalletMaterial::generate(parsed)?, false)
+        };
         let sealed = temp_wallet::seal(&self.secrets_key, material.seed())?;
         repo::temp_wallets::insert(
             client,
@@ -921,6 +934,7 @@ impl Service {
             &sealed.salt,
             &sealed.ciphertext,
             None,
+            raw,
         )
         .await?;
         repo::temp_wallets::treasury(client, chain)
@@ -2281,7 +2295,7 @@ impl Service {
         let chain = temp_wallet::Chain::parse(&treasury.chain)?;
         let index = u32::try_from(treasury.derivation_index)
             .map_err(|_| invalid("treasury wallet derivation index is invalid"))?;
-        WalletMaterial::from_seed(chain, &seed[..], index)
+        WalletMaterial::from_seed(chain, &seed[..], index, treasury.raw)
     }
 
     /// A terminal USD payout retires the roles that were reserved at Accept
@@ -2389,6 +2403,7 @@ impl Service {
             &sealed.salt,
             &sealed.ciphertext,
             Some(&row.wallet_id),
+            false,
         )
         .await?;
         repo::temp_wallets::set_status(client, &row.wallet_id, "recycled").await

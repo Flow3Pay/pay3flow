@@ -225,7 +225,7 @@ mod tests {
     const GOLDEN_SIGNED: &str = "bc5098814f4d54a0d175ec70a72d9a95910f6fae0decfd34bf24d7c5a2341ace0300000000000000020000000000000000000000000000000000000000000000000000000000000001167072696d6172795f66756e6769626c655f73746f7265087472616e73666572010700000000000000000000000000000000000000000000000000000000000000010e66756e6769626c655f6173736574084d657461646174610003201111111111111111111111111111111111111111111111111111111111111111202222222222222222222222222222222222222222222222222222222222222222084081ba0100000000204e000000000000640000000000000000d2496b000000000100206aed022ad63d599e6a2962202bb29ae9258b53789b58d1d097d1d91cb6ffbc3d401fe27199491d6ac76069040b6c0b89408fff42fdbabc3fc3fb635d3c759dd3ff8107887636f478a5ab1af8cba6b9bbfa2e9cf06f79241ada9f5cafd1aa54840d";
 
     fn material() -> WalletMaterial {
-        WalletMaterial::from_seed(Chain::Aptos, &[7u8; 32], 0).expect("material")
+        WalletMaterial::from_seed(Chain::Aptos, &[7u8; 32], 0, false).expect("material")
     }
 
     fn transfer() -> FaTransfer {
@@ -274,10 +274,12 @@ mod tests {
 
     #[test]
     fn allocation_rejects_other_chains_and_bad_addresses() {
-        assert!(WalletMaterial::from_seed(Chain::Solana, &[7u8; 32], 0)
-            .unwrap()
-            .sign_aptos_fa_transfer(&transfer())
-            .is_err());
+        assert!(
+            WalletMaterial::from_seed(Chain::Solana, &[7u8; 32], 0, false)
+                .unwrap()
+                .sign_aptos_fa_transfer(&transfer())
+                .is_err()
+        );
         let mut bad = transfer();
         bad.recipient = "0xnot-hex".to_owned();
         assert!(material().sign_aptos_fa_transfer(&bad).is_err());

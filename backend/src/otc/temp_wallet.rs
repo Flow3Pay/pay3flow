@@ -218,6 +218,7 @@ pub(crate) struct WalletMaterial {
     chain: Chain,
     seed: Zeroizing<Vec<u8>>,
     derivation_index: u32,
+    raw: bool,
 }
 
 pub(crate) struct WalletSignature {
@@ -235,12 +236,18 @@ impl WalletMaterial {
             chain,
             seed,
             derivation_index: 0,
+            raw: false,
         })
     }
 
     /// Build material from a stored seed. Seeds are 16 to 64 bytes; the BIP39
     /// vectors use the standard 64-byte seed.
-    pub(crate) fn from_seed(chain: Chain, seed: &[u8], derivation_index: u32) -> Result<Self> {
+    pub(crate) fn from_seed(
+        chain: Chain,
+        seed: &[u8],
+        derivation_index: u32,
+        raw: bool,
+    ) -> Result<Self> {
         if !(16..=64).contains(&seed.len()) || derivation_index > MAX_INDEX {
             return Err(invalid("invalid temporary wallet seed or derivation index"));
         }
@@ -248,6 +255,22 @@ impl WalletMaterial {
             chain,
             seed: Zeroizing::new(seed.to_vec()),
             derivation_index,
+            raw,
+        })
+    }
+
+    /// Build material from a raw 32-byte key provided by the operator. The key is
+    /// stored verbatim and used directly (no HD derivation); this is how a
+    /// treasury wallet gets its own key instead of a platform-derived one.
+    pub(crate) fn from_raw(chain: Chain, key: &[u8]) -> Result<Self> {
+        if key.len() != 32 {
+            return Err(invalid("raw temporary wallet key must be 32 bytes"));
+        }
+        Ok(Self {
+            chain,
+            seed: Zeroizing::new(key.to_vec()),
+            derivation_index: 0,
+            raw: true,
         })
     }
 
@@ -262,6 +285,7 @@ impl WalletMaterial {
             chain: self.chain,
             seed: self.seed.clone(),
             derivation_index: index,
+            raw: self.raw,
         })
     }
 
@@ -284,6 +308,13 @@ impl WalletMaterial {
     }
 
     fn secp256k1(&self) -> Result<SigningKey> {
+        if self.raw {
+            let bytes: [u8; 32] = self.seed.as_slice()[..32]
+                .try_into()
+                .map_err(|_| invalid("temporary wallet key is invalid"))?;
+            return SigningKey::from_bytes((&bytes).into())
+                .map_err(|_| invalid("temporary wallet key is invalid"));
+        }
         let coin = self
             .chain
             .coin_type()
@@ -301,6 +332,12 @@ impl WalletMaterial {
     /// ed25519 families get a domain-separated child key so one seed can serve
     /// successive `create_based_on` rows without an HD-ed25519 dependency.
     fn ed25519(&self) -> Result<EdSigningKey> {
+        if self.raw {
+            let key: [u8; 32] = self.seed.as_slice()[..32]
+                .try_into()
+                .map_err(|_| invalid("temporary wallet key is invalid"))?;
+            return Ok(EdSigningKey::from_bytes(&key));
+        }
         let mut mac = <Hmac<Sha512> as Mac>::new_from_slice(self.seed.as_slice())
             .map_err(|_| invalid("temporary wallet seed is invalid"))?;
         mac.update(INFO);
@@ -488,7 +525,7 @@ mod tests {
         )
         .expect("test mnemonic");
         let seed = mnemonic.to_seed("");
-        WalletMaterial::from_seed(chain, &seed, 0).expect("material")
+        WalletMaterial::from_seed(chain, &seed, 0, false).expect("material")
     }
 
     #[test]

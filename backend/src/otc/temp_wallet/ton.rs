@@ -160,7 +160,7 @@ mod tests {
     use super::*;
 
     fn material() -> WalletMaterial {
-        WalletMaterial::from_seed(Chain::Ton, &[7u8; 32], 0).expect("material")
+        WalletMaterial::from_seed(Chain::Ton, &[7u8; 32], 0, false).expect("material")
     }
 
     #[test]
