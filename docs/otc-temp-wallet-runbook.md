@@ -16,9 +16,10 @@ networks: the worker funds native gas from the treasury, pays the net from the
 deal wallet, sweeps the fee to the treasury and recycles the address. A deal
 that expires or is cancelled before a payout was signed moves to
 `refund_submitted` and then `refunded`: the worker sends the wallet's whole
-token balance back to `usdt_payer` and recycles the address. A `failed` refund
-or a `refund_claim` older than two minutes is retried automatically; a
-settlement that reaches `stalled` still needs operator review. Automatic
+token balance back to `usdt_payer` and recycles the address. A `refund_claim`
+older than two minutes is retried automatically; a refund the chain reverts
+moves to `failed`, and a settlement that reaches `stalled` still needs operator
+review. Automatic
 top-up of the treasury itself is not implemented.
 
 A settlement that stops moving pages the operator without any scrape. The
