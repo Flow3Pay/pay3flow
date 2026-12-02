@@ -175,6 +175,11 @@ pub(crate) fn plan(
     if !send.custody_settlement() || !get.custody_settlement() {
         return Ok(None);
     }
+    // A cross-network custodial payout runs through the EVM Intents leg, so a
+    // non-EVM side keeps the routed path until that leg exists for it.
+    if send != get && (!send.is_evm() || !get.is_evm()) {
+        return Ok(None);
+    }
     let mut wallets = vec![(Role::Ever, Chain::Everscale)];
     if get == send {
         wallets.push((Role::Usd, send));
@@ -753,6 +758,28 @@ mod tests {
         );
         assert!(plan("base", "ethereum").unwrap().is_none());
         assert!(plan("ethereum", "base").unwrap().is_none());
+    }
+
+    #[test]
+    fn custody_is_same_network_only_outside_evm() {
+        assert_eq!(
+            plan("solana", "solana").unwrap().unwrap(),
+            vec![(Role::Ever, Chain::Everscale), (Role::Usd, Chain::Solana)]
+        );
+        assert_eq!(
+            plan("near", "near").unwrap().unwrap(),
+            vec![(Role::Ever, Chain::Everscale), (Role::Usd, Chain::Near)]
+        );
+        assert_eq!(
+            plan("ton", "ton").unwrap().unwrap(),
+            vec![(Role::Ever, Chain::Everscale), (Role::Usd, Chain::Ton)]
+        );
+        // The cross-network payout runs through the EVM Intents leg, so a
+        // non-EVM side keeps the routed path instead of parking funds.
+        assert!(plan("solana", "ton").unwrap().is_none());
+        assert!(plan("solana", "ethereum").unwrap().is_none());
+        assert!(plan("ethereum", "near").unwrap().is_none());
+        assert!(plan("tron", "tron").unwrap().is_none());
     }
 
     #[test]
