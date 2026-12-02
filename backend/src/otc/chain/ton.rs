@@ -59,6 +59,249 @@ fn body_amount(value: &Value) -> Option<u128> {
 }
 
 impl Service {
+    /// TON has two HTTP dialects for the same chain data. TonAPI serves decoded
+    /// traces at the host root; toncenter serves the same facts under `/api/v3`
+    /// (and broadcasts under `/api/v2`). Either can back a configured endpoint,
+    /// so the settlement paths dispatch per endpoint.
+    fn is_toncenter(endpoint: &str) -> bool {
+        endpoint.contains("toncenter")
+    }
+
+    fn ton_base(endpoint: &str) -> &str {
+        endpoint.trim_end_matches('/')
+    }
+
+    fn toncents_receipt(tx: &Value) -> bool {
+        tx["description"]["aborted"].as_bool() != Some(true)
+            && tx["description"]["compute_ph"]["success"].as_bool() != Some(false)
+            && tx["description"]["action"]["success"].as_bool() != Some(false)
+    }
+
+    async fn toncenter_balance(&self, endpoint: &str, owner: &str) -> Result<u128> {
+        let body: Value = self
+            .http
+            .get(format!("{}/api/v3/accountStates", Self::ton_base(endpoint)))
+            .query(&[("address", owner), ("include_boc", "false")])
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let Some(account) = body["accounts"]
+            .as_array()
+            .and_then(|accounts| accounts.first())
+        else {
+            return Ok(0);
+        };
+        number(&account["balance"]).map_err(|_| invalid("TON native balance is malformed"))
+    }
+
+    async fn toncenter_seqno(&self, endpoint: &str, owner: &str) -> Result<u32> {
+        let body: Value = self
+            .http
+            .post(format!("{}/api/v3/runGetMethod", Self::ton_base(endpoint)))
+            .json(&json!({"address": owner, "method": "seqno", "stack": []}))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        if body["exit_code"].as_i64() != Some(0) {
+            return Ok(0);
+        }
+        let raw = body["stack"][0]["value"].as_str().unwrap_or("0");
+        let parsed = match raw.strip_prefix("0x") {
+            Some(hex) => u32::from_str_radix(hex, 16),
+            None => raw.parse(),
+        };
+        Ok(parsed.unwrap_or(0))
+    }
+
+    async fn toncenter_jetton_wallet(
+        &self,
+        endpoint: &str,
+        owner: &str,
+        master: &str,
+    ) -> Result<Option<String>> {
+        let body: Value = self
+            .http
+            .get(format!(
+                "{}/api/v3/jetton/wallets",
+                Self::ton_base(endpoint)
+            ))
+            .query(&[
+                ("owner_address", owner),
+                ("jetton_address", master),
+                ("limit", "1"),
+            ])
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        Ok(body["jetton_wallets"]
+            .as_array()
+            .and_then(|wallets| wallets.first())
+            .and_then(|wallet| wallet["address"].as_str())
+            .and_then(canonical_address))
+    }
+
+    async fn toncenter_token_balance(
+        &self,
+        endpoint: &str,
+        owner: &str,
+        master: &str,
+    ) -> Result<u128> {
+        let body: Value = self
+            .http
+            .get(format!(
+                "{}/api/v3/jetton/wallets",
+                Self::ton_base(endpoint)
+            ))
+            .query(&[
+                ("owner_address", owner),
+                ("jetton_address", master),
+                ("limit", "1"),
+            ])
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let Some(wallet) = body["jetton_wallets"]
+            .as_array()
+            .and_then(|wallets| wallets.first())
+        else {
+            return Ok(0);
+        };
+        number(&wallet["balance"]).map_err(|_| invalid("TON jetton balance is malformed"))
+    }
+
+    async fn toncenter_send_boc(&self, endpoint: &str, boc: &str) -> Result<String> {
+        let body: Value = self
+            .http
+            .post(format!("{}/api/v2/sendBoc", Self::ton_base(endpoint)))
+            .json(&json!({"boc": boc}))
+            .send()
+            .await?
+            .json()
+            .await?;
+        if body["ok"].as_bool() != Some(true) {
+            let error = body["error"].as_str().unwrap_or("unknown rejection");
+            return Err(invalid(&format!("TON sendBoc rejected: {error}")));
+        }
+        Ok(body["result"]["hash"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string())
+    }
+
+    async fn toncenter_transaction(&self, endpoint: &str, hash: &str) -> Result<Option<Value>> {
+        let body: Value = self
+            .http
+            .get(format!(
+                "{}/api/v3/transactionsByMessage",
+                Self::ton_base(endpoint)
+            ))
+            .query(&[("msg_hash", hash), ("limit", "1")])
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        Ok(body["transactions"]
+            .as_array()
+            .and_then(|transactions| transactions.first())
+            .cloned())
+    }
+
+    async fn toncenter_transfers(&self, endpoint: &str, hash: &str) -> Result<Vec<Value>> {
+        let body: Value = self
+            .http
+            .get(format!(
+                "{}/api/v3/jetton/transfers",
+                Self::ton_base(endpoint)
+            ))
+            .query(&[("transaction_hash", hash), ("limit", "16")])
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        Ok(body["jetton_transfers"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    /// Confirms a jetton transfer through toncenter's indexed transfer list.
+    /// That list exposes the owner, destination, amount and abort flag of the
+    /// transfer the signed wallet transaction produced, which is exactly what
+    /// the authorized leg asserts.
+    async fn toncenter_observed(
+        &self,
+        endpoint: &str,
+        reference: &str,
+        leg: &Leg,
+        master: &str,
+    ) -> Result<Option<Evidence>> {
+        let Some(tx) = self.toncenter_transaction(endpoint, reference).await? else {
+            return Ok(None);
+        };
+        let sender =
+            canonical_address(&leg.sender).ok_or_else(|| invalid("invalid TON sender address"))?;
+        let recipient = canonical_address(&leg.recipient)
+            .ok_or_else(|| invalid("invalid TON recipient address"))?;
+        let expected = amount::integer(&leg.transfer_amount)?;
+        let account = tx["account"].as_str().unwrap_or_default();
+        if canonical_address(account).as_deref() != Some(sender.as_str()) {
+            return Err(invalid("TON handoff is not a signed wallet transaction"));
+        }
+        let Some(hash) = tx["hash"].as_str() else {
+            return Ok(None);
+        };
+        let transfers = self.toncenter_transfers(endpoint, hash).await?;
+        let Some(transfer) = transfers.iter().find(|transfer| {
+            let owner = transfer["source"].as_str().unwrap_or_default();
+            let destination = transfer["destination"].as_str().unwrap_or_default();
+            let amount = number(&transfer["amount"]).ok();
+            let master_ok = transfer["jetton_master"]
+                .as_str()
+                .and_then(canonical_address)
+                .is_some_and(|found| canonical_address(master).as_deref() == Some(found.as_str()));
+            canonical_address(owner).as_deref() == Some(sender.as_str())
+                && canonical_address(destination).as_deref() == Some(recipient.as_str())
+                && amount == Some(expected)
+                && master_ok
+        }) else {
+            return Ok(None);
+        };
+        if transfer["transaction_aborted"].as_bool() == Some(true) {
+            return Err(invalid("TON jetton transfer was aborted"));
+        }
+        let included = tx["now"]
+            .as_i64()
+            .ok_or_else(|| invalid("TON time is missing"))?;
+        let finalized = Utc::now().timestamp() - included >= FINALITY_SECONDS;
+        Ok(Some(Evidence {
+            chain: "ton".into(),
+            identity: hash.to_string(),
+            leg: leg.clone(),
+            included_at: Utc
+                .timestamp_opt(included, 0)
+                .single()
+                .ok_or_else(|| invalid("invalid TON trace time"))?,
+            canonical: true,
+            finalized,
+            successful: Self::toncents_receipt(&tx),
+            raw: json!({
+                "provider": "toncenter",
+                "wallet_transaction": tx,
+                "transfer": transfer,
+            }),
+        }))
+    }
+
     async fn ton_get(&self, endpoint: &str, path: &str) -> Result<Option<Value>> {
         let response = self
             .http
@@ -79,6 +322,15 @@ impl Service {
     ) -> Result<u128> {
         let mut last = None;
         for endpoint in endpoints.iter().take(2) {
+            if Self::is_toncenter(endpoint) {
+                match self.toncenter_balance(endpoint, owner).await {
+                    Ok(balance) => return Ok(balance),
+                    Err(error) => {
+                        last = Some(error);
+                        continue;
+                    }
+                }
+            }
             match self
                 .ton_get(endpoint, &format!("/v2/accounts/{}", owner))
                 .await
@@ -104,6 +356,15 @@ impl Service {
         let encoded = base64::engine::general_purpose::STANDARD.encode(boc);
         let mut last = None;
         for endpoint in endpoints.iter().take(2) {
+            if Self::is_toncenter(endpoint) {
+                match self.toncenter_send_boc(endpoint, &encoded).await {
+                    Ok(hash) => return Ok(hash),
+                    Err(error) => {
+                        last = Some(error);
+                        continue;
+                    }
+                }
+            }
             let url = format!("{}/v2/sendBoc", endpoint.trim_end_matches('/'));
             match self
                 .http
@@ -136,6 +397,15 @@ impl Service {
     pub(crate) async fn ton_seqno(&self, endpoints: &[String], owner: &str) -> Result<u32> {
         let mut last = None;
         for endpoint in endpoints.iter().take(2) {
+            if Self::is_toncenter(endpoint) {
+                match self.toncenter_seqno(endpoint, owner).await {
+                    Ok(seqno) => return Ok(seqno),
+                    Err(error) => {
+                        last = Some(error);
+                        continue;
+                    }
+                }
+            }
             match self
                 .ton_get(endpoint, &format!("/v2/accounts/{}", owner))
                 .await
@@ -160,6 +430,15 @@ impl Service {
         let expected = canonical_address(master).ok_or_else(|| invalid("invalid jetton master"))?;
         let mut last = None;
         for endpoint in endpoints.iter().take(2) {
+            if Self::is_toncenter(endpoint) {
+                match self.toncenter_token_balance(endpoint, owner, master).await {
+                    Ok(balance) => return Ok(balance),
+                    Err(error) => {
+                        last = Some(error);
+                        continue;
+                    }
+                }
+            }
             match self
                 .ton_get(endpoint, &format!("/v2/accounts/{owner}/jettons"))
                 .await
@@ -220,6 +499,16 @@ impl Service {
     ) -> Result<Option<bool>> {
         let mut last = None;
         for endpoint in endpoints.iter().take(2) {
+            if Self::is_toncenter(endpoint) {
+                match self.toncenter_transaction(endpoint, hash).await {
+                    Ok(Some(transaction)) => return Ok(Some(Self::toncents_receipt(&transaction))),
+                    Ok(None) => return Ok(None),
+                    Err(error) => {
+                        last = Some(error);
+                        continue;
+                    }
+                }
+            }
             match self.ton_transaction(endpoint, hash).await {
                 Ok(Some(transaction)) => {
                     let success = transaction["success"]
@@ -245,6 +534,9 @@ impl Service {
         owner: &str,
         master: &str,
     ) -> Result<Option<String>> {
+        if Self::is_toncenter(endpoint) {
+            return self.toncenter_jetton_wallet(endpoint, owner, master).await;
+        }
         let Some(body) = self
             .ton_get(endpoint, &format!("/v2/accounts/{owner}/jettons"))
             .await?
@@ -282,6 +574,11 @@ impl Service {
         leg: &Leg,
         master: &str,
     ) -> Result<Option<Evidence>> {
+        if Self::is_toncenter(endpoint) {
+            return self
+                .toncenter_observed(endpoint, reference, leg, master)
+                .await;
+        }
         let Some(sender_wallet) = self
             .ton_jetton_wallet(endpoint, &leg.sender, master)
             .await?
@@ -435,15 +732,17 @@ impl Service {
             readings.push(evidence);
         }
         let first = readings.remove(0);
+        // TonAPI reports hashes as hex and toncenter as base64, so the two
+        // readings are compared on the facts both of them derive from chain
+        // state: when the transfer landed and whether it succeeded. Each
+        // provider already checks the amount and destination against the leg.
         let core = |evidence: &Evidence| {
             json!({
-                "identity": evidence.identity,
                 "included_at": evidence.included_at,
                 "finalized": evidence.finalized,
                 "successful": evidence.successful,
-                "wallet": evidence.raw["wallet_transaction"]["hash"],
-                "transfer": evidence.raw["transfer_transaction"]["hash"],
-                "recipient": evidence.raw["recipient_transaction"]["hash"],
+                "amount": evidence.leg.transfer_amount,
+                "recipient": evidence.leg.recipient,
             })
         };
         if readings.iter().any(|reading| core(reading) != core(&first)) {
