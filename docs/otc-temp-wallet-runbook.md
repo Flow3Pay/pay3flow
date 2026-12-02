@@ -13,8 +13,13 @@ The EVER payer deposits on `temp_ever`; the worker forwards the booked amount
 to `ever_payee` after USD settlement. Solana, NEAR and TON deals use the same
 custodial flow once those chains are listed in the configured temporary-wallet
 networks: the worker funds native gas from the treasury, pays the net from the
-deal wallet, sweeps the fee to the treasury and recycles the address.
-Automatic top-up of the treasury itself is not implemented.
+deal wallet, sweeps the fee to the treasury and recycles the address. A deal
+that expires or is cancelled before a payout was signed moves to
+`refund_submitted` and then `refunded`: the worker sends the wallet's whole
+token balance back to `usdt_payer` and recycles the address. A `failed` refund
+or a `refund_claim` older than two minutes is retried automatically; a
+settlement that reaches `stalled` still needs operator review. Automatic
+top-up of the treasury itself is not implemented.
 
 A settlement that stops moving pages the operator without any scrape. The
 worker's alert tick raises a P1 incident for each live `delivery_pending` deal

@@ -26,6 +26,13 @@ const CLAIM: &str = "UPDATE otc_temp_settlements SET state='payout_claim',update
 const CLAIM_INTENTS_PAYOUT: &str = "UPDATE otc_temp_settlements SET state='intents_payout_claim',updated_at=now() WHERE trade_id=$1 AND state='intents_submitted'";
 const SET_INTENTS_PAYOUT_REFERENCE: &str = "UPDATE otc_temp_settlements SET reference=$2,output_signed_transaction=$3,state='intents_payout_submitted',last_error=NULL,updated_at=now() WHERE trade_id=$1 AND state='intents_payout_claim'";
 const RESET_INTENTS_PAYOUT: &str = "UPDATE otc_temp_settlements SET reference=NULL,output_signed_transaction=NULL,state='intents_submitted',last_error=$2,updated_at=now() WHERE trade_id=$1 AND state='intents_payout_submitted'";
+/// A deal that ends without a payout returns the payer's deposit, so the
+/// temporary wallet never keeps funds nobody is settling. Only a wallet with
+/// no signed payout can be refunded: once an envelope is persisted it is
+/// `payout_submitted` and is never selected here.
+const REFUNDABLE: &str = "SELECT s.trade_id,s.wallet_id,w.chain,w.role,w.address,w.derivation_index,w.salt,w.key_ciphertext,t.body,s.state,s.reference,s.fee_reference,s.attempts,s.deposit_address,s.deposit_memo,s.quote_id,s.source_units,s.minimum_units,s.reserve_units,s.output_signed_transaction,s.payout_signed_transaction,s.fee_signed_transaction FROM otc_temp_settlements s JOIN otc_temp_wallets w ON w.id=s.wallet_id JOIN otc_p2p_trades t ON t.id=s.trade_id WHERE t.state IN ('expired','cancelled') AND (s.state='awaiting_payment' OR (s.state='refund_claim' AND s.updated_at<now()-interval '2 minutes') OR s.state='refund_submitted') AND s.attempts<10 ORDER BY s.updated_at LIMIT 20";
+const CLAIM_REFUND: &str = "UPDATE otc_temp_settlements SET state='refund_claim',updated_at=now() WHERE trade_id=$1 AND state='awaiting_payment'";
+const SET_REFUND_REFERENCE: &str = "UPDATE otc_temp_settlements SET reference=$2,payout_signed_transaction=$3,state='refund_submitted',last_error=NULL,updated_at=now() WHERE trade_id=$1 AND state='refund_claim'";
 const SET_STATE: &str =
     "UPDATE otc_temp_settlements SET state=$2,last_error=$3,updated_at=now() WHERE trade_id=$1";
 const STALL_EXPIRED_INTENTS: &str = "UPDATE otc_temp_settlements SET state='stalled',last_error='NEAR Intents status remained pending for over two hours; operator review required',updated_at=now() WHERE trade_id=$1 AND state='intents_submitted' AND intents_started_at < now()-interval '2 hours'";
@@ -220,6 +227,33 @@ pub(crate) async fn settlement_state(
         .map(|row| row.get(0)))
 }
 
+fn settlement(row: &Row) -> SettlementRow {
+    SettlementRow {
+        trade_id: row.get(0),
+        wallet_id: row.get(1),
+        chain: row.get(2),
+        role: row.get(3),
+        address: row.get(4),
+        derivation_index: row.get(5),
+        salt: row.get(6),
+        key_ciphertext: row.get(7),
+        body: row.get(8),
+        state: row.get(9),
+        reference: row.get(10),
+        fee_reference: row.get(11),
+        attempts: row.get(12),
+        deposit_address: row.get(13),
+        deposit_memo: row.get(14),
+        quote_id: row.get(15),
+        source_units: row.get(16),
+        minimum_units: row.get(17),
+        reserve_units: row.get(18),
+        output_signed_transaction: row.get(19),
+        payout_signed_transaction: row.get(20),
+        fee_signed_transaction: row.get(21),
+    }
+}
+
 pub(crate) async fn due_settlements(
     client: &(impl GenericClient + Sync),
 ) -> Result<Vec<SettlementRow>> {
@@ -227,31 +261,48 @@ pub(crate) async fn due_settlements(
         .query(DUE_SETTLEMENTS, &[])
         .await?
         .iter()
-        .map(|row| SettlementRow {
-            trade_id: row.get(0),
-            wallet_id: row.get(1),
-            chain: row.get(2),
-            role: row.get(3),
-            address: row.get(4),
-            derivation_index: row.get(5),
-            salt: row.get(6),
-            key_ciphertext: row.get(7),
-            body: row.get(8),
-            state: row.get(9),
-            reference: row.get(10),
-            fee_reference: row.get(11),
-            attempts: row.get(12),
-            deposit_address: row.get(13),
-            deposit_memo: row.get(14),
-            quote_id: row.get(15),
-            source_units: row.get(16),
-            minimum_units: row.get(17),
-            reserve_units: row.get(18),
-            output_signed_transaction: row.get(19),
-            payout_signed_transaction: row.get(20),
-            fee_signed_transaction: row.get(21),
-        })
+        .map(settlement)
         .collect())
+}
+
+/// Settlements whose deal closed without a payout, so the deposit goes back to
+/// the payer.
+pub(crate) async fn refundable_settlements(
+    client: &(impl GenericClient + Sync),
+) -> Result<Vec<SettlementRow>> {
+    Ok(client
+        .query(REFUNDABLE, &[])
+        .await?
+        .iter()
+        .map(settlement)
+        .collect())
+}
+
+pub(crate) async fn claim_refund(
+    client: &(impl GenericClient + Sync),
+    trade_id: &Uuid,
+) -> Result<bool> {
+    Ok(client.execute(CLAIM_REFUND, &[trade_id]).await? == 1)
+}
+
+pub(crate) async fn set_refund_reference(
+    client: &(impl GenericClient + Sync),
+    trade_id: &Uuid,
+    reference: &str,
+    signed_transaction: &[u8],
+) -> Result<()> {
+    let updated = client
+        .execute(
+            SET_REFUND_REFERENCE,
+            &[trade_id, &reference, &signed_transaction],
+        )
+        .await?;
+    if updated != 1 {
+        return Err(crate::otc::error::Error::Conflict(
+            "refund claim was lost before it was persisted".into(),
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) async fn set_state(

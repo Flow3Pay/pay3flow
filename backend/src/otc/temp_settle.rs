@@ -244,6 +244,10 @@ impl Service {
                 repo::temp_wallets::note_error(&client, &row.trade_id, &error.to_string()).await?;
             }
         }
+        // A deal that closed without a payout returns the payer's deposit.
+        if let Err(error) = self.refund_tick().await {
+            tracing::warn!(error=%error, "otc.temp.refund_tick_failed");
+        }
         if let Err(error) = self.ever_settlement_tick().await {
             tracing::warn!(error=%error, "otc.temp.ever_settlement_failed");
         }
@@ -1367,33 +1371,10 @@ impl Service {
                         .await?;
                     return Ok(());
                 }
-                let native = self.token_native_balance(chain, rpcs, &row.address).await?;
-                if native < chain.gas_reserve() {
-                    let treasury = self.ensure_treasury(&client, chain.id()).await?;
-                    // One in-flight top-up per deal wallet: the claim survives
-                    // restarts, so a slow chain cannot be funded twice a tick.
-                    if repo::temp_wallets::claim_gas(
-                        &client,
-                        &row.trade_id,
-                        &row.role,
-                        &row.address,
-                    )
+                if !self
+                    .ensure_token_native_gas(&client, row, chain, rpcs)
                     .await?
-                    {
-                        if let Err(error) =
-                            self.token_gas(chain, rpcs, &treasury, &row.address).await
-                        {
-                            repo::temp_wallets::note_gas_error(
-                                &client,
-                                &row.trade_id,
-                                &row.role,
-                                &error.to_string(),
-                            )
-                            .await?;
-                            return Err(error);
-                        }
-                        tracing::info!(trade=%row.trade_id, chain=chain.id(), "otc.temp.token_gas_funded");
-                    }
+                {
                     repo::temp_wallets::set_state(
                         &client,
                         &row.trade_id,
@@ -1823,6 +1804,305 @@ impl Service {
         }
     }
 
+    /// Makes sure a deal wallet holds the native reserve its own payout needs.
+    /// Returns `false` while a treasury top-up is in flight.
+    async fn ensure_token_native_gas(
+        &self,
+        client: &deadpool_postgres::Client,
+        row: &repo::temp_wallets::SettlementRow,
+        chain: TokenChain,
+        rpcs: &[String],
+    ) -> Result<bool> {
+        let native = self.token_native_balance(chain, rpcs, &row.address).await?;
+        if native >= chain.gas_reserve() {
+            return Ok(true);
+        }
+        let treasury = self.ensure_treasury(client, chain.id()).await?;
+        // One in-flight top-up per deal wallet: the claim survives restarts, so
+        // a slow chain cannot be funded twice a tick.
+        if repo::temp_wallets::claim_gas(client, &row.trade_id, &row.role, &row.address).await? {
+            if let Err(error) = self.token_gas(chain, rpcs, &treasury, &row.address).await {
+                repo::temp_wallets::note_gas_error(
+                    client,
+                    &row.trade_id,
+                    &row.role,
+                    &error.to_string(),
+                )
+                .await?;
+                return Err(error);
+            }
+            tracing::info!(trade=%row.trade_id, chain=chain.id(), "otc.temp.token_gas_funded");
+        }
+        Ok(false)
+    }
+
+    /// Returns a deposit once its deal closes without a payout. The envelope is
+    /// signed by the deal wallet itself and persisted before broadcast; a wallet
+    /// with a persisted payout envelope is never refunded, so a refund cannot
+    /// race a payout.
+    async fn refund_tick(&self) -> Result<()> {
+        if !self.cfg.temp_wallets {
+            return Ok(());
+        }
+        let client = self.pool.get().await?;
+        let rows = repo::temp_wallets::refundable_settlements(&client).await?;
+        drop(client);
+        for row in rows {
+            if let Err(error) = self.refund_settlement(&row).await {
+                tracing::warn!(trade=%row.trade_id, error=%error, "otc.temp.refund_failed");
+                let client = self.pool.get().await?;
+                repo::temp_wallets::note_error(&client, &row.trade_id, &error.to_string()).await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn refund_settlement(&self, row: &repo::temp_wallets::SettlementRow) -> Result<()> {
+        let client = self.pool.get().await?;
+        let chain = TokenChain::parse(&row.chain);
+        let rpcs = chain
+            .map(|chain| self.cfg.p2p_chain_endpoints(chain.id()))
+            .unwrap_or(None);
+        match row.state.as_str() {
+            "refund_claim" => {
+                // Nothing is broadcast before the envelope is persisted.
+                repo::temp_wallets::set_state(
+                    &client,
+                    &row.trade_id,
+                    "awaiting_payment",
+                    Some("recovered a stale refund claim"),
+                )
+                .await?;
+            }
+            "awaiting_payment" => {
+                if !repo::temp_wallets::claim_refund(&client, &row.trade_id).await? {
+                    return Ok(());
+                }
+                let payer = row.body["usdt_payer"]
+                    .as_str()
+                    .ok_or_else(|| invalid("deal payer is missing"))?;
+                let balance = self.refund_balance(row, chain, rpcs).await?;
+                if balance == 0 {
+                    self.release_refunded(
+                        &client,
+                        row,
+                        "the temporary wallet holds nothing to return",
+                    )
+                    .await?;
+                    tracing::info!(trade=%row.trade_id, "otc.temp.refund_empty");
+                    return Ok(());
+                }
+                if !self.refund_gas(&client, row, chain, rpcs).await? {
+                    repo::temp_wallets::set_state(
+                        &client,
+                        &row.trade_id,
+                        "awaiting_payment",
+                        Some("temporary wallet gas funding is in progress"),
+                    )
+                    .await?;
+                    return Ok(());
+                }
+                let (reference, signed) =
+                    self.sign_refund(row, chain, rpcs, payer, balance).await?;
+                repo::temp_wallets::set_refund_reference(
+                    &client,
+                    &row.trade_id,
+                    &reference,
+                    &signed,
+                )
+                .await?;
+                if let Err(error) = self.broadcast_refund(row, chain, rpcs, &signed).await {
+                    tracing::warn!(trade=%row.trade_id, error=%error, "otc.temp.refund_broadcast_failed");
+                }
+                tracing::info!(trade=%row.trade_id, reference, balance, "otc.temp.refund_sent");
+            }
+            "refund_submitted" => {
+                let reference = row
+                    .reference
+                    .as_deref()
+                    .ok_or_else(|| invalid("refund reference is missing"))?;
+                match self.refund_confirmed(row, chain, rpcs, reference).await? {
+                    None => {
+                        if let Some(signed) = &row.payout_signed_transaction {
+                            if let Err(error) =
+                                self.broadcast_refund(row, chain, rpcs, signed).await
+                            {
+                                tracing::warn!(trade=%row.trade_id, error=%error, "otc.temp.refund_replay_failed");
+                            }
+                        }
+                    }
+                    Some(false) => {
+                        repo::temp_wallets::set_state(
+                            &client,
+                            &row.trade_id,
+                            "failed",
+                            Some("refund transfer failed on chain"),
+                        )
+                        .await?;
+                    }
+                    Some(true) => {
+                        self.release_refunded(&client, row, "the deposit went back to the payer")
+                            .await?;
+                        tracing::info!(trade=%row.trade_id, "otc.temp.refunded");
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    async fn release_refunded(
+        &self,
+        client: &deadpool_postgres::Client,
+        row: &repo::temp_wallets::SettlementRow,
+        note: &str,
+    ) -> Result<()> {
+        repo::temp_wallets::set_state(client, &row.trade_id, "refunded", Some(note)).await?;
+        self.recycle(client, row).await?;
+        self.retire_reserved_roles(client, &row.trade_id).await
+    }
+
+    async fn refund_balance(
+        &self,
+        row: &repo::temp_wallets::SettlementRow,
+        chain: Option<TokenChain>,
+        rpcs: Option<&[String]>,
+    ) -> Result<u128> {
+        match chain {
+            Some(chain) => {
+                let rpcs = rpcs
+                    .ok_or_else(|| invalid("temporary-wallet RPC endpoints are not configured"))?;
+                let token = token_contract(&row.body)?;
+                self.token_custody_balance(chain, rpcs, &row.address, token)
+                    .await
+            }
+            None => {
+                let net = self.temp_net(&row.chain, &row.body)?;
+                self.erc20_balance_of(&net, &row.address, &json!("latest"))
+                    .await
+            }
+        }
+    }
+
+    async fn refund_gas(
+        &self,
+        client: &deadpool_postgres::Client,
+        row: &repo::temp_wallets::SettlementRow,
+        chain: Option<TokenChain>,
+        rpcs: Option<&[String]>,
+    ) -> Result<bool> {
+        match chain {
+            Some(chain) => {
+                let rpcs = rpcs
+                    .ok_or_else(|| invalid("temporary-wallet RPC endpoints are not configured"))?;
+                self.ensure_token_native_gas(client, row, chain, rpcs).await
+            }
+            None => {
+                let net = self.temp_net(&row.chain, &row.body)?;
+                self.ensure_temp_gas(
+                    client,
+                    &row.trade_id,
+                    &row.role,
+                    &row.chain,
+                    &net,
+                    &row.address,
+                )
+                .await
+            }
+        }
+    }
+
+    async fn sign_refund(
+        &self,
+        row: &repo::temp_wallets::SettlementRow,
+        chain: Option<TokenChain>,
+        rpcs: Option<&[String]>,
+        payer: &str,
+        balance: u128,
+    ) -> Result<(String, Vec<u8>)> {
+        let material = self.material(row)?;
+        match chain {
+            Some(chain) => {
+                let rpcs = rpcs
+                    .ok_or_else(|| invalid("temporary-wallet RPC endpoints are not configured"))?;
+                let token = token_contract(&row.body)?;
+                self.sign_token_transfer(
+                    chain,
+                    rpcs,
+                    &material,
+                    &row.address,
+                    payer,
+                    token,
+                    payer,
+                    balance,
+                    true,
+                )
+                .await
+            }
+            None => {
+                let net = self.temp_net(&row.chain, &row.body)?;
+                let signed = self
+                    .evm_sign_temp_token_transfer(
+                        &material,
+                        &net,
+                        temp_token(&row.body)?,
+                        payer,
+                        balance,
+                    )
+                    .await?;
+                Ok((super::chain::evm_transaction_hash(&signed), signed))
+            }
+        }
+    }
+
+    async fn broadcast_refund(
+        &self,
+        row: &repo::temp_wallets::SettlementRow,
+        chain: Option<TokenChain>,
+        rpcs: Option<&[String]>,
+        signed: &[u8],
+    ) -> Result<()> {
+        match chain {
+            Some(chain) => {
+                let rpcs = rpcs
+                    .ok_or_else(|| invalid("temporary-wallet RPC endpoints are not configured"))?;
+                self.broadcast_token(chain, rpcs, signed).await
+            }
+            None => {
+                let net = self.temp_net(&row.chain, &row.body)?;
+                self.evm_send_raw(&net, signed).await.map(|_| ())
+            }
+        }
+    }
+
+    async fn refund_confirmed(
+        &self,
+        row: &repo::temp_wallets::SettlementRow,
+        chain: Option<TokenChain>,
+        rpcs: Option<&[String]>,
+        reference: &str,
+    ) -> Result<Option<bool>> {
+        match chain {
+            Some(chain) => {
+                let rpcs = rpcs
+                    .ok_or_else(|| invalid("temporary-wallet RPC endpoints are not configured"))?;
+                self.token_confirmed(chain, rpcs, reference, &row.address)
+                    .await
+            }
+            None => {
+                let net = self.temp_net(&row.chain, &row.body)?;
+                let receipt = self
+                    .evm_agree(&net, "eth_getTransactionReceipt", json!([reference]))
+                    .await?;
+                if receipt.is_null() {
+                    return Ok(None);
+                }
+                Ok(Some(super::chain::number(&receipt["status"])? == 1))
+            }
+        }
+    }
+
     async fn solana_settle(&self, row: &repo::temp_wallets::SettlementRow) -> Result<()> {
         self.token_custody_settle(row, TokenChain::Solana).await
     }
@@ -2082,6 +2362,15 @@ enum TokenChain {
 }
 
 impl TokenChain {
+    fn parse(id: &str) -> Option<Self> {
+        match id {
+            "solana" => Some(Self::Solana),
+            "near" => Some(Self::Near),
+            "ton" => Some(Self::Ton),
+            _ => None,
+        }
+    }
+
     fn id(self) -> &'static str {
         match self {
             Self::Solana => "solana",
