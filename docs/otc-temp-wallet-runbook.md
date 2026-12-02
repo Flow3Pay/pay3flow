@@ -4,6 +4,13 @@ Operational recovery for platform-owned temporary wallets. The behavior contract
 is [`OTC_TEMP_MULTICHAIN_WALLETS.md`](OTC_TEMP_MULTICHAIN_WALLETS.md); this file
 covers what an operator does when a settlement stops moving.
 
+The treasury that funds deal-wallet gas is meant to be the platform's main
+wallet, the same address that receives the service fee. `scripts/setup-treasury
+"<mnemonic>"` rewrites the chain's treasury row to that wallet and seals its
+seed under `SECRETS_KEY`; a treasury left at a generated address has no funds
+and no owner. Compare `treasury_address` with `fee_recipient` in
+`/api/otc/p2p/assets` after any wallet change.
+
 Scope: `OTC_TEMP_WALLETS=1` and an EVM stablecoin source
 (Ethereum/Polygon/Avalanche C). Accept reserves two or three addresses. The
 USD deposit and payout are custodial; for a cross-network deal, Intents pays

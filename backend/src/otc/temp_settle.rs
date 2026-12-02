@@ -209,11 +209,33 @@ impl Service {
                 }
             }
         }
+        // The treasury is the wallet that pays deal-wallet gas, and operations
+        // normally want that to be the same wallet that receives the service
+        // fee. Expose both so a mismatch is visible instead of discovered when a
+        // deal fails to settle.
+        for (chain, entry) in status.iter_mut() {
+            let Some(entry) = entry.as_object_mut() else {
+                continue;
+            };
+            let Some(address) = entry
+                .get("treasury_address")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+            else {
+                continue;
+            };
+            let fee_recipient = self.cfg.fee_recipients.get(chain.as_str());
+            entry.insert("fee_recipient".into(), json!(fee_recipient));
+            entry.insert(
+                "gas_source_matches_fee_recipient".into(),
+                json!(fee_recipient.is_some_and(|fee| fee.eq_ignore_ascii_case(&address))),
+            );
+        }
         json!({
             "enabled": self.cfg.temp_wallets,
             "minimum_native_reserve": self.cfg.temp_gas_reserve,
             "networks": status,
-            "note": "Readiness checks the permanent treasury's native balance against twice OTC_TEMP_GAS_RESERVE: one reserve funds the deal wallet, the other pays the treasury's own transaction. It does not report token inventory or guarantee a route quote.",
+            "note": "The treasury wallet pays temporary-wallet gas; the service fee is swept to the configured fee recipient. Readiness checks the treasury's native balance against twice OTC_TEMP_GAS_RESERVE (one reserve funds the deal wallet, the other pays the treasury's own transaction) and reports whether that wallet is also the fee recipient. It does not report token inventory or guarantee a route quote.",
         })
     }
 
