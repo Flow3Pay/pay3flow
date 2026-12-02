@@ -896,6 +896,12 @@ impl Service {
             return Ok(());
         }
         for chain in self.cfg.temp_wallet_networks() {
+            // The Intents top-up swaps treasury USDT into native gas, which only
+            // exists for EVM treasuries today; non-EVM treasuries are funded by
+            // the operator and must not log a failure every tick.
+            if super::config::evm_chain_id(&chain).is_none() {
+                continue;
+            }
             if let Err(error) = self.topup_chain_gas(&chain, provider, low, target).await {
                 tracing::warn!(chain, error=%error, "otc.temp.gas_topup_chain_failed");
             }
