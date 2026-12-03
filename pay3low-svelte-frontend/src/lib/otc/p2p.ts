@@ -136,6 +136,7 @@ export interface P2pDeal {
   expires_at?: string;
   created_at: string;
   attempts?: Attempt[];
+  temp_wallets?: Array<{ role?: string; chain?: string; status?: string; address?: string }>;
   my_leg?: P2pLeg;
   counterparty_leg?: P2pLeg;
   my_ever?: string;
@@ -263,6 +264,11 @@ export function p2pFeeStatus(deal: P2pDeal): "not_due" | "accrued" | "pending" |
   const feeAttempts = (deal.attempts || []).filter(attempt => attempt.kind === "fee");
   if (feeAttempts.some(attempt => attempt.state === "verified")) return "collected";
   if (feeAttempts.some(attempt => attempt.state !== "failed")) return "pending";
+  // A fee that is withheld on the custodial USDT temp wallet is collected by
+  // temp settlement rather than by a separate fee attempt, so once that wallet
+  // has been swept (and removed from the deal) the fee counts as collected.
+  const tempWallets = deal.temp_wallets || [];
+  if (!tempWallets.some((wallet: { role?: string }) => wallet?.role === "usd")) return "collected";
   return "accrued";
 }
 
