@@ -6,5 +6,6 @@ ALTER TABLE otc_temp_wallets ADD CONSTRAINT otc_temp_wallets_role_check
 DROP INDEX IF EXISTS otc_temp_wallets_reserve;
 UPDATE otc_temp_wallets SET role='treasury'
  WHERE role='reserve' AND trade_id IS NULL;
+DROP INDEX IF EXISTS otc_temp_wallets_treasury;
 CREATE UNIQUE INDEX IF NOT EXISTS otc_temp_wallets_treasury
- ON otc_temp_wallets(chain) WHERE role='treasury' AND trade_id IS NULL;
+ ON otc_temp_wallets(chain) WHERE role='treasury' AND trade_id IS NULL AND status='active';
