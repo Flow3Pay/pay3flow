@@ -323,6 +323,30 @@ spec:
                   name: pay3flow-secrets
                   key: OTC_FEE_RECIPIENTS
                   optional: true
+            - name: OTC_TREASURY_KEY_ETHEREUM
+              valueFrom:
+                secretKeyRef:
+                  name: pay3flow-secrets
+                  key: OTC_TREASURY_KEY_ETHEREUM
+                  optional: true
+            - name: OTC_TREASURY_KEY_SOLANA
+              valueFrom:
+                secretKeyRef:
+                  name: pay3flow-secrets
+                  key: OTC_TREASURY_KEY_SOLANA
+                  optional: true
+            - name: OTC_TREASURY_KEY_NEAR
+              valueFrom:
+                secretKeyRef:
+                  name: pay3flow-secrets
+                  key: OTC_TREASURY_KEY_NEAR
+                  optional: true
+            - name: OTC_TREASURY_KEY_TON
+              valueFrom:
+                secretKeyRef:
+                  name: pay3flow-secrets
+                  key: OTC_TREASURY_KEY_TON
+                  optional: true
             - name: HEX_TRADING_ENABLED
               value: "$PAY3FLOW_HEX_TRADING_ENABLED"
             - name: BESTCHANGE_API_KEY
