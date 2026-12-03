@@ -1290,7 +1290,7 @@ impl Service {
             .await?
             .ok_or(Error::NotFound)?;
         let state: String = row.get("state");
-        let body: Value = row.get("body");
+        let mut body: Value = row.get("body");
         let owner: String = row.get("owner_actor");
         let taker: String = row.get("taker_actor");
         let pay_by: DateTime<Utc> = row.get("pay_by");
@@ -1301,6 +1301,21 @@ impl Service {
         };
         if actor != expected_payer {
             return Err(Error::Unauthorized);
+        }
+        // A same-network payment from a connected non-EVM wallet has no booked
+        // EVM payer yet. Promote that wallet to the deal payer so the direct
+        // settlement path can sign from it instead of forcing a NEAR Intents
+        // quote for identical assets.
+        if from == to
+            && self.p2p_direct_network_available(network)
+            && super::config::evm_chain_id(network).is_none()
+        {
+            body["usdt_payer"] = json!(source_address);
+            tx.execute(
+                "UPDATE otc_p2p_trades SET body=$2, updated_at=now() WHERE id=$1",
+                &[&id, &body],
+            )
+            .await?;
         }
         if let Some((existing_id, existing_state, existing_instructions)) =
             repo::p2p::payment_attempt_by_key(&tx, &id, key).await?
@@ -1370,12 +1385,16 @@ impl Service {
             return Err(invalid("destination token precision is unsupported"));
         }
         let fee_asset = Asset::new("USDT", Some(output_network))?;
-        let direct_payment = is_direct_evm_asset_match(
-            &from,
-            &to,
-            &source_token.asset_id,
-            &destination_token.asset_id,
-        ) && self.p2p_direct_network_available(network);
+        let direct_payment = if super::config::evm_chain_id(network).is_some() {
+            is_direct_evm_asset_match(
+                &from,
+                &to,
+                &source_token.asset_id,
+                &destination_token.asset_id,
+            ) && self.p2p_direct_network_available(network)
+        } else {
+            from == to && self.p2p_direct_network_available(network)
+        };
         if from == to && !direct_payment {
             return Err(invalid(
                 "source and destination token identities do not match",
