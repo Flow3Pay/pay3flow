@@ -1592,51 +1592,8 @@ impl Service {
         rpcs: &[String],
     ) -> Result<()> {
         repo::p2p::collect_fee(client, &row.trade_id).await?;
-        let token = token_contract(&row.body)?.to_string();
-        let treasury = self.ensure_treasury(client, chain.id()).await?;
-        let balance = self
-            .token_custody_balance(chain, rpcs, &row.address, &token)
-            .await?;
-        if !fee_sweep_required(balance) {
-            repo::temp_wallets::return_to_pool(client, &row.wallet_id).await?;
-            repo::temp_wallets::set_state(client, &row.trade_id, "settled", None).await?;
-            self.retire_reserved_roles(client, &row.trade_id).await?;
-            tracing::info!(trade=%row.trade_id, balance, "otc.temp.token_dust_slot_reused");
-            return Ok(());
-        }
-        let sweep = sweep_amount(balance);
-        let material = self.material(row)?;
-        let signed = self
-            .sign_token_transfer(
-                chain,
-                rpcs,
-                &material,
-                &row.address,
-                &treasury.address,
-                &token,
-                &treasury.address,
-                sweep,
-                true,
-            )
-            .await;
-        let (reference, signed) = match signed {
-            Ok(pair) => pair,
-            Err(error) => {
-                repo::temp_wallets::set_state(
-                    client,
-                    &row.trade_id,
-                    "fee_retained",
-                    Some(&error.to_string()),
-                )
-                .await?;
-                self.retire_reserved_roles(client, &row.trade_id).await?;
-                return Ok(());
-            }
-        };
-        repo::temp_wallets::set_fee_reference(client, &row.trade_id, &reference, &signed).await?;
-        if let Err(error) = self.broadcast_token(chain, rpcs, &signed).await {
-            tracing::warn!(trade=%row.trade_id, error=%error, "otc.temp.token_fee_broadcast_failed");
-        }
+        // Atomic swap: keep USDT on temp wallet until EVER leg verified.
+        repo::temp_wallets::set_state(client, &row.trade_id, "awaiting_ever", None).await?;
         Ok(())
     }
 
@@ -2246,6 +2203,8 @@ impl Service {
                 return Ok(());
             }
             repo::temp_wallets::delete_role(&client, &row.trade_id, "ever").await?;
+            // Atomic swap: release the withheld USDT now that EVER is verified.
+            self.release_usd(&client, &row.trade_id).await?;
             repo::p2p::complete_trade(&client, &row.trade_id).await?;
             repo::temp_wallets::set_ever_state(&client, &row.trade_id, "paid", None, None).await?;
             tracing::info!(trade=%row.trade_id, reference, "otc.temp.ever_paid");
@@ -2300,6 +2259,115 @@ impl Service {
         Ok(())
     }
 
+    /// Release the withheld USDT net to the seller and the fee to the treasury
+    /// only after the EVER leg has been verified.
+    async fn release_usd(&self, client: &deadpool_postgres::Client, trade_id: &uuid::Uuid) -> Result<()> {
+        // Find the active USD temp wallet for this trade.
+        let row = client
+            .query_opt(
+                "SELECT id, chain, role, address, derivation_index, salt, key_ciphertext, status \
+                 FROM otc_temp_wallets WHERE trade_id=$1 AND role='usd' AND status='active'",
+                &[trade_id],
+            )
+            .await?;
+        let Some(wallet) = row else {
+            return Ok(());
+        };
+        let chain_id_str: String = wallet.get("chain");
+        let Some(chain_id) = super::config::evm_chain_id(&chain_id_str) else {
+            return Ok(());
+        };
+        let rpcs = self
+            .cfg
+            .p2p_evm_rpcs(&chain_id_str)
+            .filter(|endpoints| endpoints.len() >= 2)
+            .ok_or_else(|| invalid("two independent OTC EVM endpoints are required"))?;
+        let net = {
+            let trade_row = repo::p2p::trade_by_id(client, trade_id).await?;
+            let body: Value = trade_row.get("body");
+            self.temp_net(&chain_id_str, &body)?
+        };
+        let trade_row = repo::p2p::trade_by_id(client, trade_id).await?;
+        let body: Value = trade_row.get("body");
+        let token = temp_token(&body)?.to_string();
+        let usdt_payee = body["usdt_payee"]
+            .as_str()
+            .ok_or_else(|| invalid("USDT payee is missing"))?
+            .to_string();
+        let treasury = self.ensure_treasury(client, &chain_id_str).await?;
+        let wallet_id: uuid::Uuid = wallet.get("id");
+        let derivation_index: i32 = wallet.get("derivation_index");
+        let salt: Vec<u8> = wallet.get("salt");
+        let key_ciphertext: Vec<u8> = wallet.get("key_ciphertext");
+        let material = self.material_for(
+            &chain_id_str,
+            derivation_index,
+            &salt,
+            &key_ciphertext,
+        )?;
+        let address: String = wallet.get("address");
+        let balance = super::chain::number(
+            &self
+                .evm_agree(&net, "eth_getBalance", json!([address, "latest"]))
+                .await?,
+        )?; // native balance not needed
+        let usdt_balance = self
+            .erc20_balance_of(&net, &address, &json!("latest"))
+            .await?;
+        if usdt_balance == 0 {
+            repo::temp_wallets::return_to_pool(client, &wallet_id).await?;
+            repo::temp_wallets::set_state(client, trade_id, "settled", None).await?;
+            self.retire_reserved_roles(client, trade_id).await?;
+            return Ok(());
+        }
+        // Fee amount from fee row.
+        let fee_row = client
+            .query_opt(
+                "SELECT fee_units FROM otc_p2p_fees WHERE trade_id=$1",
+                &[trade_id],
+            )
+            .await?;
+        let fee_units: u128 = fee_row
+            .and_then(|r| r.get::<_, String>("fee_units").parse::<u128>().ok())
+            .unwrap_or(0);
+        let fee = fee_units;
+        let net_amount = usdt_balance.saturating_sub(fee);
+        // Transfer net to seller.
+        if net_amount > 0 {
+            let signed = self
+                .evm_sign_temp_token_transfer(
+                    &material,
+                    &net,
+                    &token,
+                    &usdt_payee,
+                    net_amount,
+                )
+                .await?;
+            let reference = super::chain::evm_transaction_hash(&signed);
+            self.evm_send_raw(&net, &signed).await?;
+            tracing::info!(trade=%trade_id, reference, amount=net_amount, "otc.temp.usd_net_released");
+        }
+        // Transfer fee to treasury.
+        if fee > 0 {
+            let signed = self
+                .evm_sign_temp_token_transfer(
+                    &material,
+                    &net,
+                    &token,
+                    &treasury.address,
+                    fee,
+                )
+                .await?;
+            let reference = super::chain::evm_transaction_hash(&signed);
+            self.evm_send_raw(&net, &signed).await?;
+            tracing::info!(trade=%trade_id, reference, amount=fee, "otc.temp.usd_fee_released");
+        }
+        repo::temp_wallets::return_to_pool(client, &wallet_id).await?;
+        repo::temp_wallets::set_state(client, trade_id, "settled", None).await?;
+        self.retire_reserved_roles(client, trade_id).await?;
+        Ok(())
+    }
+
     fn treasury_material(
         &self,
         treasury: &repo::temp_wallets::TreasuryWallet,
@@ -2331,68 +2399,9 @@ impl Service {
         row: &repo::temp_wallets::SettlementRow,
     ) -> Result<()> {
         repo::p2p::collect_fee(client, &row.trade_id).await?;
-        let treasury = self.ensure_treasury(client, &row.chain).await?;
-        let recipient = treasury.address;
-        let net = self.temp_net(&row.chain, &row.body)?;
-        let material = self.material(row)?;
-        // A cross-network route may consume part of the withheld fee; sweep what
-        // is actually left instead of leaving dust that ops has to recover. A
-        // reserve payout fronted the net, so the withheld deposit is desk funds
-        // and the whole balance is swept.
-        let balance = self
-            .erc20_balance_of(&net, &row.address, &json!("latest"))
-            .await?;
-        if !fee_sweep_required(balance) {
-            repo::temp_wallets::return_to_pool(client, &row.wallet_id).await?;
-            repo::temp_wallets::set_state(client, &row.trade_id, "settled", None).await?;
-            self.retire_reserved_roles(client, &row.trade_id).await?;
-            tracing::info!(trade=%row.trade_id, balance, "otc.temp.dust_slot_reused");
-            return Ok(());
-        }
-        // Once accumulated fees reach $1, sweep the entire remaining token
-        // balance. On cross-network settlements the Intents input itself can
-        // consume part of the withheld fee, so the current balance is the
-        // authoritative amount owned by the platform.
-        let sweep = sweep_amount(balance);
-        if sweep == 0 {
-            repo::temp_wallets::set_state(
-                client,
-                &row.trade_id,
-                "fee_retained",
-                Some("nothing is left on the temporary wallet for the service fee"),
-            )
-            .await?;
-            self.retire_reserved_roles(client, &row.trade_id).await?;
-            return Ok(());
-        }
-        let signed = match self
-            .evm_sign_temp_token_transfer(
-                &material,
-                &net,
-                temp_token(&row.body)?,
-                &recipient,
-                sweep,
-            )
-            .await
-        {
-            Ok(signed) => signed,
-            Err(error) => {
-                // The net is already delivered; retain the fee for ops if the
-                // treasury sweep cannot be prepared safely.
-                repo::temp_wallets::set_state(
-                    client,
-                    &row.trade_id,
-                    "fee_retained",
-                    Some(&error.to_string()),
-                )
-                .await?;
-                self.retire_reserved_roles(client, &row.trade_id).await?;
-                return Ok(());
-            }
-        };
-        let reference = super::chain::evm_transaction_hash(&signed);
-        repo::temp_wallets::set_fee_reference(client, &row.trade_id, &reference, &signed).await?;
-        self.evm_send_raw(&net, &signed).await?;
+        // Atomic swap: do not sweep the USDT net to the treasury yet. Keep it
+        // on the temporary wallet until the EVER leg is verified, then release.
+        repo::temp_wallets::set_state(client, &row.trade_id, "awaiting_ever", None).await?;
         Ok(())
     }
 
