@@ -2452,12 +2452,12 @@ impl TokenChain {
     /// Native gas a deal wallet needs before it can sign its own payout.
     fn gas_reserve(self) -> u128 {
         match self {
-            // One associated token account plus the transfer fee.
-            Self::Solana => 10_000_000,
-            // An ft_transfer, a storage deposit and their fees.
-            Self::Near => 50_000_000_000_000_000_000_000,
-            // The jetton message value plus wallet and forward fees.
-            Self::Ton => 250_000_000,
+            // Lowered gas reserve (~0.0005 SOL) to avoid blocking deals.
+            Self::Solana => 500_000,
+            // Lowered gas reserve (~0.0001 NEAR).
+            Self::Near => 100_000_000_000_000_000_000,
+            // Lowered gas reserve (~0.0005 TON).
+            Self::Ton => 500_000_000,
         }
     }
 }

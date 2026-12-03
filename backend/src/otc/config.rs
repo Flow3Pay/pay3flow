@@ -85,7 +85,7 @@ fn default_ever_fee_reserve() -> String {
     "0.05".into()
 }
 fn default_temp_gas_reserve() -> String {
-    "0.0005".into()
+    "0.0003".into()
 }
 /// Treasury native balance below which an auto top-up swap is triggered.
 /// Expressed in the chain's native token (e.g. ETH).  Default is 0.001 which
@@ -222,7 +222,7 @@ impl Default for Config {
             ever_wallet: String::new(),
             usdt_wallet: String::new(),
             ever_gas_reserve: "1".into(),
-            eth_gas_reserve: "0.01".into(),
+            eth_gas_reserve: "0.0003".into(),
             min_usdt: "30".into(),
             max_usdt: "10000".into(),
             quote_seconds: 120,
