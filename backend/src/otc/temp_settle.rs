@@ -904,9 +904,6 @@ impl Service {
         client: &deadpool_postgres::Client,
         chain: &str,
     ) -> Result<repo::temp_wallets::TreasuryWallet> {
-        if let Some(treasury) = repo::temp_wallets::treasury(client, chain).await? {
-            return Ok(treasury);
-        }
         let parsed = temp_wallet::Chain::parse(chain)?;
         // Operator-provided raw key takes precedence over a generated one.
         // Env var name: OTC_TREASURY_KEY_<CHAIN_UPPER> (dashes -> underscores),
@@ -915,12 +912,36 @@ impl Service {
             "OTC_TREASURY_KEY_{}",
             chain.to_ascii_uppercase().replace('-', "_")
         );
-        let (material, raw) = if let Ok(hex_key) = std::env::var(&env_name) {
-            let bytes = super::wallet::unhex(hex_key.trim())
-                .map_err(|_| invalid("invalid OTC_TREASURY_KEY hex"))?;
-            (WalletMaterial::from_raw(parsed, &bytes)?, true)
-        } else {
-            (WalletMaterial::generate(parsed)?, false)
+        let env_material: Option<(WalletMaterial, bool)> =
+            if let Ok(hex_key) = std::env::var(&env_name) {
+                let bytes = super::wallet::unhex(hex_key.trim())
+                    .map_err(|_| invalid("invalid OTC_TREASURY_KEY hex"))?;
+                Some((WalletMaterial::from_raw(parsed, &bytes)?, true))
+            } else {
+                None
+            };
+
+        // If an operator key is configured, re-provision the treasury when the
+        // stored row is stale (a generated platform key, or a different key),
+        // so a newly sealed operator key actually takes effect instead of being
+        // shadowed by a pre-existing row.
+        if let Some(existing) = repo::temp_wallets::treasury(client, chain).await? {
+            let needs_reprovision = match &env_material {
+                Some((material, _)) => {
+                    let derived = material.address()?;
+                    existing.address != derived || !existing.raw
+                }
+                None => false,
+            };
+            if !needs_reprovision {
+                return Ok(existing);
+            }
+            repo::temp_wallets::set_status(client, &existing.id, "deleted").await?;
+        }
+
+        let (material, raw) = match env_material {
+            Some((material, raw)) => (material, raw),
+            None => (WalletMaterial::generate(parsed)?, false),
         };
         let sealed = temp_wallet::seal(&self.secrets_key, material.seed())?;
         repo::temp_wallets::insert(

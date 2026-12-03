@@ -273,8 +273,19 @@ impl super::super::Service {
                     "account_id": owner
                 }
             });
-            match self.near_read(endpoint, body).await {
+            match self.near_read_raw(endpoint, body).await {
                 Ok(value) => {
+                    if value.get("error").is_some() {
+                        let name = value["error"]["cause"]["name"]
+                            .as_str()
+                            .or_else(|| value["error"]["data"].as_str())
+                            .unwrap_or("");
+                        if name.contains("UNKNOWN_ACCOUNT") || name.contains("does not exist") {
+                            return Ok(0);
+                        }
+                        last = Some(invalid("NEAR RPC failed"));
+                        continue;
+                    }
                     let amount = value["result"]["amount"]
                         .as_str()
                         .ok_or_else(|| invalid("NEAR balance missing"))?;
