@@ -20,11 +20,16 @@ fi
 shift || true
 
 INPUT="${*:-}"
-if [[ -z "$INPUT" ]]; then
+if [[ -z "$INPUT" || "$INPUT" == "-" ]]; then
   read -r INPUT
 fi
 if [[ -z "$INPUT" ]]; then
   echo "mnemonic or key required" >&2
+  exit 1
+fi
+# A typo must not silently seal a key derived from junk.
+if [[ ! "$INPUT" =~ ^0[xX]?[0-9a-fA-F]{64}$ && "$(wc -w <<<"$INPUT")" -lt 12 ]]; then
+  echo "expected a 12/24-word mnemonic or a 32-byte hex key" >&2
   exit 1
 fi
 
