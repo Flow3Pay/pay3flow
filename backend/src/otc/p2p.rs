@@ -642,18 +642,18 @@ impl Service {
             .map(|row| row.get::<_, Uuid>("id"))
             .collect::<Vec<_>>();
         let attempts = self.p2p_attempts(&ids).await?;
-        let deals = rows
-            .iter()
-            .map(|row| {
-                let mut deal = deal(row, actor);
-                deal["attempts"] = json!(attempts
-                    .iter()
-                    .filter(|(trade, _)| *trade == row.get::<_, Uuid>("id"))
-                    .map(|(_, attempt)| attempt.clone())
-                    .collect::<Vec<_>>());
-                deal
-            })
-            .collect::<Vec<_>>();
+        let mut deals = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let id: Uuid = row.get("id");
+            let mut deal = deal(row, actor);
+            deal["attempts"] = json!(attempts
+                .iter()
+                .filter(|(trade, _)| *trade == id)
+                .map(|(_, attempt)| attempt.clone())
+                .collect::<Vec<_>>());
+            deal["fee_collected"] = json!(repo::p2p::fee_collected(&client, &id).await.unwrap_or(false));
+            deals.push(deal);
+        }
         Ok(json!({"deals": deals}))
     }
     pub(crate) async fn p2p_deal(&self, actor: &str, id: Uuid) -> Result<Value> {
@@ -662,8 +662,10 @@ impl Service {
             .await?
             .ok_or(Error::NotFound)?;
         let attempts = self.p2p_attempts(&[id]).await?;
+        let mut deal = deal(&row, actor);
+        deal["fee_collected"] = json!(repo::p2p::fee_collected(&client, &id).await.unwrap_or(false));
         Ok(
-            json!({"deal": deal(&row, actor), "attempts": attempts.into_iter().map(|(_, attempt)| attempt).collect::<Vec<_>>()}),
+            json!({"deal": deal, "attempts": attempts.into_iter().map(|(_, attempt)| attempt).collect::<Vec<_>>()}),
         )
     }
     pub(crate) async fn p2p_confirm(&self, actor: &str, id: Uuid) -> Result<Value> {

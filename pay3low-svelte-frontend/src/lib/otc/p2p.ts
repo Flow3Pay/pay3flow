@@ -130,6 +130,7 @@ export interface P2pDeal {
   terms: P2pDealTerms;
   fee_policy?: P2pFeePolicy;
   fee_accrued?: boolean;
+  fee_collected?: boolean;
   pay_by: string;
   payout_by: string | null;
   /** End of the 24-hour deal lifetime; the backend closes open deals past it. */
@@ -261,6 +262,7 @@ export function p2pShortAddress(value: string | undefined, head = 6, tail = 4): 
 
 export function p2pFeeStatus(deal: P2pDeal): "not_due" | "accrued" | "pending" | "collected" {
   if (!deal.fee_accrued) return "not_due";
+  if (deal.fee_collected) return "collected";
   const feeAttempts = (deal.attempts || []).filter(attempt => attempt.kind === "fee");
   if (feeAttempts.some(attempt => attempt.state === "verified")) return "collected";
   if (feeAttempts.some(attempt => attempt.state !== "failed")) return "pending";
