@@ -849,8 +849,9 @@ impl Service {
         Ok(())
     }
 
-    /// Same-network payout from the permanent treasury (spec §6.2), leaving
-    /// the payer's entire deposit on the temporary wallet until fee sweep.
+    /// Same-network payout directly from the temporary wallet, leaving the
+    /// withheld fee on that wallet until the fee sweep. Treasury only funds
+    /// native gas; it does not need to front the stablecoin net.
     async fn temp_treasury_payout(
         &self,
         client: &deadpool_postgres::Client,
@@ -859,41 +860,32 @@ impl Service {
         payee: &str,
         payout: u128,
     ) -> Result<String> {
-        let treasury = self.ensure_treasury(client, &row.chain).await?;
-        let material = self.treasury_material(&treasury)?;
+        let material = self.material(row)?;
         let latest = json!("latest");
-        let balance = self
-            .erc20_balance_of(net, &treasury.address, &latest)
-            .await?;
+        let balance = self.erc20_balance_of(net, &row.address, &latest).await?;
         if balance < payout {
             return Err(invalid(
-                "the same-network treasury cannot cover the agreed payout; fund it before retrying",
+                "the temporary wallet cannot cover the agreed payout; fund it before retrying",
             ));
         }
         let gas = super::chain::number(
             &self
-                .evm_agree(net, "eth_getBalance", json!([treasury.address, latest]))
+                .evm_agree(net, "eth_getBalance", json!([row.address, latest]))
                 .await?,
         )?;
         if gas < amount::units(&self.cfg.temp_gas_reserve, 18)? {
             return Err(invalid(
-                "the same-network treasury needs native gas before payout",
+                "the temporary wallet needs native gas before payout",
             ));
         }
         let signed = self
             .evm_sign_temp_token_transfer(&material, net, temp_token(&row.body)?, payee, payout)
             .await?;
         let reference = super::chain::evm_transaction_hash(&signed);
-        repo::temp_wallets::set_treasury_payment(
-            client,
-            &row.trade_id,
-            &reference,
-            &payout.to_string(),
-            &signed,
-        )
-        .await?;
+        repo::temp_wallets::set_temp_payout_reference(client, &row.trade_id, &reference, &signed)
+            .await?;
         self.evm_send_raw(net, &signed).await?;
-        tracing::info!(trade=%row.trade_id, treasury=%treasury.address, payout, "otc.temp.treasury_payout_sent");
+        tracing::info!(trade=%row.trade_id, address=%row.address, payout, "otc.temp.direct_payout_sent");
         Ok(reference)
     }
 

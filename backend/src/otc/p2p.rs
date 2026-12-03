@@ -463,15 +463,9 @@ impl Service {
                 }
             }
         }
-        // A reserve-payout deal must be frontable before Accept creates an
-        // address; otherwise it would park in `awaiting_payment` (spec §6.3).
-        if temp_plan.is_some() && payer_network == output_network {
-            let net = fee_policy["net_units"]
-                .as_str()
-                .ok_or_else(|| invalid("deal fee terms are malformed"))?;
-            self.temp_treasury_preflight(&payer_network, &output_contract, amount::integer(net)?)
-                .await?;
-        }
+        // Same-network payouts are signed directly from the temporary wallet, so
+        // Accept no longer requires the treasury to front the stablecoin net.
+        // Treasury gas is still preflighted above.
         let temp_token = match temp_plan {
             Some(_) if payer_network == output_network => {
                 Some((output_contract.clone(), payer_asset_id.clone()))

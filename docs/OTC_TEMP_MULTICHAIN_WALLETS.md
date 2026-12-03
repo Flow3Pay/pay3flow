@@ -408,8 +408,9 @@ Step-by-step:
 
 > Accept persists `ever` + `usd`. The EVER payer deposits on `temp_ever`;
 > after the USD net is delivered the worker forwards the booked EVER amount to
-> `ever_payee` and completes the deal. The USD net is always paid from the
-> permanent per-chain treasury, and Accept preflights its balance and gas.
+> `ever_payee` and completes the deal. The USD net is paid directly from the
+> buyer's temporary wallet, leaving the withheld fee there until the sweep,
+> and Accept preflights treasury native gas only.
 
 1. Accept creates `ever` + `usd` on that single USD network.
 2. Users fund `temp_ever` and `temp_usd` as above.
@@ -608,10 +609,10 @@ defined verification path before marking funded.
 - [x] The existing EVM observer verifies the transfer into the temp address
 - [x] Cross-chain: exact-output Intents quote, signed deposit from the temp,
       status polling, fee withhold/recycle on success
-- [x] Same-chain treasury pay: the net is paid from one permanent treasury
-      wallet per chain, the payer's whole deposit stays withheld, and the sweep
-      sends that deposit to the treasury. Accept preflights token balance and
-      native gas before creating an address.
+- [x] Same-chain direct pay: the net is paid directly from the buyer's
+      temporary wallet, leaving the withheld fee on that wallet, and the sweep
+      sends that fee to the treasury. Accept preflights treasury native gas
+      before creating an address.
 - [x] Attempts link `temp_wallet_id`: a custodial payment attempt stores the
       wallet row that received the deposit (`otc_p2p_attempts.temp_wallet_id`,
       nullable for legacy and non-custodial attempts; existing rows are
