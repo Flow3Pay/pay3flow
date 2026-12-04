@@ -98,11 +98,12 @@ return its original immutable request. The browser saves a recovery marker
 before preparation and switches it to signing before invoking EVER Wallet.
 
 A temporary EVER payout is signed once, persisted before broadcast, and polled
-until it is included. If the payout was already verified, the worker keeps the
-deal's `ever` wallet until the withheld USDT is released and the trade is
-completed, so a failed later step or a throttled provider cannot strand the
-settlement. Public observer reads retry `429` and `5xx` responses with a short
-backoff.
+until it is included. Once the payout is verified, the worker forwards the EVER
+to the buyer, records `ever_state='paid'`, and only then releases the withheld
+USDT to the seller and completes the trade. A failed later step or a throttled
+provider cannot strand the settlement because the signed message and the USD
+settlement state are durable. Public observer reads retry `429` and `5xx`
+responses with a short backoff.
 
 Reconciliation requires two providers to agree on a unique finalized transaction.
 The backend verifies the external-message Ed25519 signature with mainnet ID 42,
