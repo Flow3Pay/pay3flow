@@ -2360,7 +2360,7 @@ impl Service {
         // Fee amount from fee row.
         let fee_row = client
             .query_opt(
-                "SELECT fee_units FROM otc_p2p_fees WHERE trade_id=$1",
+                "SELECT fee_units::text AS fee_units FROM otc_p2p_fees WHERE trade_id=$1",
                 &[trade_id],
             )
             .await?;
