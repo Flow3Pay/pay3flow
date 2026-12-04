@@ -263,14 +263,14 @@ export function p2pShortAddress(value: string | undefined, head = 6, tail = 4): 
 export function p2pFeeStatus(deal: P2pDeal): "not_due" | "accrued" | "pending" | "collected" {
   if (!deal.fee_accrued) return "not_due";
   if (deal.fee_collected) return "collected";
-  const feeAttempts = (deal.attempts || []).filter(attempt => attempt.kind === "fee");
+  const attempts = deal.attempts || [];
+  const feeAttempts = attempts.filter(attempt => attempt.kind === "fee");
   if (feeAttempts.some(attempt => attempt.state === "verified")) return "collected";
+  // A fee withheld on the custodial USDT temp wallet is collected by temp
+  // settlement, and the backend refuses the EVER payout until it is, so a
+  // verified payout proves the fee was collected on either route.
+  if (attempts.some(attempt => attempt.kind === "payout" && attempt.state === "verified")) return "collected";
   if (feeAttempts.some(attempt => attempt.state !== "failed")) return "pending";
-  // A fee that is withheld on the custodial USDT temp wallet is collected by
-  // temp settlement rather than by a separate fee attempt, so once that wallet
-  // has been swept (and removed from the deal) the fee counts as collected.
-  const tempWallets = deal.temp_wallets || [];
-  if (!tempWallets.some((wallet: { role?: string }) => wallet?.role === "usd")) return "collected";
   return "accrued";
 }
 

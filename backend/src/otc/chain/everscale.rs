@@ -296,11 +296,16 @@ fn deal_receipt(transaction: &Value, leg: &Leg) -> Result<Evidence> {
     {
         return Err(invalid("EVER receiving message differs from booked leg"));
     }
+    // A deal's `ever` temporary wallet holds no code until its first outgoing
+    // message, so its deposit skips the compute phase (reason 0, no state). The
+    // credit is still real and the balance delta proves it.
+    let skipped = transaction["compute"]["skipped_reason"].as_i64() == Some(0)
+        && transaction["compute"]["success"].is_null();
     let success = message["bounced"] != true
         && transaction["aborted"] != true
         && transaction["bounce"].is_null()
-        && transaction["compute"]["success"].as_bool() == Some(true)
-        && [Some(0), Some(1)].contains(&transaction["compute"]["exit_code"].as_i64())
+        && (transaction["compute"]["success"].as_bool() == Some(true) || skipped)
+        && (skipped || [Some(0), Some(1)].contains(&transaction["compute"]["exit_code"].as_i64()))
         && (transaction["action"].is_null() || transaction["action"]["success"] == true);
     if success
         && number(&transaction["balance_delta"])? < super::super::amount::integer(&leg.amount)?
@@ -329,4 +334,66 @@ fn deal_receipt(transaction: &Value, leg: &Leg) -> Result<Evidence> {
         successful: success,
         raw: transaction.clone(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::deal_receipt;
+    use crate::otc::model::Leg;
+    use serde_json::{json, Value};
+
+    fn leg() -> Leg {
+        Leg {
+            chain: "everscale".into(),
+            amount: "10000000000".into(),
+            transfer_amount: "10050000000".into(),
+            sender: format!("0:{}", "11".repeat(32)),
+            recipient: format!("0:{}", "22".repeat(32)),
+        }
+    }
+
+    /// A deposit into a temporary wallet that holds no code yet: the compute
+    /// phase is skipped, but the value is credited and the booked net arrives.
+    fn credit() -> Value {
+        let leg = leg();
+        json!({
+            "id": "receiving-tx",
+            "now": 1600,
+            "status": 3,
+            "account_addr": leg.recipient,
+            "aborted": false,
+            "balance_delta": "10049998000",
+            "total_fees": "2000",
+            "in_message": {
+                "id": "receiving-message",
+                "src": leg.sender,
+                "dst": leg.recipient,
+                "value": leg.transfer_amount,
+                "bounced": false
+            },
+            "compute": {"success": null, "exit_code": null, "skipped_reason": 0},
+            "action": null,
+            "bounce": null
+        })
+    }
+
+    #[test]
+    fn a_deposit_to_an_undeployed_temp_wallet_is_still_delivered() {
+        let leg = leg();
+        let evidence = deal_receipt(&credit(), &leg).unwrap();
+        assert!(evidence.successful);
+        assert!(evidence.finalized);
+    }
+
+    #[test]
+    fn a_skipped_compute_does_not_excuse_a_bounce_or_a_shortfall() {
+        let leg = leg();
+        let mut bounced = credit();
+        bounced["aborted"] = json!(true);
+        bounced["bounce"] = json!({"bounce_type": 2});
+        assert!(!deal_receipt(&bounced, &leg).unwrap().successful);
+        let mut short = credit();
+        short["balance_delta"] = json!("9999999999");
+        assert!(deal_receipt(&short, &leg).is_err());
+    }
 }

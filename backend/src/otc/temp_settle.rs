@@ -18,6 +18,11 @@ use crate::route_engine::{Amount, Asset, NearQuoteRequest, NearSwapStatus};
 use serde_json::{json, Value};
 
 const FEE_SWEEP_THRESHOLD_UNITS: u128 = 1_000_000;
+/// An EverWallet `sendTransaction` costs a few thousand nEver. The payer's
+/// `p2p_ever_fee_reserve` is added to the deposit, but the receiving
+/// transaction charges its own fee from that value, so the temporary wallet
+/// never holds the reserve in full and must not be asked for it again.
+const EVER_PAYOUT_FEE_ALLOWANCE_UNITS: u128 = 2_000_000;
 
 impl Service {
     /// Reports whether every configured EVM custody route has an existing,
@@ -1593,7 +1598,7 @@ impl Service {
     ) -> Result<()> {
         repo::p2p::collect_fee(client, &row.trade_id).await?;
         // Atomic swap: keep USDT on temp wallet until EVER leg verified.
-        repo::temp_wallets::set_state(client, &row.trade_id, "awaiting_ever", None).await?;
+        repo::temp_wallets::set_state(client, &row.trade_id, "settled", None).await?;
         Ok(())
     }
 
@@ -2225,11 +2230,11 @@ impl Service {
             .as_str()
             .ok_or_else(|| invalid("deal EVER payee is missing"))?;
         let balance = super::chain::number(&self.ever_account(&row.address).await?["balance"])?;
-        // The payout handoff adds exactly `p2p_ever_fee_reserve` on top of the
-        // booked amount, so that is the gas buffer this address can rely on.
-        let gas = amount::units(&self.cfg.p2p_ever_fee_reserve, 9)?;
+        // The deposit carries the booked amount plus `p2p_ever_fee_reserve`,
+        // minus the receiving transaction's own fee. Only the outgoing cost has
+        // to be covered from what actually arrived.
         let needed = units
-            .checked_add(gas)
+            .checked_add(EVER_PAYOUT_FEE_ALLOWANCE_UNITS)
             .ok_or_else(|| invalid("EVER payout amount overflow"))?;
         if balance < needed {
             repo::temp_wallets::set_ever_state(
@@ -2261,7 +2266,11 @@ impl Service {
 
     /// Release the withheld USDT net to the seller and the fee to the treasury
     /// only after the EVER leg has been verified.
-    async fn release_usd(&self, client: &deadpool_postgres::Client, trade_id: &uuid::Uuid) -> Result<()> {
+    async fn release_usd(
+        &self,
+        client: &deadpool_postgres::Client,
+        trade_id: &uuid::Uuid,
+    ) -> Result<()> {
         // Find the active USD temp wallet for this trade.
         let row = client
             .query_opt(
@@ -2299,12 +2308,8 @@ impl Service {
         let derivation_index: i32 = wallet.get("derivation_index");
         let salt: Vec<u8> = wallet.get("salt");
         let key_ciphertext: Vec<u8> = wallet.get("key_ciphertext");
-        let material = self.material_for(
-            &chain_id_str,
-            derivation_index,
-            &salt,
-            &key_ciphertext,
-        )?;
+        let material =
+            self.material_for(&chain_id_str, derivation_index, &salt, &key_ciphertext)?;
         let address: String = wallet.get("address");
         let balance = super::chain::number(
             &self
@@ -2335,13 +2340,7 @@ impl Service {
         // Transfer net to seller.
         if net_amount > 0 {
             let signed = self
-                .evm_sign_temp_token_transfer(
-                    &material,
-                    &net,
-                    &token,
-                    &usdt_payee,
-                    net_amount,
-                )
+                .evm_sign_temp_token_transfer(&material, &net, &token, &usdt_payee, net_amount)
                 .await?;
             let reference = super::chain::evm_transaction_hash(&signed);
             self.evm_send_raw(&net, &signed).await?;
@@ -2350,13 +2349,7 @@ impl Service {
         // Transfer fee to treasury.
         if fee > 0 {
             let signed = self
-                .evm_sign_temp_token_transfer(
-                    &material,
-                    &net,
-                    &token,
-                    &treasury.address,
-                    fee,
-                )
+                .evm_sign_temp_token_transfer(&material, &net, &token, &treasury.address, fee)
                 .await?;
             let reference = super::chain::evm_transaction_hash(&signed);
             self.evm_send_raw(&net, &signed).await?;
@@ -2401,7 +2394,9 @@ impl Service {
         repo::p2p::collect_fee(client, &row.trade_id).await?;
         // Atomic swap: do not sweep the USDT net to the treasury yet. Keep it
         // on the temporary wallet until the EVER leg is verified, then release.
-        repo::temp_wallets::set_state(client, &row.trade_id, "awaiting_ever", None).await?;
+        // Mark the USD leg settled so the EVER worker can proceed, while the
+        // withheld USDT stays on the temp wallet.
+        repo::temp_wallets::set_state(client, &row.trade_id, "settled", None).await?;
         Ok(())
     }
 

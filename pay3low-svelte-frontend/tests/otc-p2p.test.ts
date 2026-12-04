@@ -263,6 +263,9 @@ test("fee collection status follows a verified fee attempt and formats exact USD
   assert.equal(p2pFeeStatus(completed), "accrued");
   assert.equal(p2pFeeStatus({ ...completed, attempts: [attempt("prepared", "fee")] }), "pending");
   assert.equal(p2pFeeStatus({ ...completed, attempts: [attempt("verified", "fee")] }), "collected");
+  assert.equal(p2pFeeStatus({ ...completed, fee_collected: true }), "collected");
+  // The backend collects a withheld fee before it releases the EVER payout.
+  assert.equal(p2pFeeStatus({ ...completed, attempts: [attempt("verified", "payout")] }), "collected");
   assert.equal(p2pFormatUnits("5000000"), "5");
   assert.equal(p2pFormatUnits("1234567"), "1.234567");
   assert.equal(p2pFormatUnits("12x"), "");

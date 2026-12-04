@@ -199,7 +199,10 @@ export async function sendAttempt(token: string, attempt: Attempt): Promise<void
       const current = await request<import("./escrow").Escrow>(`/trades/${attempt.instructions.trade_id}/escrow`, token);
       if (!everSigningAvailable(current)) throw new Error("USDT escrow is unavailable or the final 30-minute settlement window has started.");
     }
-    const result = await wallet.provider.request({ method: "sendMessage", params: { sender: leg.sender, recipient: leg.recipient, amount: leg.transfer_amount, bounce: true } });
+    // A deposit into a temporary wallet that is not deployed yet must be
+    // non-bounceable, otherwise the network returns it to this wallet.
+    const bounce = call.bounce !== false;
+    const result = await wallet.provider.request({ method: "sendMessage", params: { sender: leg.sender, recipient: leg.recipient, amount: leg.transfer_amount, bounce } });
     reference = result.transaction.id.hash;
   } else {
     const { executeOtcTransfer } = await import("$lib/wallet-execution");

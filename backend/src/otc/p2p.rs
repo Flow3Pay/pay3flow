@@ -651,7 +651,9 @@ impl Service {
                 .filter(|(trade, _)| *trade == id)
                 .map(|(_, attempt)| attempt.clone())
                 .collect::<Vec<_>>());
-            deal["fee_collected"] = json!(repo::p2p::fee_collected(&client, &id).await.unwrap_or(false));
+            deal["fee_collected"] = json!(repo::p2p::fee_collected(&client, &id)
+                .await
+                .unwrap_or(false));
             deals.push(deal);
         }
         Ok(json!({"deals": deals}))
@@ -663,7 +665,9 @@ impl Service {
             .ok_or(Error::NotFound)?;
         let attempts = self.p2p_attempts(&[id]).await?;
         let mut deal = deal(&row, actor);
-        deal["fee_collected"] = json!(repo::p2p::fee_collected(&client, &id).await.unwrap_or(false));
+        deal["fee_collected"] = json!(repo::p2p::fee_collected(&client, &id)
+            .await
+            .unwrap_or(false));
         Ok(
             json!({"deal": deal, "attempts": attempts.into_iter().map(|(_, attempt)| attempt).collect::<Vec<_>>()}),
         )
@@ -1073,7 +1077,13 @@ impl Service {
         };
         let call = match (kind, &evm_net) {
             ("payout", _) => {
-                json!({"family":"everscale","sender":leg.sender,"recipient":leg.recipient,"amount":leg.transfer_amount,"bounce":true})
+                // A deal's `ever` temporary wallet has no deployed code until its
+                // first outgoing message, so a bounceable deposit would be
+                // returned to the payer and the deal could never be funded.
+                // Direct payouts to a customer wallet stay bounceable.
+                let bounceable =
+                    Self::temp_ever_address(&body).is_none_or(|temp| temp != leg.recipient);
+                json!({"family":"everscale","sender":leg.sender,"recipient":leg.recipient,"amount":leg.transfer_amount,"bounce":bounceable})
             }
             (_, Some(net)) => {
                 if super::chain::number(&self.evm_agree(net, "eth_chainId", json!([])).await?)?
