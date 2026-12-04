@@ -352,18 +352,14 @@ impl Service {
             .map_err(|_| invalid("system clock is before the Unix epoch"))?
             .as_millis()
             .saturating_add(300_000) as f64;
-        let body: Value = self
-            .http
-            .post(endpoint)
-            .json(&json!({
-                "query": "mutation Post($requests:[Request!]){postRequests(requests:$requests)}",
-                "variables": {"requests": [{"id": id, "body": boc, "expireAt": expire_at}]},
-            }))
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
+        let mut request = self.http.post(endpoint).json(&json!({
+            "query": "mutation Post($requests:[Request!]){postRequests(requests:$requests)}",
+            "variables": {"requests": [{"id": id, "body": boc, "expireAt": expire_at}]},
+        }));
+        if let Some(authorization) = &self.cfg.everscale_graphql_authorization {
+            request = request.header("Authorization", authorization);
+        }
+        let body: Value = request.send().await?.error_for_status()?.json().await?;
         if body.get("errors").is_some()
             || body["data"]["postRequests"]
                 .as_array()
@@ -412,15 +408,14 @@ impl Service {
         }
         let mut values = Vec::new();
         for url in self.cfg.everscale_graphql.iter().take(2) {
-            let body: Value = self
+            let mut request = self
                 .http
                 .post(url)
-                .json(&json!({"query":query,"variables":variables}))
-                .send()
-                .await?
-                .error_for_status()?
-                .json()
-                .await?;
+                .json(&json!({"query":query,"variables":variables}));
+            if let Some(authorization) = &self.cfg.everscale_graphql_authorization {
+                request = request.header("Authorization", authorization);
+            }
+            let body: Value = request.send().await?.error_for_status()?.json().await?;
             if body.get("errors").is_some() || body.get("data").is_none() {
                 return Err(invalid("Everscale observer query failed"));
             }

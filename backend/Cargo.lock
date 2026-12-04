@@ -2510,18 +2510,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b73dfe88b44fb8dab157b67818568764a4e43f049313eecaf58e13c55e913af"
 dependencies = [
  "ahash 0.8.12",
+ "anyhow",
  "base64 0.22.1",
  "bitflags 2.13.2",
+ "bytes",
  "crc32c",
+ "ed25519-dalek",
  "everscale-crypto",
  "everscale-types-proc",
  "hex",
+ "num-bigint",
+ "num-traits",
  "scc",
  "serde",
  "sha2 0.10.9",
  "smallvec",
  "thiserror 1.0.69",
  "tl-proto",
+ "typeid",
 ]
 
 [[package]]
@@ -9488,6 +9494,12 @@ name = "typed-path"
 version = "0.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8e28f89b80c87b8fb0cf04ab448d5dd0dd0ade2f8891bae878de66a75a28600e"
+
+[[package]]
+name = "typeid"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bc7d623258602320d5c55d1bc22793b57daff0ec7efc270ea7d55ce1d5f5471c"
 
 [[package]]
 name = "typenum"

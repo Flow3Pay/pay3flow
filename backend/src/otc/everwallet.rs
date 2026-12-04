@@ -4,7 +4,7 @@
 //! transaction deploys the wallet. This proves identity, never funds or receipt.
 //! Reference: broxus/everscale-standalone-client, AccountsStorage/EverWallet.ts.
 use super::error::{invalid, Result};
-use ed25519_dalek::{Signer, SigningKey};
+use ed25519_dalek::SigningKey;
 use everscale_types::{
     boc::Boc,
     cell::{Cell, CellBuilder},
@@ -49,11 +49,6 @@ pub(crate) fn address(key: &[u8; 32]) -> Result<String> {
 }
 
 /// Function id of EverWallet `sendTransaction`, captured from a known-good
-/// on-chain external message (high bit clear for an external call).
-fn function_id() -> [u8; 4] {
-    [0x01, 0x98, 0x78, 0x34]
-}
-
 /// Parses `workchain:hex` into a workchain id and a 32-byte address.
 fn parse_address(value: &str) -> Result<(i8, [u8; 32])> {
     let (workchain, hash) = value
@@ -92,129 +87,91 @@ pub(crate) fn transfer(
     if amount == 0 {
         return Err(invalid("EVER transfer amount must be positive"));
     }
-    // The wallet account is keyed by the public key, and the external message
-    // is only accepted by the account it deploys; `to` is just the transfer
-    // recipient.
+    use everscale_types::abi::{AbiValue, Contract, NamedAbiValue};
+    use everscale_types::cell::CellBuilder;
+    use everscale_types::models::{IntAddr, StateInit, StdAddr};
+
     let signing = SigningKey::from_bytes(key);
     let public_key: [u8; 32] = signing.verifying_key().to_bytes();
     let own = address(&public_key)?;
-    let (own_workchain, own_hash) = parse_address(&own)?;
     let (workchain, address) = parse_address(to)?;
-    let id = function_id();
 
-    // Function arguments overflow the root cell after the 513-bit signature
-    // prefix, so ABI 2.0 continues them in the first reference.
-    let mut args = CellBuilder::new();
-    args.store_uint(0b10, 2)
-        .map_err(|_| invalid("EVER transfer arguments could not be built"))?;
-    args.store_bit(false)
-        .map_err(|_| invalid("EVER transfer arguments could not be built"))?;
-    args.store_u8(workchain as u8)
-        .map_err(|_| invalid("EVER transfer arguments could not be built"))?;
-    args.store_raw(&address, 256)
-        .map_err(|_| invalid("EVER transfer arguments could not be built"))?;
-    args.store_u128(amount)
-        .map_err(|_| invalid("EVER transfer arguments could not be built"))?;
-    args.store_bit(false)
-        .map_err(|_| invalid("EVER transfer arguments could not be built"))?;
-    args.store_u8(3)
-        .map_err(|_| invalid("EVER transfer arguments could not be built"))?;
-    args.store_reference(empty_cell()?)
-        .map_err(|_| invalid("EVER transfer arguments could not be built"))?;
-    let args = args
+    let code = Boc::decode_base64(CODE).map_err(|_| invalid("invalid pinned EverWallet code"))?;
+    if code.repr_hash().to_string() != CODE_HASH {
+        return Err(invalid("EverWallet code hash mismatch"));
+    }
+    let mut data = CellBuilder::new();
+    data.store_raw(&public_key, 256)
+        .map_err(|_| invalid("invalid EverWallet initial data"))?;
+    data.store_u64(0)
+        .map_err(|_| invalid("invalid EverWallet initial data"))?;
+    let data_cell = data
         .build()
-        .map_err(|_| invalid("EVER transfer arguments could not be built"))?;
+        .map_err(|_| invalid("invalid EverWallet data cell"))?;
+    let init = StateInit {
+        code: Some(code),
+        data: Some(data_cell),
+        ..StateInit::default()
+    };
 
-    // The signed cell is the message body with the 512-bit signature
-    // replaced by zeros (has_sig bit stays true). The contract verifies the
-    // signature against the hash of this cell.
-    let mut signing_body = CellBuilder::new();
-    signing_body
-        .store_bit(true)
-        .map_err(|_| invalid("EVER transfer body could not be built"))?;
-    signing_body
-        .store_raw(&[0u8; 64], 512)
-        .map_err(|_| invalid("EVER transfer body could not be built"))?;
-    signing_body
-        .store_raw(&public_key, 256)
-        .map_err(|_| invalid("EVER transfer body could not be built"))?;
-    signing_body
-        .store_u64(now_ms)
-        .map_err(|_| invalid("EVER transfer body could not be built"))?;
-    signing_body
-        .store_u32(expire)
-        .map_err(|_| invalid("EVER transfer body could not be built"))?;
-    signing_body
-        .store_raw(&id, 32)
-        .map_err(|_| invalid("EVER transfer body could not be built"))?;
-    signing_body
-        .store_reference(args.clone())
-        .map_err(|_| invalid("EVER transfer body could not be built"))?;
-    let signing_body = signing_body
-        .build()
-        .map_err(|_| invalid("EVER transfer body could not be built"))?;
-    let signature = signing.sign(signing_body.repr_hash().as_ref());
+    let abi_json = r#"{"ABI version":2,"version":"2.3","header":["pubkey","time","expire"],"functions":[{"name":"sendTransaction","inputs":[{"name":"dest","type":"address"},{"name":"value","type":"uint128"},{"name":"bounce","type":"bool"},{"name":"flags","type":"uint8"},{"name":"payload","type":"cell"}],"outputs":[]}],"data":[],"events":[],"fields":[{"name":"_pubkey","type":"uint256"},{"name":"_timestamp","type":"uint64"}]}"#;
+    let contract: Contract =
+        serde_json::from_str(abi_json).map_err(|_| invalid("EVER ABI could not be parsed"))?;
+    let function = contract
+        .functions
+        .get("sendTransaction")
+        .ok_or_else(|| invalid("EVER sendTransaction function missing"))?;
 
-    let mut body = CellBuilder::new();
-    body.store_bit(true)
-        .map_err(|_| invalid("EVER transfer body could not be built"))?;
-    body.store_raw(&signature.to_bytes(), 512)
-        .map_err(|_| invalid("EVER transfer body could not be built"))?;
-    body.store_raw(&public_key, 256)
-        .map_err(|_| invalid("EVER transfer body could not be built"))?;
-    body.store_u64(now_ms)
-        .map_err(|_| invalid("EVER transfer body could not be built"))?;
-    body.store_u32(expire)
-        .map_err(|_| invalid("EVER transfer body could not be built"))?;
-    body.store_raw(&id, 32)
-        .map_err(|_| invalid("EVER transfer body could not be built"))?;
-    body.store_reference(args)
-        .map_err(|_| invalid("EVER transfer body could not be built"))?;
-    let body = body
-        .build()
-        .map_err(|_| invalid("EVER transfer body could not be built"))?;
+    let dest_std = StdAddr::from((workchain as i8, address));
+    let dest_addr: IntAddr = dest_std.into();
 
-    // ext_in_msg_info$10 src:addr_none dest:addr_std init:^StateInit body:^Body
-    let mut message = CellBuilder::new();
-    message
-        .store_uint(0b10, 2)
+    let tokens = vec![
+        NamedAbiValue {
+            name: "dest".into(),
+            value: AbiValue::address(dest_addr),
+        },
+        NamedAbiValue {
+            name: "value".into(),
+            value: AbiValue::uint(128, amount),
+        },
+        NamedAbiValue {
+            name: "bounce".into(),
+            value: AbiValue::Bool(false),
+        },
+        NamedAbiValue {
+            name: "flags".into(),
+            value: AbiValue::uint(8, 3u8),
+        },
+        NamedAbiValue {
+            name: "payload".into(),
+            value: AbiValue::Cell(empty_cell()?),
+        },
+    ];
+
+    let (own_workchain, own_hash) = parse_address(&own)?;
+    let own_std = StdAddr::from((own_workchain, own_hash));
+
+    let mut input = function.encode_external(&tokens);
+    let verifying_key = signing.verifying_key();
+    input.set_pubkey(&verifying_key);
+    input.set_time(now_ms);
+    input.set_expire_at(expire);
+    input.set_address(&own_std);
+
+    let mut unsigned = input
+        .build_message(&own_std)
         .map_err(|_| invalid("EVER message could not be built"))?;
-    message
-        .store_uint(0, 2)
-        .map_err(|_| invalid("EVER message could not be built"))?;
-    message
-        .store_uint(0b10, 2)
-        .map_err(|_| invalid("EVER message could not be built"))?;
-    message
-        .store_bit(false)
-        .map_err(|_| invalid("EVER message could not be built"))?;
-    message
-        .store_u8(own_workchain as u8)
-        .map_err(|_| invalid("EVER message could not be built"))?;
-    message
-        .store_raw(&own_hash, 256)
-        .map_err(|_| invalid("EVER message could not be built"))?;
-    message
-        .store_uint(0, 4)
-        .map_err(|_| invalid("EVER message could not be built"))?;
-    message
-        .store_bit(true)
-        .map_err(|_| invalid("EVER message could not be built"))?;
-    message
-        .store_bit(true)
-        .map_err(|_| invalid("EVER message could not be built"))?;
-    message
-        .store_reference(state_init(&public_key)?)
-        .map_err(|_| invalid("EVER message could not be built"))?;
-    message
-        .store_bit(true)
-        .map_err(|_| invalid("EVER message could not be built"))?;
-    message
-        .store_reference(body)
-        .map_err(|_| invalid("EVER message could not be built"))?;
-    let message = message
-        .build()
-        .map_err(|_| invalid("EVER message could not be built"))?;
+    unsigned.set_state_init(Some(init));
+
+    // Try signature_id = None first; if lands, good.
+    let owned = unsigned
+        .sign(&signing, Some(42))
+        .map_err(|_| invalid("EVER message could not be signed"))?;
+
+    // Convert OwnedMessage to Cell
+    let message = CellBuilder::build_from(&owned)
+        .map_err(|_| invalid("EVER message could not be encoded"))?;
+
     Ok((
         message.repr_hash().to_string(),
         Boc::encode_base64(&message),

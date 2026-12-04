@@ -148,6 +148,10 @@ pub(crate) struct Config {
     pub desk_name: String,
     pub ethereum_rpc: Vec<String>,
     pub everscale_graphql: Vec<String>,
+    /// HTTP `Authorization` value for the Everscale endpoints. Evercloud only
+    /// broadcasts external messages for an authorized project endpoint.
+    #[serde(default)]
+    pub everscale_graphql_authorization: Option<String>,
     pub everwallet_code_hashes: Vec<String>,
     /// Server-owned path to ever-cli. Enables the native EVER multisig workspace.
     pub everscale_multisig_backend: Option<String>,
@@ -215,6 +219,7 @@ impl Default for Config {
             desk_name: String::new(),
             ethereum_rpc: Vec::new(),
             everscale_graphql: Vec::new(),
+            everscale_graphql_authorization: None,
             everwallet_code_hashes: Vec::new(),
             everscale_multisig_backend: None,
             ever_resource: String::new(),
