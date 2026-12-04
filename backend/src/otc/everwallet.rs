@@ -125,49 +125,35 @@ pub(crate) fn transfer(
         .build()
         .map_err(|_| invalid("EVER transfer arguments could not be built"))?;
 
-    // The unsigned body (header + function id + args) without the signature
-    // slot. For ABI 2.3 the signing hash is computed over the destination
-    // address prepended to this body, so the address must be part of the
-    // signed cell.
-    let mut unsigned_body = CellBuilder::new();
-    unsigned_body
+    // The signed cell is the message body with the 512-bit signature
+    // replaced by zeros (has_sig bit stays true). The contract verifies the
+    // signature against the hash of this cell.
+    let mut signing_body = CellBuilder::new();
+    signing_body
+        .store_bit(true)
+        .map_err(|_| invalid("EVER transfer body could not be built"))?;
+    signing_body
+        .store_raw(&[0u8; 64], 512)
+        .map_err(|_| invalid("EVER transfer body could not be built"))?;
+    signing_body
         .store_raw(&public_key, 256)
         .map_err(|_| invalid("EVER transfer body could not be built"))?;
-    unsigned_body
+    signing_body
         .store_u64(now_ms)
         .map_err(|_| invalid("EVER transfer body could not be built"))?;
-    unsigned_body
+    signing_body
         .store_u32(expire)
         .map_err(|_| invalid("EVER transfer body could not be built"))?;
-    unsigned_body
+    signing_body
         .store_raw(&id, 32)
         .map_err(|_| invalid("EVER transfer body could not be built"))?;
-    unsigned_body
+    signing_body
         .store_reference(args.clone())
         .map_err(|_| invalid("EVER transfer body could not be built"))?;
-
-    // The signing hash covers the destination address followed by the
-    // unsigned body, as the deployed EverWallet contract expects.
-    let mut signing_cell = CellBuilder::new();
-    signing_cell
-        .store_uint(0b10, 2)
-        .map_err(|_| invalid("EVER transfer body could not be built"))?;
-    signing_cell
-        .store_bit(false)
-        .map_err(|_| invalid("EVER transfer body could not be built"))?;
-    signing_cell
-        .store_u8(own_workchain as u8)
-        .map_err(|_| invalid("EVER transfer body could not be built"))?;
-    signing_cell
-        .store_raw(&own_hash, 256)
-        .map_err(|_| invalid("EVER transfer body could not be built"))?;
-    signing_cell
-        .store_builder(&unsigned_body)
-        .map_err(|_| invalid("EVER transfer body could not be built"))?;
-    let signing_cell = signing_cell
+    let signing_body = signing_body
         .build()
         .map_err(|_| invalid("EVER transfer body could not be built"))?;
-    let signature = signing.sign(signing_cell.repr_hash().as_ref());
+    let signature = signing.sign(signing_body.repr_hash().as_ref());
 
     let mut body = CellBuilder::new();
     body.store_bit(true)
