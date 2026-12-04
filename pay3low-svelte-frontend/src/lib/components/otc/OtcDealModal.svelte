@@ -106,11 +106,13 @@
   $: waitingLabel = !deal ? ""
     : !deal.counterparty_confirmed
       ? say("Waiting for the counterparty to confirm.", "Ожидаем подтверждения контрагента.")
+      : tempWalletDeal && deal.state === "delivery_pending"
+        ? say("Waiting for the counterparty to deposit EVER; the service fee is withheld on the temporary wallet.", "Ожидаем, пока контрагент внесёт EVER; комиссия удержана на временном кошельке.")
       : myLegDone
         ? say("Your leg is complete. Waiting for the counterparty.", "Ваша часть выполнена. Ожидаем контрагента.")
         : waitingForChain
           ? say("Waiting for the transfer to confirm.", "Ожидаем подтверждения перевода.")
-          : deal.state === "delivery_pending" && feeStatus !== "collected"
+          : deal.state === "delivery_pending" && !tempWalletDeal && feeStatus !== "collected"
             ? say("Waiting for the service fee to be confirmed.", "Ожидаем подтверждения комиссии сервиса.")
           : say("Waiting for the counterparty.", "Ожидаем контрагента.");
   $: {
@@ -137,8 +139,9 @@
   $: feeAttempt = feeAttempts[feeAttempts.length - 1] || null;
   $: feeAmount = deal?.fee_policy ? p2pFormatUnits(deal.fee_policy.fee_units, deal.fee_policy.precision) : "";
   $: netAmount = deal?.fee_policy ? p2pFormatUnits(deal.fee_policy.net_units, deal.fee_policy.precision) : deal?.terms.usdt_amount || "";
+  $: tempWalletDeal = !!deal && ((Array.isArray(deal.temp_wallets) && deal.temp_wallets.length > 0) || !!deal.terms?.temp_wallet || (Array.isArray(deal.terms?.temp_wallets) && deal.terms.temp_wallets.length > 0));
   $: isFeePayer = !!deal && deal.terms.fee_payer_actor === session?.actor;
-  $: canPrepareFee = isFeePayer && feeStatus === "accrued";
+  $: canPrepareFee = isFeePayer && feeStatus === "accrued" && !tempWalletDeal;
   $: flowActive = deal ? p2pLegActive(deal, "payment") || p2pLegActive(deal, "payout") : false;
   $: canCancel = !!deal && deal.state === "payment_pending";
 
@@ -663,6 +666,8 @@
           <button type="button" class="confirmButton" disabled={busy || locked} on:click={() => void sendFee()}>
             {say(`Send ${feeAmount} USDT`, `Отправить ${feeAmount} USDT`)}
           </button>
+        {:else if tempWalletDeal}
+          <small>{say("The service fee is withheld on the temporary wallet and will be settled automatically.", "Комиссия удержана на временном кошельке и будет списана автоматически.")}</small>
         {:else if canPrepareFee}
           <small>{say(`Paid to the configured ${outputNetwork} address by the agreed fee payer.`, `Комиссия переводится на настроенный адрес в сети ${outputNetwork} согласованным плательщиком.`)}</small>
           <button type="button" class="confirmButton" disabled={busy || locked} on:click={() => void prepareFee()}>

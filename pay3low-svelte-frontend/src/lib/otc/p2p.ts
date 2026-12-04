@@ -119,6 +119,8 @@ export interface P2pDealTerms {
   fee_payer_actor?: string;
   fee_usdt_asset_id?: string | null;
   fee_policy?: P2pFeePolicy;
+  temp_wallet?: { role?: string; chain?: string; address?: string };
+  temp_wallets?: Array<{ role?: string; chain?: string; status?: string; address?: string }>;
 }
 
 export interface P2pDeal {
