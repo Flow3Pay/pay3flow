@@ -175,6 +175,15 @@ test("an unresolved attempt blocks another signature and a failed one retries", 
   assert.equal(p2pAction(deal({ ...both, attempts: [attempt("failed")] })), "retry");
   assert.equal(p2pLegFailed(deal({ ...both, attempts: [attempt("failed")] }), "payment"), true);
   assert.equal(p2pLegFailed(deal({ ...both, attempts: [attempt("prepared")] }), "payment"), false);
+  // A verified leg is paid: the modal must not offer a second send.
+  const verified = deal({ ...both, attempts: [attempt("verified")] });
+  assert.equal(p2pLegDone(verified, "payment"), true);
+  assert.equal(p2pAction(verified), null);
+  const verifiedPayout = deal({
+    ...both, state: "delivery_pending", my_leg: "payout", attempts: [attempt("verified", "payout")],
+  });
+  assert.equal(p2pLegDone(verifiedPayout, "payout"), true);
+  assert.equal(p2pAction(verifiedPayout), null);
 });
 
 test("terminal deals do not render as active", () => {

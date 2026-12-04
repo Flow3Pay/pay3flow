@@ -193,6 +193,9 @@ export function p2pAction(deal: P2pDeal): "confirm" | "send" | "retry" | null {
   if (kind === "payout" && p2pFeeStatus(deal) !== "collected") return null;
   const open = p2pOpenAttempt(deal, kind);
   if (open) return open.state === "prepared" ? "send" : null;
+  // A verified leg is already paid. Offering "send" again only produces a
+  // conflict from the backend, which still refuses a second attempt.
+  if (p2pLegDone(deal, kind)) return null;
   if (p2pFailedAttempt(deal, kind)) return "retry";
   return "send";
 }
