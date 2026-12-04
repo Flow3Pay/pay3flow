@@ -99,9 +99,12 @@ pub(crate) fn transfer(
     if amount == 0 {
         return Err(invalid("EVER transfer amount must be positive"));
     }
-    // The external message is only accepted by the wallet account it deploys,
-    // which is derived from the key; `to` is just the transfer recipient.
-    let own = address(key)?;
+    // The wallet account is keyed by the public key, and the external message
+    // is only accepted by the account it deploys; `to` is just the transfer
+    // recipient.
+    let signing = SigningKey::from_bytes(key);
+    let public_key: [u8; 32] = signing.verifying_key().to_bytes();
+    let own = address(&public_key)?;
     let (own_workchain, own_hash) = parse_address(&own)?;
     let (workchain, address) = parse_address(to)?;
     let id = function_id();
@@ -134,7 +137,7 @@ pub(crate) fn transfer(
         .store_bit(true)
         .map_err(|_| invalid("EVER transfer body could not be built"))?;
     unsigned
-        .store_raw(key, 256)
+        .store_raw(&public_key, 256)
         .map_err(|_| invalid("EVER transfer body could not be built"))?;
     unsigned
         .store_u64(now_ms)
@@ -151,7 +154,7 @@ pub(crate) fn transfer(
     let unsigned = unsigned
         .build()
         .map_err(|_| invalid("EVER transfer body could not be built"))?;
-    let signature = SigningKey::from_bytes(key).sign(unsigned.repr_hash().as_ref());
+    let signature = signing.sign(unsigned.repr_hash().as_ref());
 
     let mut body = CellBuilder::new();
     body.store_bit(true)
@@ -160,7 +163,7 @@ pub(crate) fn transfer(
         .map_err(|_| invalid("EVER transfer body could not be built"))?;
     body.store_bit(true)
         .map_err(|_| invalid("EVER transfer body could not be built"))?;
-    body.store_raw(key, 256)
+    body.store_raw(&public_key, 256)
         .map_err(|_| invalid("EVER transfer body could not be built"))?;
     body.store_u64(now_ms)
         .map_err(|_| invalid("EVER transfer body could not be built"))?;
@@ -204,7 +207,7 @@ pub(crate) fn transfer(
         .store_bit(true)
         .map_err(|_| invalid("EVER message could not be built"))?;
     message
-        .store_reference(state_init(key)?)
+        .store_reference(state_init(&public_key)?)
         .map_err(|_| invalid("EVER message could not be built"))?;
     message
         .store_bit(true)
@@ -256,7 +259,8 @@ mod tests {
         assert!(!slice.load_bit().unwrap(), "no anycast");
         assert_eq!(slice.load_u8().unwrap(), 0, "base workchain");
         let destination = slice.load_u256().unwrap().to_string();
-        assert_eq!(format!("0:{destination}"), address(&key).unwrap());
+        let public_key = SigningKey::from_bytes(&key).verifying_key().to_bytes();
+        assert_eq!(format!("0:{destination}"), address(&public_key).unwrap());
         assert_ne!(format!("0:{destination}"), to);
     }
 
