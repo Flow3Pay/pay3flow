@@ -968,7 +968,10 @@ impl Service {
             // Refusing a late EVER delivery would strand those funds, so the
             // nominal payout deadline is advisory once the deal is here.
             "delivery_pending" => {
-                (kind == "payout" && fee_collected)
+                (kind == "payout"
+                    && (fee_collected
+                        || body.get("temp_wallet").is_some()
+                        || body.get("temp_wallets").is_some()))
                     || (kind == "fee" && body["fee_payer_actor"] == json!(actor))
             }
             "completed" => kind == "fee",
