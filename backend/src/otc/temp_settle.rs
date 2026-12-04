@@ -604,32 +604,71 @@ impl Service {
                 .await?;
             }
             "intents_payout_submitted" => {
-                let net = self.output_temp_net(row)?;
+                let output_chain = row.body["stablecoin_network"]
+                    .as_str()
+                    .ok_or_else(|| invalid("deal output network is missing"))?;
+                let output_wallet = row.body["temp_wallets"]
+                    .as_array()
+                    .and_then(|wallets| wallets.iter().find(|wallet| wallet["role"] == "usd_out"))
+                    .and_then(|wallet| wallet["address"].as_str())
+                    .ok_or_else(|| invalid("cross-network USD temporary wallet is missing"))?;
                 let reference = row
                     .reference
                     .as_deref()
                     .ok_or_else(|| invalid("cross-network payout reference is missing"))?;
-                let receipt = self
-                    .evm_agree(&net, "eth_getTransactionReceipt", json!([reference]))
-                    .await?;
-                if receipt.is_null() {
-                    if let Some(raw) = &row.output_signed_transaction {
-                        // Re-broadcasting the exact persisted envelope is
-                        // idempotent even when the first response was lost.
-                        self.evm_send_raw(&net, raw).await?;
+                if let Some(chain) = TokenChain::parse(output_chain) {
+                    let rpcs = self.cfg.p2p_chain_endpoints(chain.id()).ok_or_else(|| {
+                        invalid("temporary-wallet RPC endpoints are not configured")
+                    })?;
+                    match self
+                        .token_confirmed(chain, rpcs, reference, output_wallet)
+                        .await?
+                    {
+                        None => {
+                            if let Some(raw) = &row.output_signed_transaction {
+                                if let Err(error) = self.broadcast_token(chain, rpcs, raw).await {
+                                    tracing::warn!(trade=%row.trade_id, error=%error, "otc.temp.token_payout_replay_failed");
+                                }
+                            }
+                            return Ok(());
+                        }
+                        Some(false) => {
+                            repo::temp_wallets::reset_intents_payout(
+                                &client,
+                                &row.trade_id,
+                                "cross-network temp payout reverted; safe to retry",
+                            )
+                            .await?;
+                            return Ok(());
+                        }
+                        Some(true) => {
+                            self.after_paid(&client, row).await?;
+                        }
                     }
-                    return Ok(());
+                } else {
+                    let net = self.output_temp_net(row)?;
+                    let receipt = self
+                        .evm_agree(&net, "eth_getTransactionReceipt", json!([reference]))
+                        .await?;
+                    if receipt.is_null() {
+                        if let Some(raw) = &row.output_signed_transaction {
+                            // Re-broadcasting the exact persisted envelope is
+                            // idempotent even when the first response was lost.
+                            self.evm_send_raw(&net, raw).await?;
+                        }
+                        return Ok(());
+                    }
+                    if super::chain::number(&receipt["status"])? != 1 {
+                        repo::temp_wallets::reset_intents_payout(
+                            &client,
+                            &row.trade_id,
+                            "cross-network temp payout reverted; safe to retry",
+                        )
+                        .await?;
+                        return Ok(());
+                    }
+                    self.after_paid(&client, row).await?;
                 }
-                if super::chain::number(&receipt["status"])? != 1 {
-                    repo::temp_wallets::reset_intents_payout(
-                        &client,
-                        &row.trade_id,
-                        "cross-network temp payout reverted; safe to retry",
-                    )
-                    .await?;
-                    return Ok(());
-                }
-                self.after_paid(&client, row).await?;
             }
             "fee_submitted" => {
                 let reference = row
@@ -791,12 +830,92 @@ impl Service {
         if !repo::temp_wallets::claim_intents_payout(client, &row.trade_id).await? {
             return Ok(());
         }
-        let net = self.output_temp_net(row)?;
         let output_wallet = row.body["temp_wallets"]
             .as_array()
             .and_then(|wallets| wallets.iter().find(|wallet| wallet["role"] == "usd_out"))
             .and_then(|wallet| wallet["address"].as_str())
             .ok_or_else(|| invalid("cross-network USD temporary wallet is missing"))?;
+        let output_chain = row.body["stablecoin_network"]
+            .as_str()
+            .ok_or_else(|| invalid("deal output network is missing"))?;
+        let token = token_contract(&row.body)?.to_string();
+        // Non-EVM destinations are settled by the destination temp wallet's own
+        // signed token transfer. EVM destinations keep the existing EVM path.
+        if let Some(chain) = TokenChain::parse(output_chain) {
+            let rpcs = self
+                .cfg
+                .p2p_chain_endpoints(chain.id())
+                .ok_or_else(|| invalid("temporary-wallet RPC endpoints are not configured"))?;
+            let balance = self
+                .token_custody_balance(chain, rpcs, output_wallet, &token)
+                .await?;
+            if balance < payout {
+                repo::temp_wallets::set_state(
+                    client,
+                    &row.trade_id,
+                    "intents_submitted",
+                    Some("Intents output is not yet visible on the USD temporary wallet"),
+                )
+                .await?;
+                return Ok(());
+            }
+            let mut gas_row = row.clone();
+            gas_row.chain = output_chain.to_string();
+            gas_row.role = "usd_out".to_string();
+            gas_row.address = output_wallet.to_string();
+            if !self
+                .ensure_token_native_gas(client, &gas_row, chain, rpcs)
+                .await?
+            {
+                repo::temp_wallets::set_state(
+                    client,
+                    &row.trade_id,
+                    "intents_submitted",
+                    Some("USD output temporary wallet gas funding is in progress"),
+                )
+                .await?;
+                return Ok(());
+            }
+            let secret =
+                repo::temp_wallets::wallet_secret_for_role(client, &row.trade_id, "usd_out")
+                    .await?
+                    .ok_or_else(|| invalid("cross-network USD wallet key is missing"))?;
+            let material = self.material_for(
+                &secret.chain,
+                secret.derivation_index,
+                &secret.salt,
+                &secret.key_ciphertext,
+            )?;
+            let payee = row.body["usdt_payee"]
+                .as_str()
+                .ok_or_else(|| invalid("deal payee is missing"))?;
+            let (reference, signed) = self
+                .sign_token_transfer(
+                    chain,
+                    rpcs,
+                    &material,
+                    output_wallet,
+                    payee,
+                    &token,
+                    payee,
+                    payout,
+                    true,
+                )
+                .await?;
+            repo::temp_wallets::set_intents_payout_reference(
+                client,
+                &row.trade_id,
+                &reference,
+                &signed,
+            )
+            .await?;
+            if let Err(error) = self.broadcast_token(chain, rpcs, &signed).await {
+                tracing::warn!(trade=%row.trade_id, error=%error, "otc.temp.token_payout_broadcast_failed");
+            }
+            tracing::info!(trade=%row.trade_id, chain=chain.id(), reference, payout, "otc.temp.token_payout_sent");
+            return Ok(());
+        }
+        let net = self.output_temp_net(row)?;
         let balance = self
             .erc20_balance_of(&net, output_wallet, &json!("latest"))
             .await?;
@@ -810,9 +929,6 @@ impl Service {
             .await?;
             return Ok(());
         }
-        let output_chain = row.body["stablecoin_network"]
-            .as_str()
-            .ok_or_else(|| invalid("deal output network is missing"))?;
         if !self
             .ensure_temp_gas(
                 client,

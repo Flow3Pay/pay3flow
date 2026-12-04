@@ -175,9 +175,10 @@ pub(crate) fn plan(
     if !send.custody_settlement() || !get.custody_settlement() {
         return Ok(None);
     }
-    // A cross-network custodial payout runs through the EVM Intents leg, so a
-    // non-EVM side keeps the routed path until that leg exists for it.
-    if send != get && (!send.is_evm() || !get.is_evm()) {
+    // A cross-network custodial payout runs through the EVM Intents leg, so the
+    // source side must be EVM. The destination may be any chain with a custody
+    // settlement worker; its payout is signed by that chain's temp wallet.
+    if send != get && (!send.is_evm() || !get.custody_settlement()) {
         return Ok(None);
     }
     let mut wallets = vec![(Role::Ever, Chain::Everscale)];
@@ -811,11 +812,18 @@ mod tests {
             plan("ton", "ton").unwrap().unwrap(),
             vec![(Role::Ever, Chain::Everscale), (Role::Usd, Chain::Ton)]
         );
-        // The cross-network payout runs through the EVM Intents leg, so a
-        // non-EVM side keeps the routed path instead of parking funds.
+        // The cross-network payout runs through the EVM Intents leg, so only an
+        // EVM source can park funds; a non-EVM source keeps the routed path.
         assert!(plan("solana", "ton").unwrap().is_none());
         assert!(plan("solana", "ethereum").unwrap().is_none());
-        assert!(plan("ethereum", "near").unwrap().is_none());
+        assert_eq!(
+            plan("ethereum", "near").unwrap().unwrap(),
+            vec![
+                (Role::Ever, Chain::Everscale),
+                (Role::UsdIn, Chain::Ethereum),
+                (Role::UsdOut, Chain::Near),
+            ]
+        );
         assert!(plan("tron", "tron").unwrap().is_none());
     }
 
