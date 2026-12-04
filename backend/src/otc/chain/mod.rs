@@ -335,24 +335,40 @@ impl Service {
     /// Sending stays separate from signing so a caller persists the message
     /// hash before retrying an ambiguous broadcast.
     pub(crate) async fn ever_send_boc(&self, boc: &str) -> Result<()> {
+        use base64::Engine as _;
         let endpoint = self
             .cfg
             .everscale_graphql
             .first()
             .ok_or_else(|| invalid("no Everscale endpoint configured for sending"))?;
+        // Public Evercloud exposes no `sendMessage` mutation; it accepts an
+        // external message as a request keyed by the message hash instead.
+        let message = everscale_types::boc::Boc::decode_base64(boc)
+            .map_err(|_| invalid("invalid EVER message BOC"))?;
+        let hash = wallet::unhex(&message.repr_hash().to_string())?;
+        let id = base64::engine::general_purpose::STANDARD.encode(hash);
+        let expire_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| invalid("system clock is before the Unix epoch"))?
+            .as_millis()
+            .saturating_add(300_000) as f64;
         let body: Value = self
             .http
             .post(endpoint)
             .json(&json!({
-                "query": "mutation Send($message:String!){sendMessage(message:$message)}",
-                "variables": {"message": boc},
+                "query": "mutation Post($requests:[Request!]){postRequests(requests:$requests)}",
+                "variables": {"requests": [{"id": id, "body": boc, "expireAt": expire_at}]},
             }))
             .send()
             .await?
             .error_for_status()?
             .json()
             .await?;
-        if body.get("errors").is_some() || body.get("data").is_none() {
+        if body.get("errors").is_some()
+            || body["data"]["postRequests"]
+                .as_array()
+                .map_or(true, |accepted| accepted.is_empty())
+        {
             return Err(invalid("Everscale rejected the external message"));
         }
         Ok(())

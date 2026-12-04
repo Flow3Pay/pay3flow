@@ -15,6 +15,7 @@ use super::{
     Service,
 };
 use crate::route_engine::{Amount, Asset, NearQuoteRequest, NearSwapStatus};
+use chrono::Utc;
 use serde_json::{json, Value};
 
 const FEE_SWEEP_THRESHOLD_UNITS: u128 = 1_000_000;
@@ -2146,6 +2147,23 @@ impl Service {
         self.token_custody_settle(row, TokenChain::Ton).await
     }
 
+    /// The booked EVER amount and recipient of a deal's payout.
+    fn ever_payout_terms(row: &repo::temp_wallets::EverPayoutRow) -> Result<(u128, String)> {
+        let units = amount::integer(
+            row.body["ever_units"]
+                .as_str()
+                .ok_or_else(|| invalid("deal EVER terms are missing"))?,
+        )?;
+        if units == 0 {
+            return Err(invalid("deal EVER amount must be positive"));
+        }
+        let payee = row.body["ever_payee"]
+            .as_str()
+            .ok_or_else(|| invalid("deal EVER payee is missing"))?
+            .to_string();
+        Ok((units, payee))
+    }
+
     async fn ever_settlement_tick(&self) -> Result<()> {
         if !self.cfg.temp_wallets {
             return Ok(());
@@ -2181,6 +2199,31 @@ impl Service {
                 .as_array()
                 .and_then(|rows| rows.first())
             else {
+                // A message that never reached the chain expires, and replaying
+                // it would keep failing forever. Sign a fresh one instead.
+                if Utc::now() - row.updated_at > chrono::Duration::minutes(10) {
+                    let (units, payee) = Self::ever_payout_terms(row)?;
+                    let material = self.material_for(
+                        &row.chain,
+                        row.derivation_index,
+                        &row.salt,
+                        &row.key_ciphertext,
+                    )?;
+                    let (fresh, boc) = self.ever_sign_temp_transfer(&material, &payee, units)?;
+                    if !repo::temp_wallets::resign_ever(
+                        &client,
+                        &row.trade_id,
+                        &fresh,
+                        boc.as_bytes(),
+                    )
+                    .await?
+                    {
+                        return Ok(());
+                    }
+                    self.ever_send_boc(&boc).await?;
+                    tracing::info!(trade=%row.trade_id, reference=%fresh, "otc.temp.ever_resubmitted");
+                    return Ok(());
+                }
                 if let Some(signed) = row.ever_signed_message.as_deref() {
                     let boc = std::str::from_utf8(signed)
                         .map_err(|_| invalid("persisted EVER message is malformed"))?;
@@ -2218,17 +2261,7 @@ impl Service {
         if !repo::temp_wallets::claim_ever_payout(&client, &row.trade_id).await? {
             return Ok(());
         }
-        let units = amount::integer(
-            row.body["ever_units"]
-                .as_str()
-                .ok_or_else(|| invalid("deal EVER terms are missing"))?,
-        )?;
-        if units == 0 {
-            return Err(invalid("deal EVER amount must be positive"));
-        }
-        let payee = row.body["ever_payee"]
-            .as_str()
-            .ok_or_else(|| invalid("deal EVER payee is missing"))?;
+        let (units, payee) = Self::ever_payout_terms(row)?;
         let balance = super::chain::number(&self.ever_account(&row.address).await?["balance"])?;
         // The deposit carries the booked amount plus `p2p_ever_fee_reserve`,
         // minus the receiving transaction's own fee. Only the outgoing cost has
@@ -2253,7 +2286,7 @@ impl Service {
             &row.salt,
             &row.key_ciphertext,
         )?;
-        let (reference, boc) = self.ever_sign_temp_transfer(&material, payee, units)?;
+        let (reference, boc) = self.ever_sign_temp_transfer(&material, &payee, units)?;
         if !repo::temp_wallets::set_ever_signed(&client, &row.trade_id, &reference, boc.as_bytes())
             .await?
         {
