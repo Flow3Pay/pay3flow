@@ -500,10 +500,21 @@
   async function preparePayment() {
     const current = deal;
     const owner = session;
-    const source = selectedSource;
-    if (!current || !owner || !source) return;
+    let source = selectedSource;
+    if (!current || !owner) return;
+    if (tempWalletDeal) {
+      const payerNetwork = current.terms.payer_network || outputNetwork;
+      const stablecoin = (current.terms.stablecoin || "USDT") as "USDT" | "USDC";
+      const found = sourceAssets.find(item => item.network === payerNetwork && item.symbol === stablecoin);
+      if (found) {
+        source = found;
+        selectedSourceAsset = found.asset;
+      }
+    }
+    if (!source) return;
     await run(async () => {
-      if (source.asset === outputAsset && directPaymentAvailable) {
+      const useDirect = tempWalletDeal || (source!.asset === outputAsset && directPaymentAvailable);
+      if (useDirect) {
         const storageKey = `pay3flow.otc.direct-key.${current.id}`;
         const key = sessionStorage.getItem(storageKey) || crypto.randomUUID();
         sessionStorage.setItem(storageKey, key);
