@@ -59,7 +59,7 @@ const NOTE_GAS_ERROR: &str = "UPDATE otc_temp_gas SET attempts=attempts+1,state=
 const GAS_FUNDING: &str = "SELECT state,reference FROM otc_temp_gas WHERE trade_id=$1 AND role=$2";
 /// EVER payouts start only after the USD net is delivered and the payer's
 /// verified deposit landed on the deal's `ever` temp wallet.
-const DUE_EVER: &str = "SELECT s.trade_id,s.wallet_id,w.chain,w.address,w.derivation_index,w.salt,w.key_ciphertext,t.body,s.ever_state,s.ever_reference,s.ever_attempts,s.ever_signed_message FROM otc_temp_settlements s JOIN otc_p2p_trades t ON t.id=s.trade_id JOIN otc_temp_wallets w ON w.trade_id=s.trade_id AND w.role='ever' WHERE t.state='delivery_pending' AND s.state IN ('settled','fee_retained','awaiting_ever') AND w.status='active' AND (s.ever_state IS NULL OR s.ever_state='pending' OR (s.ever_state IN ('claim','submitted') AND s.updated_at<now()-interval '2 minutes')) AND s.ever_attempts<60 AND EXISTS(SELECT 1 FROM otc_p2p_attempts a WHERE a.trade_id=s.trade_id AND a.kind='payout' AND a.state='verified' AND a.instructions->'leg'->>'recipient'=w.address) ORDER BY s.updated_at LIMIT 20";
+const DUE_EVER: &str = "SELECT s.trade_id,s.wallet_id,w.chain,w.address,w.derivation_index,w.salt,w.key_ciphertext,t.body,s.ever_state,s.ever_reference,s.ever_attempts,s.ever_signed_message FROM otc_temp_settlements s JOIN otc_p2p_trades t ON t.id=s.trade_id JOIN otc_temp_wallets w ON w.trade_id=s.trade_id AND w.role='ever' WHERE t.state='delivery_pending' AND s.state IN ('settled','fee_retained','awaiting_ever') AND (w.status='active' OR s.ever_state='submitted') AND (s.ever_state IS NULL OR s.ever_state='pending' OR (s.ever_state IN ('claim','submitted') AND s.updated_at<now()-interval '2 minutes')) AND s.ever_attempts<60 AND EXISTS(SELECT 1 FROM otc_p2p_attempts a WHERE a.trade_id=s.trade_id AND a.kind='payout' AND a.state='verified' AND a.instructions->'leg'->>'recipient'=w.address) ORDER BY s.updated_at LIMIT 20";
 const CLAIM_EVER: &str = "UPDATE otc_temp_settlements SET ever_state='claim',ever_error=NULL,updated_at=now() WHERE trade_id=$1 AND (ever_state IS NULL OR ever_state='pending' OR (ever_state='claim' AND updated_at<now()-interval '2 minutes'))";
 const SET_EVER_SIGNED: &str = "UPDATE otc_temp_settlements SET ever_state='submitted',ever_reference=$2,ever_signed_message=$3,ever_error=NULL,updated_at=now() WHERE trade_id=$1 AND ever_state='claim'";
 // A payout message is polled at most once every two minutes, so twelve missed
@@ -766,6 +766,13 @@ mod tests {
         assert!(CLAIM_EVER.contains("ever_state='claim'"));
         assert!(SET_EVER_SIGNED.contains("ever_signed_message=$3"));
         assert!(SET_EVER_SIGNED.contains("WHERE trade_id=$1 AND ever_state='claim'"));
+    }
+
+    #[test]
+    fn a_submitted_ever_payout_stays_recoverable_after_its_wallet_is_retired() {
+        // A panic or a throttled RPC after `delete_role` must not hide the row
+        // from the worker: the signed reference is enough to finish it.
+        assert!(DUE_EVER.contains("(w.status='active' OR s.ever_state='submitted')"));
     }
 
     #[test]

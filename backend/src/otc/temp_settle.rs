@@ -2249,11 +2249,14 @@ impl Service {
                 .await?;
                 return Ok(());
             }
-            repo::temp_wallets::delete_role(&client, &row.trade_id, "ever").await?;
             // Atomic swap: release the withheld USDT now that EVER is verified.
+            // The temporary wallet must survive until the whole settlement is
+            // recorded; deleting it first strands the deal if any later step
+            // fails, because the EVER worker only selects live wallets.
             self.release_usd(&client, &row.trade_id).await?;
             repo::p2p::complete_trade(&client, &row.trade_id).await?;
             repo::temp_wallets::set_ever_state(&client, &row.trade_id, "paid", None, None).await?;
+            repo::temp_wallets::delete_role(&client, &row.trade_id, "ever").await?;
             tracing::info!(trade=%row.trade_id, reference, "otc.temp.ever_paid");
             return Ok(());
         }

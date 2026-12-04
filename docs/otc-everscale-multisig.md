@@ -97,6 +97,13 @@ and advisory locks serialize competing requests. An idempotency key can only
 return its original immutable request. The browser saves a recovery marker
 before preparation and switches it to signing before invoking EVER Wallet.
 
+A temporary EVER payout is signed once, persisted before broadcast, and polled
+until it is included. If the payout was already verified, the worker keeps the
+deal's `ever` wallet until the withheld USDT is released and the trade is
+completed, so a failed later step or a throttled provider cannot strand the
+settlement. Public observer reads retry `429` and `5xx` responses with a short
+backoff.
+
 Reconciliation requires two providers to agree on a unique finalized transaction.
 The backend verifies the external-message Ed25519 signature with mainnet ID 42,
 then decodes the actual ABI call and matches its wallet, signer, method, parameters
