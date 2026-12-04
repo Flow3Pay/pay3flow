@@ -301,9 +301,11 @@ fn deal_receipt(transaction: &Value, leg: &Leg) -> Result<Evidence> {
     // credit is still real and the balance delta proves it.
     let skipped = transaction["compute"]["skipped_reason"].as_i64() == Some(0)
         && transaction["compute"]["success"].is_null();
+    // A skipped compute still reports the transaction as aborted, so the abort
+    // flag alone cannot condemn a deposit whose value was credited.
     let success = message["bounced"] != true
-        && transaction["aborted"] != true
         && transaction["bounce"].is_null()
+        && (transaction["aborted"] != true || skipped)
         && (transaction["compute"]["success"].as_bool() == Some(true) || skipped)
         && (skipped || [Some(0), Some(1)].contains(&transaction["compute"]["exit_code"].as_i64()))
         && (transaction["action"].is_null() || transaction["action"]["success"] == true);
@@ -361,7 +363,7 @@ mod tests {
             "now": 1600,
             "status": 3,
             "account_addr": leg.recipient,
-            "aborted": false,
+            "aborted": true,
             "balance_delta": "10049998000",
             "total_fees": "2000",
             "in_message": {
@@ -389,7 +391,8 @@ mod tests {
     fn a_skipped_compute_does_not_excuse_a_bounce_or_a_shortfall() {
         let leg = leg();
         let mut bounced = credit();
-        bounced["aborted"] = json!(true);
+        bounced["in_message"]["bounce"] = json!(true);
+        bounced["balance_delta"] = json!("0");
         bounced["bounce"] = json!({"bounce_type": 2});
         assert!(!deal_receipt(&bounced, &leg).unwrap().successful);
         let mut short = credit();
