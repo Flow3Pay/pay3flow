@@ -26,6 +26,15 @@ fn address_bytes(value: &str) -> Result<[u8; 20]> {
         .map_err(|_| invalid("invalid Ethereum address"))
 }
 
+/// A public RPC answering 429 or 5xx says nothing about the chain. Retrying the
+/// read is what keeps a throttled provider from being recorded as a failed
+/// settlement attempt.
+const RPC_ATTEMPTS: u32 = 3;
+
+fn transient(status: reqwest::StatusCode) -> bool {
+    status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error()
+}
+
 pub(crate) fn number(value: &Value) -> Result<u128> {
     if let Some(n) = value.as_u64() {
         return Ok(u128::from(n));
@@ -67,17 +76,33 @@ impl Service {
             usdt: self.cfg.p2p_usdt().to_string(),
         }
     }
+    /// Posts a JSON-RPC or GraphQL read, retrying transient throttling with a
+    /// short linear backoff. The body is only parsed after a successful status.
+    async fn rpc_post(
+        &self,
+        url: &str,
+        body: &Value,
+        authorization: Option<&str>,
+    ) -> Result<Value> {
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            let mut request = self.http.post(url).json(body);
+            if let Some(value) = authorization {
+                request = request.header("Authorization", value);
+            }
+            let response = request.send().await?;
+            if transient(response.status()) && attempt < RPC_ATTEMPTS {
+                tokio::time::sleep(std::time::Duration::from_millis(250 * u64::from(attempt)))
+                    .await;
+                continue;
+            }
+            return Ok(response.error_for_status()?.json().await?);
+        }
+    }
     async fn evm_read(&self, url: &str, method: &str, params: Value) -> Result<Value> {
         let query = json!({"jsonrpc":"2.0","id":1,"method":method,"params":params});
-        let body: Value = self
-            .http
-            .post(url)
-            .json(&query)
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
+        let body = self.rpc_post(url, &query, None).await?;
         if body.get("error").is_some() || body.get("result").is_none() {
             let detail = body["error"]["message"]
                 .as_str()
@@ -408,14 +433,13 @@ impl Service {
         }
         let mut values = Vec::new();
         for url in self.cfg.everscale_graphql.iter().take(2) {
-            let mut request = self
-                .http
-                .post(url)
-                .json(&json!({"query":query,"variables":variables}));
-            if let Some(authorization) = &self.cfg.everscale_graphql_authorization {
-                request = request.header("Authorization", authorization);
-            }
-            let body: Value = request.send().await?.error_for_status()?.json().await?;
+            let body = self
+                .rpc_post(
+                    url,
+                    &json!({"query":query,"variables":variables}),
+                    self.cfg.everscale_graphql_authorization.as_deref(),
+                )
+                .await?;
             if body.get("errors").is_some() || body.get("data").is_none() {
                 return Err(invalid("Everscale observer query failed"));
             }
