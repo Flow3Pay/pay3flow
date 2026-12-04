@@ -165,7 +165,7 @@ pub(crate) fn transfer(
 
     // Try signature_id = None first; if lands, good.
     let owned = unsigned
-        .sign(&signing, Some(42))
+        .sign(&signing, None)
         .map_err(|_| invalid("EVER message could not be signed"))?;
 
     // Convert OwnedMessage to Cell
