@@ -199,7 +199,12 @@ read conservatively because public providers may be at different heads. TRON
 uses solidity-node transaction info, Solana waits for `finalized` commitment,
 and TON waits for a five-minute trace window before crediting. A submitted
 reference is mandatory for these non-EVM observers; an attempt without one
-remains prepared rather than guessing from a scan. Direct non-EVM payment signs
+remains prepared rather than guessing from a scan. One transfer can be named by
+two hashes — the wallet reports the sending transaction, while the watcher may
+have adopted the receiving one — so a differing hash is accepted when both
+traces prove the same delivery. A hash whose transfer is already finalized as
+bounced is not immutable: the retry after a returned deposit records its own
+reference on the same attempt. Direct non-EVM payment signs
 from the booked stablecoin payer; a sell offer books the taker's Ethereum login
 wallet, so a taker paying on a non-EVM network uses the routed flow even when
 the source and destination networks match. Acceptance also stores the source

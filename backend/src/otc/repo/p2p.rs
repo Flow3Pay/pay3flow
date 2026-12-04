@@ -40,7 +40,8 @@ const UNRESOLVED_FEE_ATTEMPT: &str =
     "SELECT id FROM otc_p2p_attempts WHERE trade_id=$1 AND kind='fee' AND state!='failed'";
 const INSERT_NEAR_FEE_ATTEMPT: &str = "INSERT INTO otc_p2p_attempts(id,trade_id,kind,payer_actor,chain,state,instructions,idempotency_key) VALUES($1,$2,'fee',$3,'near-intents','prepared',$4,$5)";
 const ATTEMPT_SUBMIT_CONTEXT: &str = "SELECT a.trade_id,a.kind,a.reference,a.chain,t.owner_actor,t.taker_actor,a.instructions FROM otc_p2p_attempts a JOIN otc_p2p_trades t ON t.id=a.trade_id WHERE a.id=$1";
-const SUBMIT_ATTEMPT: &str = "UPDATE otc_p2p_attempts SET reference=$2,state=CASE WHEN state='prepared' THEN 'submitted' ELSE state END,updated_at=now() WHERE id=$1";
+const SUBMIT_ATTEMPT: &str = "UPDATE otc_p2p_attempts SET reference=$2,state=CASE WHEN state IN ('prepared','failed') THEN 'submitted' ELSE state END,updated_at=now() WHERE id=$1";
+const ATTEMPT_STATE: &str = "SELECT state FROM otc_p2p_attempts WHERE id=$1";
 const LOCK_TRADE: &str = "SELECT * FROM otc_p2p_trades WHERE id=$1 FOR UPDATE";
 const OPEN_PAYMENT_ATTEMPT: &str = "SELECT id FROM otc_p2p_attempts WHERE trade_id=$1 AND kind='payment' AND state NOT IN ('failed','verified')";
 const CANCEL_TRADE: &str =
@@ -471,6 +472,16 @@ pub(crate) async fn confirm_polled_attempt(
     Ok(())
 }
 
+pub(crate) async fn attempt_state(
+    client: &(impl GenericClient + Sync),
+    attempt: &Uuid,
+) -> Result<Option<String>> {
+    Ok(client
+        .query_opt(ATTEMPT_STATE, &[attempt])
+        .await?
+        .map(|row| row.get(0)))
+}
+
 pub(crate) async fn set_attempt_reference(
     client: &(impl GenericClient + Sync),
     attempt: &Uuid,
@@ -632,12 +643,20 @@ pub(crate) async fn settle_offer(
 
 #[cfg(test)]
 mod tests {
-    use super::{ATTEMPTS_BY_TRADES, INSERT_ATTEMPT};
+    use super::{ATTEMPTS_BY_TRADES, INSERT_ATTEMPT, SUBMIT_ATTEMPT};
 
     #[test]
     fn attempts_carry_the_temporary_wallet_that_receives_the_deposit() {
         assert!(ATTEMPTS_BY_TRADES.contains("temp_wallet_id"));
         assert!(INSERT_ATTEMPT.contains("temp_wallet_id"));
         assert!(INSERT_ATTEMPT.ends_with("$8)"));
+    }
+
+    /// A bounced deposit leaves the attempt failed; the retry records a new
+    /// reference on that same attempt and has to return to polling.
+    #[test]
+    fn a_new_reference_reopens_a_failed_attempt() {
+        assert!(SUBMIT_ATTEMPT.contains("state IN ('prepared','failed')"));
+        assert!(SUBMIT_ATTEMPT.contains("THEN 'submitted'"));
     }
 }

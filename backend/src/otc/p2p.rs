@@ -1867,8 +1867,33 @@ impl Service {
         if actor != owner && actor != taker {
             return Err(Error::NotFound);
         }
-        if existing.as_ref().is_some_and(|r| r != reference) {
-            return Err(Error::Conflict("original reference is immutable".into()));
+        if let Some(previous) = existing.as_ref().filter(|saved| *saved != reference) {
+            // One transfer can carry two hashes: the wallet reports the
+            // transaction it sent, while the watcher may already have adopted the
+            // receiving one. Only a genuinely different transfer is immutable.
+            let same_transfer = if chain == "everscale" {
+                let leg: Leg = serde_json::from_value(instructions["leg"].clone())?;
+                match (
+                    self.everscale_deal_evidence(previous, &leg).await,
+                    self.everscale_deal_evidence(reference, &leg).await,
+                ) {
+                    (Ok(Some(before)), Ok(Some(after))) => before.identity == after.identity,
+                    _ => false,
+                }
+            } else {
+                false
+            };
+            if !same_transfer {
+                // A bounced transfer is conclusively failed, so its hash cannot be
+                // the only record of the leg: the retry needs its own reference.
+                let retried = repo::p2p::attempt_state(&client, &attempt)
+                    .await?
+                    .as_deref()
+                    == Some("failed");
+                if !retried {
+                    return Err(Error::Conflict("original reference is immutable".into()));
+                }
+            }
         }
         if chain == "near-intents" {
             if !valid_near_intents_reference(
