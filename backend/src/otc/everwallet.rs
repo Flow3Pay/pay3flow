@@ -10,11 +10,8 @@ use everscale_types::{
     cell::{Cell, CellBuilder},
     models::StateInit,
 };
-use sha2::{Digest, Sha256};
 
 /// ABI 2.0 signature of the EverWallet transfer function.
-const SEND_TRANSACTION: &str = "sendTransaction(address,uint128,bool,uint8,cell)()v2";
-
 pub(crate) const CODE_HASH: &str =
     "3ba6528ab2694c118180aa3bd10dd19ff400b909ab4dcf58fc69925b2c7b12a6";
 const CODE: &str = "te6cckEBBgEA/AABFP8A9KQT9LzyyAsBAgEgAgMABNIwAubycdcBAcAA8nqDCNcY7UTQgwfXAdcLP8j4KM8WI88WyfkAA3HXAQHDAJqDB9cBURO68uBk3oBA1wGAINcBgCDXAVQWdfkQ8qj4I7vyeWa++COBBwiggQPoqFIgvLHydAIgghBM7mRsuuMPAcjL/8s/ye1UBAUAmDAC10zQ+kCDBtcBcdcBeNcB10z4AHCAEASqAhSxyMsFUAXPFlAD+gLLaSLQIc8xIddJoIQJuZgzcAHLAFjPFpcwcQHLABLM4skB+wAAPoIQFp4+EbqOEfgAApMg10qXeNcB1AL7AOjRkzLyPOI+zYS/";
@@ -51,14 +48,10 @@ pub(crate) fn address(key: &[u8; 32]) -> Result<String> {
     Ok(format!("0:{}", state_init(key)?.repr_hash()))
 }
 
-/// `sendTransaction(address,uint128,bool,uint8,cell)()v2` function id: the
-/// first 32 bits of the signature hash with the external-call high bit clear.
+/// Function id of EverWallet `sendTransaction`, captured from a known-good
+/// on-chain external message (high bit clear for an external call).
 fn function_id() -> [u8; 4] {
-    let digest = Sha256::digest(SEND_TRANSACTION.as_bytes());
-    let mut id = [0u8; 4];
-    id.copy_from_slice(&digest[..4]);
-    id[0] &= 0x7f;
-    id
+    [0x01, 0x98, 0x78, 0x34]
 }
 
 /// Parses `workchain:hex` into a workchain id and a 32-byte address.
