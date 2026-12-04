@@ -99,6 +99,10 @@ pub(crate) fn transfer(
     if amount == 0 {
         return Err(invalid("EVER transfer amount must be positive"));
     }
+    // The external message is only accepted by the wallet account it deploys,
+    // which is derived from the key; `to` is just the transfer recipient.
+    let own = address(key)?;
+    let (own_workchain, own_hash) = parse_address(&own)?;
     let (workchain, address) = parse_address(to)?;
     let id = function_id();
 
@@ -185,10 +189,10 @@ pub(crate) fn transfer(
         .store_bit(false)
         .map_err(|_| invalid("EVER message could not be built"))?;
     message
-        .store_u8(workchain as u8)
+        .store_u8(own_workchain as u8)
         .map_err(|_| invalid("EVER message could not be built"))?;
     message
-        .store_raw(&address, 256)
+        .store_raw(&own_hash, 256)
         .map_err(|_| invalid("EVER message could not be built"))?;
     message
         .store_uint(0, 4)
@@ -234,6 +238,26 @@ mod tests {
         assert!(!approved(&[]));
         assert!(!approved(&["arbitrary-code".into()]));
         assert!(approved(&[CODE_HASH.to_uppercase()]));
+    }
+
+    /// The external message must address the wallet derived from the key; a
+    /// message addressed to the payee is rejected by every validator.
+    #[test]
+    fn transfer_addresses_the_derived_wallet_and_not_the_payee() {
+        let key = [7u8; 32];
+        let to = format!("0:{}", "11".repeat(32));
+        let (_, boc) =
+            transfer(&key, &to, 29_000_000_000, 1_760_000_000_000, 1_760_000_600).unwrap();
+        let root = Boc::decode_base64(&boc).unwrap();
+        let mut slice = root.as_slice().unwrap();
+        assert_eq!(slice.load_uint(2).unwrap(), 0b10, "external inbound header");
+        assert_eq!(slice.load_uint(2).unwrap(), 0, "no source address");
+        assert_eq!(slice.load_uint(2).unwrap(), 0b10, "standard destination");
+        assert!(!slice.load_bit().unwrap(), "no anycast");
+        assert_eq!(slice.load_u8().unwrap(), 0, "base workchain");
+        let destination = slice.load_u256().unwrap().to_string();
+        assert_eq!(format!("0:{destination}"), address(&key).unwrap());
+        assert_ne!(format!("0:{destination}"), to);
     }
 
     #[test]
