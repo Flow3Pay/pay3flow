@@ -192,7 +192,11 @@ export function p2pAction(deal: P2pDeal): "confirm" | "send" | "retry" | null {
   if (!p2pBothConfirmed(deal)) return null;
   const kind = p2pKind(deal);
   if (!kind) return null;
-  if (kind === "payout" && p2pFeeStatus(deal) !== "collected") return null;
+  const tempWalletDeal = !!(deal.temp_wallets?.length || deal.terms?.temp_wallet || deal.terms?.temp_wallets?.length);
+  // Temp-wallet deals withhold the service fee on the custodial wallet and settle
+  // it only after the EVER leg has moved, so the EVER payout cannot wait for
+  // fee collection without deadlocking the deal.
+  if (kind === "payout" && !tempWalletDeal && p2pFeeStatus(deal) !== "collected") return null;
   const open = p2pOpenAttempt(deal, kind);
   if (open) return open.state === "prepared" ? "send" : null;
   // A verified leg is already paid. Offering "send" again only produces a
