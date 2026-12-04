@@ -60,7 +60,10 @@ const STALE_TRADES: &str = "SELECT id,offer_id FROM otc_p2p_trades WHERE state='
 const EXPIRE_TRADE: &str =
     "UPDATE otc_p2p_trades SET state='expired',updated_at=now() WHERE id=$1 AND state='payment_pending'";
 const OVERDUE_TRADES: &str = "SELECT id FROM otc_p2p_trades WHERE state='delivery_pending' AND payout_by IS NOT NULL AND payout_by<now()";
-const EXPIRED_DELIVERY_TRADES: &str = "SELECT id FROM otc_p2p_trades WHERE state='delivery_pending' AND created_at<=now()-interval '24 hours'";
+/// Once the seller has deposited EVER into the deal's temporary wallet, both
+/// deposits exist and the deal must be allowed to finish rather than expire and
+/// strand the seller's asset. Unfunded delivery deals still expire normally.
+const EXPIRED_DELIVERY_TRADES: &str = "SELECT id FROM otc_p2p_trades WHERE state='delivery_pending' AND created_at<=now()-interval '24 hours' AND NOT EXISTS(SELECT 1 FROM otc_p2p_attempts WHERE trade_id=otc_p2p_trades.id AND kind='payout' AND state='verified')";
 const EXPIRE_DELIVERY_TRADE: &str =
     "UPDATE otc_p2p_trades SET state='expired',updated_at=now() WHERE id=$1 AND state='delivery_pending'";
 const LOCK_FEE_ATTEMPT: &str = "SELECT payer_actor,instructions,chain FROM otc_p2p_attempts WHERE id=$1 AND trade_id=$2 AND kind='fee' FOR UPDATE";
@@ -74,6 +77,7 @@ const ADVANCE_TRADE: &str =
 /// Finishes a deal from the EVER worker without overwriting the payout deadline.
 const COMPLETE_TRADE: &str =
     "UPDATE otc_p2p_trades SET state='completed',updated_at=now() WHERE id=$1 AND state='delivery_pending'";
+const TRADE_OFFER: &str = "SELECT offer_id FROM otc_p2p_trades WHERE id=$1";
 const INSERT_FEE: &str = "INSERT INTO otc_p2p_fees(id,trade_id,offer_id,asset,basis_asset,precision,basis_units,fee_units,net_units,rate,version,state,payer_actor) VALUES($1,$2,$3,$4,$5,6,$6::text::numeric,$7::text::numeric,$8::text::numeric,$9::text::numeric,$10,'accrued',$11) ON CONFLICT (trade_id) DO NOTHING";
 const SETTLE_OFFER: &str =
     "UPDATE otc_public_offers SET state='settled' WHERE id=$1 AND state='taken'";
@@ -598,6 +602,20 @@ pub(crate) async fn complete_trade(client: &(impl GenericClient + Sync), id: &Uu
     Ok(())
 }
 
+/// Completes a funded deal and settles its public offer. Both statements are
+/// idempotent, so a retry after a partial failure is safe.
+pub(crate) async fn finish_trade(client: &(impl GenericClient + Sync), id: &Uuid) -> Result<()> {
+    let offer_id = client
+        .query_opt(TRADE_OFFER, &[id])
+        .await?
+        .map(|row| row.get::<_, Uuid>(0));
+    complete_trade(client, id).await?;
+    if let Some(offer_id) = offer_id {
+        settle_offer(client, &offer_id).await?;
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn insert_fee(
     client: &(impl GenericClient + Sync),
@@ -643,7 +661,7 @@ pub(crate) async fn settle_offer(
 
 #[cfg(test)]
 mod tests {
-    use super::{ATTEMPTS_BY_TRADES, INSERT_ATTEMPT, SUBMIT_ATTEMPT};
+    use super::{ATTEMPTS_BY_TRADES, EXPIRED_DELIVERY_TRADES, INSERT_ATTEMPT, SUBMIT_ATTEMPT};
 
     #[test]
     fn attempts_carry_the_temporary_wallet_that_receives_the_deposit() {
@@ -658,5 +676,11 @@ mod tests {
     fn a_new_reference_reopens_a_failed_attempt() {
         assert!(SUBMIT_ATTEMPT.contains("state IN ('prepared','failed')"));
         assert!(SUBMIT_ATTEMPT.contains("THEN 'submitted'"));
+    }
+
+    #[test]
+    fn a_funded_delivery_is_not_expired_before_settlement() {
+        assert!(EXPIRED_DELIVERY_TRADES.contains("kind='payout' AND state='verified'"));
+        assert!(EXPIRED_DELIVERY_TRADES.contains("NOT EXISTS"));
     }
 }
