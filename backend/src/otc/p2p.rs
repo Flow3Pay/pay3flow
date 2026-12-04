@@ -901,7 +901,14 @@ impl Service {
         let state: String = row.get("state");
         let body: Value = row.get("body");
         let pay_by: DateTime<Utc> = row.get("pay_by");
-        let network = body["stablecoin_network"].as_str().unwrap_or("ethereum");
+        // A temporary-wallet payment is signed on the payer's own network, even
+        // when the deal's stablecoin settles on a different destination chain.
+        let mut network = body["stablecoin_network"].as_str().unwrap_or("ethereum");
+        if body.get("temp_wallet").is_some() {
+            if let Some(payer_network) = body["payer_network"].as_str() {
+                network = payer_network;
+            }
+        }
         // A non-EVM direct payment is signed by the booked wallet itself; the
         // transfer evidence, not an Ethereum login wallet, proves control.
         let direct_non_evm_payment = kind == "payment"
