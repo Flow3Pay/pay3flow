@@ -15,7 +15,6 @@ use super::{
     Service,
 };
 use crate::route_engine::{Amount, Asset, NearQuoteRequest, NearSwapStatus};
-use chrono::Utc;
 use serde_json::{json, Value};
 
 const FEE_SWEEP_THRESHOLD_UNITS: u128 = 1_000_000;
@@ -2201,7 +2200,7 @@ impl Service {
             else {
                 // A message that never reached the chain expires, and replaying
                 // it would keep failing forever. Sign a fresh one instead.
-                if Utc::now() - row.updated_at > chrono::Duration::minutes(10) {
+                if row.ever_attempts >= 12 {
                     let (units, payee) = Self::ever_payout_terms(row)?;
                     let material = self.material_for(
                         &row.chain,

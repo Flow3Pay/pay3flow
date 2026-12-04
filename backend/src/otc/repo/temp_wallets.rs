@@ -59,10 +59,13 @@ const NOTE_GAS_ERROR: &str = "UPDATE otc_temp_gas SET attempts=attempts+1,state=
 const GAS_FUNDING: &str = "SELECT state,reference FROM otc_temp_gas WHERE trade_id=$1 AND role=$2";
 /// EVER payouts start only after the USD net is delivered and the payer's
 /// verified deposit landed on the deal's `ever` temp wallet.
-const DUE_EVER: &str = "SELECT s.trade_id,s.wallet_id,w.chain,w.address,w.derivation_index,w.salt,w.key_ciphertext,t.body,s.ever_state,s.ever_reference,s.ever_attempts,s.ever_signed_message,s.updated_at FROM otc_temp_settlements s JOIN otc_p2p_trades t ON t.id=s.trade_id JOIN otc_temp_wallets w ON w.trade_id=s.trade_id AND w.role='ever' WHERE t.state='delivery_pending' AND s.state IN ('settled','fee_retained','awaiting_ever') AND w.status='active' AND (s.ever_state IS NULL OR s.ever_state='pending' OR (s.ever_state IN ('claim','submitted') AND s.updated_at<now()-interval '2 minutes')) AND s.ever_attempts<60 AND EXISTS(SELECT 1 FROM otc_p2p_attempts a WHERE a.trade_id=s.trade_id AND a.kind='payout' AND a.state='verified' AND a.instructions->'leg'->>'recipient'=w.address) ORDER BY s.updated_at LIMIT 20";
+const DUE_EVER: &str = "SELECT s.trade_id,s.wallet_id,w.chain,w.address,w.derivation_index,w.salt,w.key_ciphertext,t.body,s.ever_state,s.ever_reference,s.ever_attempts,s.ever_signed_message FROM otc_temp_settlements s JOIN otc_p2p_trades t ON t.id=s.trade_id JOIN otc_temp_wallets w ON w.trade_id=s.trade_id AND w.role='ever' WHERE t.state='delivery_pending' AND s.state IN ('settled','fee_retained','awaiting_ever') AND w.status='active' AND (s.ever_state IS NULL OR s.ever_state='pending' OR (s.ever_state IN ('claim','submitted') AND s.updated_at<now()-interval '2 minutes')) AND s.ever_attempts<60 AND EXISTS(SELECT 1 FROM otc_p2p_attempts a WHERE a.trade_id=s.trade_id AND a.kind='payout' AND a.state='verified' AND a.instructions->'leg'->>'recipient'=w.address) ORDER BY s.updated_at LIMIT 20";
 const CLAIM_EVER: &str = "UPDATE otc_temp_settlements SET ever_state='claim',ever_error=NULL,updated_at=now() WHERE trade_id=$1 AND (ever_state IS NULL OR ever_state='pending' OR (ever_state='claim' AND updated_at<now()-interval '2 minutes'))";
 const SET_EVER_SIGNED: &str = "UPDATE otc_temp_settlements SET ever_state='submitted',ever_reference=$2,ever_signed_message=$3,ever_error=NULL,updated_at=now() WHERE trade_id=$1 AND ever_state='claim'";
-const RESIGN_EVER: &str = "UPDATE otc_temp_settlements SET ever_reference=$2,ever_signed_message=$3,ever_attempts=ever_attempts+1,ever_error=NULL,updated_at=now() WHERE trade_id=$1 AND ever_state='submitted' AND updated_at<now()-interval '10 minutes'";
+// A payout message is polled at most once every two minutes, so twelve missed
+// polls mean the signed message is older than its ten-minute expiry and a new
+// signature cannot double-pay.
+const RESIGN_EVER: &str = "UPDATE otc_temp_settlements SET ever_reference=$2,ever_signed_message=$3,ever_attempts=0,ever_error=NULL,updated_at=now() WHERE trade_id=$1 AND ever_state='submitted' AND ever_attempts>=12";
 const SET_EVER_STATE: &str = "UPDATE otc_temp_settlements SET ever_state=$2,ever_reference=COALESCE($3,ever_reference),ever_error=$4,updated_at=now() WHERE trade_id=$1";
 const NOTE_EVER_ERROR: &str = "UPDATE otc_temp_settlements SET ever_attempts=ever_attempts+1,ever_error=$2,ever_state=CASE WHEN ever_attempts+1>=60 THEN 'failed' WHEN ever_state='submitted' THEN 'submitted' ELSE 'pending' END,updated_at=now() WHERE trade_id=$1";
 
@@ -199,9 +202,6 @@ pub(crate) struct EverPayoutRow {
     pub ever_reference: Option<String>,
     pub ever_attempts: i32,
     pub ever_signed_message: Option<Vec<u8>>,
-    /// When the stored message was last signed; a message that never reached
-    /// the chain expires and has to be signed again.
-    pub updated_at: chrono::DateTime<chrono::Utc>,
 }
 
 pub(crate) async fn insert_settlement(
@@ -665,7 +665,6 @@ pub(crate) async fn due_ever_payouts(
             ever_reference: row.get(9),
             ever_attempts: row.get(10),
             ever_signed_message: row.get(11),
-            updated_at: row.get(12),
         })
         .collect())
 }
@@ -693,7 +692,7 @@ pub(crate) async fn set_ever_signed(
 }
 
 /// Replaces a persisted EVER message that expired without reaching the chain.
-/// Only the winner of the ten-minute guard signs again.
+/// Only the winner of the attempt guard signs again.
 pub(crate) async fn resign_ever(
     client: &(impl GenericClient + Sync),
     trade_id: &Uuid,
