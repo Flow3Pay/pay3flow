@@ -272,7 +272,13 @@ async function appKit() {
         import("@reown/appkit/networks"),
       ]);
       const supported: [AppKitNetwork, ...AppKitNetwork[]] = [networks.mainnet, networks.gnosis, networks.arbitrum, networks.base, networks.polygon, networks.avalanche, networks.bsc, networks.optimism, networks.linea, networks.plasma, networks.ink, sei];
-      const adapter = new WagmiAdapter({ projectId, networks: supported });
+      const adapter = new WagmiAdapter({
+        projectId,
+        networks: supported,
+        customRpcUrls: {
+          "eip155:1": [{ url: "https://ethereum-rpc.publicnode.com" }, { url: "https://eth-mainnet.public.blastapi.io" }],
+        },
+      });
       const modal = createAppKit({
         adapters: [adapter],
         networks: supported,
@@ -332,7 +338,12 @@ async function injectedApp() {
       // `shimDisconnect: false` skips the extra `wallet_requestPermissions`
       // round-trip that stalls Rainbow and similar providers.
       const connector = injected({ target: injectedWalletTarget, shimDisconnect: false });
-      const transports = Object.fromEntries(supported.map((chain) => [chain.id, http()])) as Record<(typeof supported)[number]["id"], ReturnType<typeof http>>;
+      const transports = Object.fromEntries(supported.map((chain) => [
+        chain.id,
+        chain.id === 1
+          ? http("https://ethereum-rpc.publicnode.com")
+          : http(),
+      ])) as Record<(typeof supported)[number]["id"], ReturnType<typeof http>>;
       const config = createConfig({
         chains: supported,
         connectors: [connector],
