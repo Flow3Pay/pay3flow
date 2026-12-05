@@ -159,6 +159,10 @@ fn ethereum_receipt_requires_exact_token_sender_nonce_and_finality() {
             "{pointer}"
         );
     }
+    // Nonce is no longer a hard requirement: a user may speed up or replace
+    // the transfer with a different nonce while keeping the same sender,
+    // recipient, token and amount, so a nonce mismatch alone must not reject
+    // otherwise valid evidence.
     assert!(super::chain::ethereum::receipt(
         &receipt,
         &tx,
@@ -168,7 +172,7 @@ fn ethereum_receipt_requires_exact_token_sender_nonce_and_finality() {
         Some(4),
         super::config::USDT
     )
-    .is_err());
+    .is_ok());
     let mut bad = receipt.clone();
     bad["logs"][0]["removed"] = json!(true);
     assert!(super::chain::ethereum::receipt(

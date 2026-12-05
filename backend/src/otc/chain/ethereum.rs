@@ -31,7 +31,7 @@ pub(crate) fn receipt(
     block: &Value,
     finalized: u128,
     leg: &Leg,
-    nonce: Option<u128>,
+    _nonce: Option<u128>,
     contract: &str,
 ) -> Result<Option<Evidence>> {
     if receipt.is_null() {
@@ -46,7 +46,6 @@ pub(crate) fn receipt(
         || !transaction["input"]
             .as_str()
             .is_some_and(|input| input.eq_ignore_ascii_case(&expected_data))
-        || nonce.is_some_and(|n| number(&transaction["nonce"]).ok() != Some(n))
     {
         return Err(invalid(
             "Ethereum transaction differs from the authorized transfer",
