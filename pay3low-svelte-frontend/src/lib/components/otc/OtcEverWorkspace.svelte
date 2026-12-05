@@ -36,7 +36,7 @@
   let handoff: { tradeId: string; kind: string; key: string; phase: string; attemptId?: string } | null = null;
   let motionDuration = 320, mounted = false;
   let selectionVersion = 0, accountVersion = 0, walletProgress = "", accountLocked = false;
-  let tab: "trades" | "orders" | "history" = "trades", now = Date.now();
+  let tab: "buy" | "sell" | "orders" | "history" = "buy", now = Date.now();
   let offersBusy = false;
   let balances: WalletBalance[] = [], balanceToken = "", balanceGeneration = 0;
   let p2pActiveDeals: P2pDeal[] = [];
@@ -292,7 +292,7 @@
   function closeIdentity() { requestingQuote = false; accountVersion++; busy = false; accountLocked = false; walletProgress = ""; }
   function setTab(next: typeof tab) { tab = next; }
   function navigateTab(event: KeyboardEvent) {
-    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return; event.preventDefault(); const tabs = ["trades", "orders", "history"] as const;
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return; event.preventDefault();     const tabs = ["buy", "sell", "orders", "history"] as const;
     setTab(tabs[event.key === "Home" ? 0 : event.key === "End" ? 2 : (tabs.indexOf(tab) + (event.key === "ArrowRight" ? 1 : -1) + 3) % 3]); document.getElementById(`otc-${tab}-tab`)?.focus();
   }
   onMount(() => {
@@ -327,7 +327,7 @@
     return () => { closeWalletDialog(); otcWalletDialog.set(null); stopped = true; mounted = false; accountVersion++; clearInterval(timer); clearInterval(balanceTimer); clearInterval(clock); media.removeEventListener("change", motionChanged); window.removeEventListener("hashchange", restoreDirection); window.removeEventListener("popstate", restoreDirection); };
   });
 </script>
-<OtcOffers enabled={!!config?.public_offers_available} {direction} {session} {busy} bind:posting={offersBusy} onConnect={() => run(() => session ? verify("everscale") : connectAccount("everscale"))} onPublished={() => { tab = "trades"; }} let:ticket let:offers let:mine let:history={offerHistory} let:offerError let:onCancel>
+<OtcOffers enabled={!!config?.public_offers_available} {direction} {session} {busy} bind:posting={offersBusy} onConnect={() => run(() => session ? verify("everscale") : connectAccount("everscale"))} onPublished={() => { tab = "sell"; }} let:ticket let:offers let:mine let:history={offerHistory} let:offerError let:onCancel>
 <section class="otcWorkspace" data-testid="otc-workspace" data-state={!loaded ? "connecting" : !healthy ? "unavailable" : "connected"}>
   <div class="pageIntro" class:localeLong={$locale !== "en"}><ScrambleHeadline phrases={copy.heroPhrases} active={introCompleted} /></div>
   {#if error}<p class="otcError" role="alert" data-testid="otc-error">{error}</p>{/if}
@@ -341,11 +341,11 @@
     <OtcMarketChart slot="chart" {trades} publicOffers={config?.public_offers_available && (saleEnabled || !trades.length) ? offerHistory : null} />
     <svelte:fragment slot="book">
       <section class="activityCard" id="otc-activity" aria-label={say("Trade activity", "Активность сделок")}>
-        <div class="activityTabs" role="tablist" aria-label={say("Trade activity", "Активность сделок")} use:activityIndicator={`${tab}:${$locale}:${activeTrades.length}`} style:--activity-motion={`${motionDuration}ms`}>{#each ["trades", "orders", "history"] as item, index}<button type="button" role="tab" id={`otc-${item}-tab`} aria-selected={tab === item} tabindex={tab === item ? 0 : -1} aria-controls={`otc-${item}-content`} class:active={tab === item} use:hotkey={{ keys: `shift+${index + 1}`, allowInInputs: true }} on:keydown={navigateTab} on:click={() => setTab(item as typeof tab)}>{item === "trades" ? config?.public_offers_available ? say("Orderbook", "Стакан") : say("Desk offers", "Предложения деска") : item === "orders" ? config?.public_offers_available ? say("My orders", "Мои заявки") : say("My trades", "Мои сделки") : say("History", "История")}{#if item === "orders" && activeTrades.length + mine.filter(o => o.state === "open").length + p2pActiveCount}<span class="orderCount">{activeTrades.length + mine.filter(o => o.state === "open").length + p2pActiveCount}</span>{/if}</button>{/each}<span class="tabIndicator" aria-hidden="true"></span></div>
+        <div class="activityTabs" role="tablist" aria-label={say("Trade activity", "Активность сделок")} use:activityIndicator={`${tab}:${$locale}:${activeTrades.length}`} style:--activity-motion={`${motionDuration}ms`}>{#each ["buy", "sell", "orders", "history"] as item, index}<button type="button" role="tab" id={`otc-${item}-tab`} aria-selected={tab === item} tabindex={tab === item ? 0 : -1} aria-controls={`otc-${item}-content`} class:active={tab === item} use:hotkey={{ keys: `shift+${index + 1}`, allowInInputs: true }} on:keydown={navigateTab} on:click={() => setTab(item as typeof tab)}>{item === "buy" ? say("Buy EVER", "Купить EVER") : item === "sell" ? say("Sell EVER", "Продать EVER") : item === "orders" ? config?.public_offers_available ? say("My orders", "Мои заявки") : say("My trades", "Мои сделки") : say("History", "История")}{#if item === "orders" && activeTrades.length + mine.filter(o => o.state === "open").length + p2pActiveCount}<span class="orderCount">{activeTrades.length + mine.filter(o => o.state === "open").length + p2pActiveCount}</span>{/if}</button>{/each}<span class="tabIndicator" aria-hidden="true"></span></div>
         <OtcActivityContent activeKey={tab} duration={motionDuration}>
         <div class="activityContent" role="tabpanel" id={`otc-${tab}-content`} aria-labelledby={`otc-${tab}-tab`} tabindex="0">
-          {#if tab === "trades"}
-            <OtcDeskBook publicOffers={offers} ownIds={mine.map(o => o.id)} onCancel={onCancel} onAccept={acceptOffer} busy={busy || offersBusy} {config} {balances} evmAddress={evmWalletAddress} everAddress={everWalletAddress} wallets={$wallets} {listings} selectedId={listing?.id || ""} onSelect={selectListing} />
+          {#if tab === "buy" || tab === "sell"}
+            <OtcDeskBook publicOffers={offers} ownIds={mine.map(o => o.id)} onCancel={onCancel} onAccept={acceptOffer} busy={busy || offersBusy} {config} {balances} evmAddress={evmWalletAddress} everAddress={everWalletAddress} wallets={$wallets} {listings} selectedId={listing?.id || ""} onSelect={selectListing} viewSide={tab === "buy" ? "buy" : "sell"} />
           {:else}
             {#if tab === "orders" && p2pActiveCount}
               <div class="activeDealRow">

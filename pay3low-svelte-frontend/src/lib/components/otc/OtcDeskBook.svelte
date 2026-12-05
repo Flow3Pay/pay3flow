@@ -23,6 +23,7 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
     taker_ever?: string;
   }, paymentSource?: string) => void = () => {};
   export let busy = false, compact = false, showEmpty = true;
+  export let viewSide: "all" | "buy" | "sell" = "all";
   export let dialogOnly = false;
   export let testId = "otc-public-offer";
   export let config: Config | null;
@@ -38,7 +39,6 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
   export let selectedId = "";
   export let onSelect: (proposal: Proposal, direction: Direction) => void;
   let selectedOffer: PublicOffer | null = null;
-  let bookTab: "sell" | "buy" = "sell";
   let dialog: HTMLDialogElement;
   let copied = "";
   let buyDestinationAssets: Array<{ symbol: "USDT" | "USDC"; network: string; asset_id: string }> = [];
@@ -185,7 +185,7 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
   {@const taker = level.own ? "own" : offerDirection(level.offer) === "sell" ? "buy" : "sell"}
   {@const token = offerStablecoin(level.offer)}
   <div class="obRow" class:own={level.own} data-testid={testId} title={`${offerOwner(level.offer)} · ${formatEver(level.amount, numberLocale)} EVER → ${formatEver(level.offer.terms.usdt_amount, numberLocale)} ${token}`}>
-    <span class="obOwner"><img class="obAvatar" src={avatar(level.offer)} alt="" width="18" height="18" /><code title={offerOwner(level.offer)}>{offerOwner(level.offer)}</code>{#if level.own}<span class="ownBadge">{say("You", "Вы")}</span>{/if}</span>
+    <span class="obOwner"><img class="obAvatar" src={avatar(level.offer)} alt="" width="18" height="18" /><code title={offerOwner(level.offer)}>{offerOwner(level.offer).slice(0, 9)}…</code>{#if level.own}<span class="ownBadge">{say("You", "Вы")}</span>{/if}</span>
     <span class="obPrice"><b data-testid="otc-book-price">{formatPrice(level.price, numberLocale)}</b><small>{token}</small></span>
     <span class="obAmount">{formatEver(level.amount, numberLocale)}</span>
     <span class="obTotal">{formatEver(level.total, numberLocale)}<small>{token}</small></span>
@@ -194,7 +194,8 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
 {/snippet}
 
 {#snippet side(levels: BookLevel[], label: string, empty: string, key: string)}
-  <section class="obTable" class:bookTabActive={(key === "asks" && bookTab === "sell") || (key === "bids" && bookTab === "buy")} data-side={key} aria-label={label}>
+  {#if viewSide === "all" || (viewSide === "sell" && key === "asks") || (viewSide === "buy" && key === "bids")}
+  <section class="obTable" data-side={key} aria-label={label}>
     <div class="obHead"><span>{say("Offer", "Оффер")}</span><span>{say("Price", "Цена")}<small><img src="/icons/assets/usdt.png" alt="" width="12" height="12" />USDT / <img src="/icons/assets/usdc.png" alt="" width="12" height="12" />USDC</small></span><span>{say("Amount", "Объём")}<small><img src="/icons/assets/ever.svg" alt="" width="12" height="12" />EVER</small></span><span>{say("Total", "Сумма")}<small><img src="/icons/assets/usdt.png" alt="" width="12" height="12" />USDT / <img src="/icons/assets/usdc.png" alt="" width="12" height="12" />USDC</small></span><span class="obHeadAction">{say("Action", "Действие")}</span></div>
     {#each levels as level (level.offer.id)}
       {@render levelRow(level)}
@@ -202,22 +203,23 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
       {#if showEmpty}<div class="obEmpty">{empty}</div>{/if}
     {/each}
   </section>
+  {/if}
 {/snippet}
 
 {#if !dialogOnly}
   {#if compact}
     <div class="bookRows compact">
-      {#each sortedOffers as offer (offer.id)}
-        {@const side = offerDirection(offer)}
+      {#each (viewSide === "all" ? sortedOffers : sortedOffers.filter(o => offerDirection(o) === (viewSide === "buy" ? "buy" : "sell"))) as offer (offer.id)}
+        {@const offerSide = offerDirection(offer)}
         {@const token = offerStablecoin(offer)}
         {@const isOwn = ownIds.includes(offer.id)}
-        {@const max = side === "buy" ? maxBuy : maxSell}
-        <button type="button" class="bookRow" class:sell={side === "sell"} data-testid={testId} aria-label={`${say("Offer details", "Детали оффера")}: ${saleRate(offer.terms.ever_amount,offer.terms.usdt_amount)} ${token} / EVER`} on:click={() => showOffer(offer)}>
+        {@const max = offerSide === "buy" ? maxBuy : maxSell}
+        <button type="button" class="bookRow" class:sell={offerSide === "sell"} data-testid={testId} aria-label={`${say("Offer details", "Детали оффера")}: ${saleRate(offer.terms.ever_amount,offer.terms.usdt_amount)} ${token} / EVER`} on:click={() => showOffer(offer)}>
           <span class="depth" style={`--depth:${Math.max(4, Math.min(100, (Number(offer.terms.usdt_amount) || 0) / max * 100))}%`}></span>
           <span class="rowPrice" data-testid="otc-book-price">{saleRate(offer.terms.ever_amount,offer.terms.usdt_amount)}</span>
           <span class="rowAmount">{offer.terms.ever_amount}<small>EVER</small></span>
           <span class="rowTotal">{offer.terms.usdt_amount}<small>{token}</small></span>
-          <span class="rowOwner"><img class="obAvatar" src={avatar(offer)} alt="" width="16" height="16" /><code title={offerOwner(offer)}>{offerOwner(offer)}</code>{#if isOwn}<span class="ownTag">{say("You", "Вы")}</span>{/if}</span>
+          <span class="rowOwner"><img class="obAvatar" src={avatar(offer)} alt="" width="16" height="16" /><code title={offerOwner(offer)}>{offerOwner(offer).slice(0, 9)}…</code>{#if isOwn}<span class="ownTag">{say("You", "Вы")}</span>{/if}</span>
           <svg class="rowChevron" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m6 3 5 5-5 5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </button>
       {/each}
@@ -234,10 +236,6 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
   {:else}
     {#if config?.public_offers_available}
     <div class="orderbook">
-      <div class="bookTabs" role="tablist" aria-label={say("Order book side", "Сторона книги")}>
-        <button type="button" role="tab" aria-selected={bookTab === "sell"} class:active={bookTab === "sell"} on:click={() => (bookTab = "sell")}>{say("Sell EVER", "Продать EVER")}</button>
-        <button type="button" role="tab" aria-selected={bookTab === "buy"} class:active={bookTab === "buy"} on:click={() => (bookTab = "buy")}>{say("Buy EVER", "Купить EVER")}</button>
-      </div>
       <div class="obTables">
         <!-- Selling EVER lands in the sellers' book, buying EVER in the buyers' book. -->
         {@render side(askLevels, say("Sellers · they sell EVER", "Продавцы · продают EVER"), say("Nobody is selling EVER yet", "Пока никто не продаёт EVER"), "asks")}

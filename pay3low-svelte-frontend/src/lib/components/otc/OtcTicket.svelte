@@ -3,7 +3,7 @@
   import ExchangeFlowBridge from "../ExchangeFlowBridge.svelte";
   import PaymentMethodPicker from "../PaymentMethodPicker.svelte";
   import { locale } from "$lib/i18n";
-  import { networkIcon } from "$lib/icons";
+  import { networkIcon, assetIcon } from "$lib/icons";
   import type { CryptoNetwork } from "$lib/networks";
   import { otcCopy } from "$lib/otc/copy";
   import type { PaymentMethod } from "$lib/payment-methods";
@@ -232,17 +232,24 @@
   </div>{:else}{@render asset(receiveAsset)}{/if}</div><div class="panelCopy"><label for="otc-receive">{sale ? direction === "buy" ? say(`Total to pay · ${sale.stablecoin}`, `Всего к оплате · ${sale.stablecoin}`) : say(`Total to receive · ${sale.stablecoin}`, `Всего к получению · ${sale.stablecoin}`) : say(`You receive · ${receiveAsset} on ${receiveAsset === "EVER" ? "Everscale" : "Ethereum"}`, `Вы получаете · ${receiveAsset} · ${receiveAsset === "EVER" ? "Everscale" : "Ethereum"}`)}</label><div class="amountRow"><input id="otc-receive" class="amountInput amountOutput" class:shortfall={receiveShort} class:blocked={belowMinimum} readonly={!sale} value={receiveValue} data-testid={sale ? "otc-offer-usdt" : undefined} disabled={busy} inputmode="decimal" autocomplete="off" on:input={(event) => changeReceive(event.currentTarget.value)} placeholder={usdtHint} />{#if receiveShort}{@render shortfallMark(sale?.stablecoin || "USDT")}{/if}</div>{#if sale}<div class="marketMeta marketMetaEnd">{#if maxBalance && direction === "buy"}<button type="button" class="usdToggle" class:usdToggleActive={stablecoinMaxActive} data-testid="otc-stablecoin-max" aria-pressed={stablecoinMaxActive} disabled={busy} title={stablecoinMaxActive ? say("Clear the amount", "Сбросить сумму") : say("Use the whole available balance", "Внести весь доступный баланс")} aria-label={stablecoinMaxActive ? say("Clear the amount", "Сбросить сумму") : say("Use the whole available balance", "Внести весь доступный баланс")} use:hotkey={{ keys: "shift+*", allowInInputs: true }} on:click={applyMax}>{say("Max", "Макс")}</button>{/if}<button type="button" class="usdToggle marketInsert" data-testid="otc-market-insert-usdt" disabled={!marketUsdtValue || busy} title={say(`Insert ${sale.stablecoin} for the EVER amount above at the market price`, `Подставить ${sale.stablecoin} по рыночному курсу к сумме EVER выше`)} aria-label={say(`Insert ${sale.stablecoin} at the market price`, `Подставить ${sale.stablecoin} по рыночному курсу`)} on:click={insertMarketUsdt}>≈ {sale.stablecoin}</button></div>{/if}</div></div>
   </div>
   <div class="moneyPanel exchangeMoneyPanel pricePanel">
+    <div class="panelTop">
+      <div class="assetIdentity">
+        <span class="assetMain">
+          <span class="assetAvatar" aria-hidden="true"><img src={assetIcon(sale?.stablecoin || "USDT")} alt="" width="28" height="28" /></span>
+          <span class="assetText"><strong>{sale?.stablecoin || "USDT"}</strong></span>
+        </span>
+      </div>
+      {#if sale}
+        <button type="button" class="marketPriceToggle" aria-pressed={sale.marketPrice} disabled={busy || !sale.marketRate} title={say("Market price", "Рыночная цена")} aria-label={say("Market price", "Рыночная цена")} on:click={() => sale.onMarketPrice(!sale.marketPrice)}>
+          <span class="marketPriceLabel">{say("Market price", "Рыночная цена")}</span>
+          <span class="iosSwitch" class:iosSwitchOn={sale.marketPrice} aria-hidden="true"><i></i></span>
+        </button>
+      {/if}
+    </div>
     <div class="panelCopy">
       <label for="otc-offer-price">{copy.price} · {sale?.stablecoin || "USDT"} / EVER</label>
       <div class="amountRow">
         <input id="otc-offer-price" class="amountInput" aria-label={copy.price} readonly={!sale || sale.marketPrice} value={sale ? sale.price : quote ? rate(quote.terms) : "—"} data-testid={sale ? "otc-offer-price" : undefined} disabled={busy} inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="—" on:input={(event) => sale?.onPrice(event.currentTarget.value)} />
-        <span class="priceToken">{sale?.stablecoin || "USDT"}</span>
-        {#if sale}
-          <button type="button" class="marketPriceToggle" aria-pressed={sale.marketPrice} disabled={busy || !sale.marketRate} title={say("Market price", "Рыночная цена")} aria-label={say("Market price", "Рыночная цена")} on:click={() => sale.onMarketPrice(!sale.marketPrice)}>
-            <span class="marketPriceLabel">{say("Market price", "Рыночная цена")}</span>
-            <span class="iosSwitch" class:iosSwitchOn={sale.marketPrice} aria-hidden="true"><i></i></span>
-          </button>
-        {/if}
       </div>
     </div>
   </div>
