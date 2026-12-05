@@ -5,6 +5,7 @@
   import { connectWallet } from "$lib/wallet-session";
   import type { RouteExecution } from "$lib/exchange";
   import { identiconDataUri } from "$lib/otc/identicon";
+  import { getAnonymousUserId } from "$lib/anonymous-user";
   import { lockPageScroll } from "$lib/page-scroll-lock";
   import OtcChatModal from "./OtcChatModal.svelte";
   import PaymentMethodPicker from "../PaymentMethodPicker.svelte";
@@ -12,7 +13,7 @@
   import type { PaymentMethod } from "$lib/payment-methods";
   import {
     otcNetworkAllowed, p2pAction, p2pActive, p2pBothConfirmed, p2pCompatibleSources, p2pDefaultSourceAsset, p2pDirectAssetMatch, p2pDirectDirectionAllowed, p2pKind, p2pLegActive, p2pLegAsset, p2pLegDone,
-    p2pFeeStatus, p2pFormatUnits, p2pLegFailed, p2pOpenAttempt, p2pOverdue, p2pShortAddress, p2pViewerLegs,
+    p2pFeeStatus, p2pFormatUnits, p2pLegFailed, p2pOpenAttempt, p2pOverdue, p2pShortAddress,
     type P2pDeal, type P2pLeg,
   } from "$lib/otc/p2p";
 
@@ -54,6 +55,9 @@
   let routePickerOpen = false;
   let assetLoadError = "";
   let copied = "";
+  // The trader's own picture is minted once on the first visit to the app, so
+  // connecting or adding wallets never changes it.
+  const browserAvatar = (() => { const id = typeof window !== "undefined" ? getAnonymousUserId() : null; return id ? identiconDataUri(id) : ""; })();
 
   const autoMarker = "pay3flow.otc.p2p.auto.";
   const dismissMarker = "pay3flow.otc.p2p.dismissed.v1.";
@@ -103,17 +107,14 @@
     && p2pDirectAssetMatch(selectedSource, outputAsset, outputAssetId, outputNetwork);
   $: selectedSource = sourceAssets.find(item => item.asset === selectedSourceAsset) || null;
   $: intentQuote = deal?.attempts?.find(attempt => attempt.kind === "payment" && !!attempt.instructions.source_asset && attempt.state !== "failed") || null;
-  $: directPaymentAttempt = deal?.attempts?.find(attempt => attempt.kind === "payment" && !attempt.instructions.source_asset && attempt.state !== "failed") || null;
   $: actionLabel = action === "retry"
     ? actionKind === "payment" && deal && !p2pOpenAttempt(deal, "payment") ? say("Choose payment network", "Выбрать сеть оплаты", "Ընտրեք վճարման ցանցը")
       : actionAsset ? say(`Retry ${actionAsset}`, `Повторить ${actionAsset}`, `Կրկնել ${actionAsset}`) : say("Retry", "Повторить", "Կրկնել")
     : action === "send"
       ? actionKind === "payment" && deal && !p2pOpenAttempt(deal, "payment") ? say("Choose payment network", "Выбрать сеть оплаты", "Ընտրեք վճարման ցանցը")
-        : directPaymentAttempt ? say("Review transfer and send", "Проверить перевод и отправить", "Ստուգել փոխանցումը և ուղարկել")
-          : intentQuote ? say("Review quote and send", "Проверить котировку и отправить", "Ստուգել գնանշումը և ուղարկել")
+        : intentQuote ? say("Review quote and send", "Проверить котировку и отправить", "Ստուգել գնանշումը և ուղարկել")
           : actionAsset ? say(`Send ${actionAsset}`, `Отправить ${actionAsset}`, `Ուղարկել ${actionAsset}`) : say("Send", "Отправить", "Ուղարկել")
       : say("Confirm", "Подтвердить", "Հաստատել");
-  $: legs = deal ? p2pViewerLegs(deal) : null;
   $: myLegDone = deal && deal.my_leg ? p2pLegDone(deal, deal.my_leg) : false;
   $: overdue = !!deal && deal.state === "delivery_pending" && p2pOverdue(deal);
   $: waitingForChain = !!(deal && actionKind && p2pOpenAttempt(deal, actionKind));
@@ -144,7 +145,7 @@
   $: selfWallet = session?.wallets.find(wallet => wallet.chain === "everscale") || null;
   $: selfEver = deal?.my_ever || selfWallet?.address || "";
   $: counterpartyEver = deal?.counterparty_ever || "";
-  $: selfAvatar = deal?.my_avatar || selfWallet?.avatar || (selfEver ? identiconDataUri(selfEver) : "");
+  $: selfAvatar = browserAvatar || deal?.my_avatar || selfWallet?.avatar || (selfEver ? identiconDataUri(selfEver) : "");
   $: counterpartyAvatar = deal?.counterparty_avatar || (counterpartyEver ? identiconDataUri(counterpartyEver) : "");
   $: selfSendsUsdt = deal?.my_leg === "payment";
   $: paymentDone = deal ? p2pLegDone(deal, "payment") : false;
@@ -694,11 +695,6 @@
     <div class="modalPanels">
     <section class="dealPanel" aria-label={say("Deal details", "Детали сделки", "Գործարքի մանրամասներ")}>
     <div class="dealHead">
-      <div class="dealAmount">
-        <strong>{deal.terms.ever_amount}</strong><small>EVER</small>
-        <span>/</span>
-        <strong>{deal.terms.usdt_amount}</strong><small>{deal.terms.stablecoin || "USDT"}</small>
-      </div>
       <div class="dealActions">
       {#if session}
         <button type="button" class="chatButton" aria-label={chatOpen ? say("Close deal chat", "Закрыть чат сделки", "Փակել գործարքի չաթը") : say("Open deal chat", "Открыть чат сделки", "Բացել գործարքի չաթը")} on:click={toggleChat} data-testid="otc-p2p-open-chat">
@@ -715,16 +711,16 @@
     </div>
 
     <div class="dealMeta" data-testid="otc-p2p-deal-id">
-      <span class="dealId"><small>{say("Deal ID", "ID сделки", "Գործարքի ID")}</small><code>{deal.id}</code></span>
-      <button type="button" class="copyButton" aria-label={say("Copy deal ID", "Копировать ID сделки", "Պատճենել գործարքի ID-ն")} on:click={() => void copyText(deal.id, "id")}>
+      {#if deal.expires_at && p2pActive(deal)}
+        <p class="dealDeadline" data-testid="otc-p2p-deadline">
+          {say("Open for 24 hours, closes", "Открыта 24 часа, закроется", "Բաց է 24 ժամ, կփակվի")} {new Date(deal.expires_at).toLocaleString($locale === "ru" ? "ru-RU" : "en-US", { hour12: false })}
+        </p>
+      {/if}
+      <span class="dealIdLabel">{say("Deal ID", "ID сделки", "Գործարքի ID")}</span>
+      <button type="button" class="copyButton" title={deal.id} aria-label={say("Copy deal ID", "Копировать ID сделки", "Պատճենել գործարքի ID-ն")} on:click={() => void copyText(deal.id, "id")}>
         {#if copied === "id"}<span>{say("Copied", "Скопировано", "Պատճենվեց")}</span>{:else}<svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="7" y="7" width="9" height="10" rx="1.5" stroke="currentColor" stroke-width="1.5"/><path d="M12 7V4.5A1.5 1.5 0 0 0 10.5 3h-6A1.5 1.5 0 0 0 3 4.5v8A1.5 1.5 0 0 0 4.5 14H7" stroke="currentColor" stroke-width="1.5"/></svg>{/if}
       </button>
     </div>
-    {#if deal.expires_at && p2pActive(deal)}
-      <p class="dealDeadline" data-testid="otc-p2p-deadline">
-        {say("Open for 24 hours, closes", "Открыта 24 часа, закроется", "Բաց է 24 ժամ, կփակվի")} {new Date(deal.expires_at).toLocaleString($locale === "ru" ? "ru-RU" : "en-US", { hour12: false })}
-      </p>
-    {/if}
 
     <div class="people">
       <div class="person self">
@@ -770,19 +766,6 @@
         </button>
       </div>
     </div>
-
-    {#if legs}
-      <div class="legs" data-testid="otc-p2p-legs">
-        <span class="leg" class:done={myLegDone}>
-          <small>{myLegDone ? say("You sent", "Вы отправили", "Դուք ուղարկեցիք") : say("You send", "Вы отправляете", "Դուք ուղարկում եք")}</small>
-          <b>{legs.send.amount} {legs.send.asset}</b>
-        </span>
-        <span class="leg">
-          <small>{say("You receive", "Вы получаете", "Դուք ստանում եք")}</small>
-          <b>{legs.receive.amount} {legs.receive.asset}</b>
-        </span>
-      </div>
-    {/if}
 
     {#if deal.fee_accrued}
       <section class="feeBox" data-testid="otc-p2p-fee">
@@ -887,21 +870,6 @@
         {/if}
       </section>
     {/if}
-    {#if directPaymentAttempt && actionKind === "payment"}
-      <section class="routeQuote" aria-label={say("Direct payment review", "Проверка прямого платежа", "Ուղիղ վճարման ստուգում")} data-testid="otc-direct-payment-review">
-        <strong>{say("Direct payment", "Прямой платёж", "Ուղիղ վճարում")}</strong>
-                 <p>{deal.terms.usdt_amount} {deal.terms.stablecoin || "USDT"}, {outputNetwork}</p>
-        <small>{say("Seller receives", "Продавец получает", "Վաճառողը ստանում է")}: <code>{directPaymentAttempt.instructions.leg.recipient}</code></small>
-        {#if directPaymentAttempt.instructions.fee_preflight}
-          <strong>{say("Service-fee route estimate", "Расчёт маршрута комиссии", "Ծառայության միջնորդավճարի երթուղու գնահատում")}</strong>
-          <p>{directPaymentAttempt.instructions.fee_preflight.source_amount} {directPaymentAttempt.instructions.fee_preflight.source_asset} → {directPaymentAttempt.instructions.fee_preflight.expected_output} {directPaymentAttempt.instructions.fee_preflight.destination_asset}</p>
-          {#if directPaymentAttempt.instructions.fee_preflight.expected_fee}
-            <small>{say("Additional route fee estimate", "Оценка дополнительной комиссии маршрута", "Երթուղու լրացուցիչ միջնորդավճարի գնահատում")}: {directPaymentAttempt.instructions.fee_preflight.expected_fee.amount} {directPaymentAttempt.instructions.fee_preflight.expected_fee.asset}</small>
-          {/if}
-        {/if}
-      </section>
-    {/if}
-
     <div class="action">
       {#if action}
         <button type="button" class="confirmButton" disabled={busy || locked} data-testid="otc-p2p-confirm" on:click={act}>
@@ -929,26 +897,21 @@
   .dealDialog::backdrop { background:#10151bcc; backdrop-filter:blur(4px); }
   .modalPanels { display:grid; min-height:0; grid-template-columns:minmax(0,1fr); }
   .dealDialog.chatOpen .modalPanels { height:100%; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
-  .dealPanel { min-width:0; height:100%; max-height:inherit; overflow-y:auto; }
+  .dealPanel { min-width:0; height:100%; max-height:inherit; overflow-y:auto; display:flex; flex-direction:column; }
+  .dealPanel > * { flex:0 0 auto; }
   .dealDialog.chatOpen .dealPanel { border:1px solid var(--color-border-strong); border-radius:18px; background:var(--color-paper); }
-     .dealHead { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:18px 20px 0; }
+     .dealHead { display:flex; align-items:center; justify-content:flex-end; gap:12px; padding:18px 20px 0; }
    .dealActions { display:flex; align-items:center; gap:8px; flex:0 0 auto; }
-  .dealAmount { display:flex; min-width:0; align-items:baseline; gap:5px; overflow:hidden; font-family:var(--font-mono); font-variant-numeric:tabular-nums; white-space:nowrap; }
-  .dealAmount strong { overflow:hidden; text-overflow:ellipsis; font-size:15px; font-weight:650; }
-  .dealAmount small { color:var(--color-text-faint); font-family:var(--font-sans,inherit); font-size:9px; font-weight:650; }
-  .dealAmount span { color:var(--color-text-faint); font-size:11px; }
   .closeButton { display:grid; width:34px; height:34px; flex:0 0 auto; place-items:center; border:1px solid var(--color-border); border-radius:9px; color:var(--color-text-soft); }
   .chatButton { position:relative; display:grid; width:34px; height:34px; flex:0 0 auto; place-items:center; border:1px solid var(--color-border); border-radius:9px; color:var(--color-text-soft); }
   .chatBadge { position:absolute; top:-6px; right:-6px; min-width:16px; height:16px; padding:0 4px; border-radius:999px; background:var(--color-danger,#d64545); color:#fff; font-size:10px; font-weight:700; line-height:16px; text-align:center; box-shadow:0 2px 6px #0004; }
   .chatButton:hover { border-color:var(--color-border-strong); color:var(--color-text); }
   .chatButton:focus-visible { outline:var(--focus-ring-width) solid var(--color-focus); outline-offset:2px; }
-     .dealMeta { display:flex; align-items:center; gap:8px; margin:10px 20px 0; }
-  .dealId { display:flex; min-width:0; flex:1 1 auto; align-items:baseline; gap:7px; }
-  .dealId small { flex:0 0 auto; color:var(--color-text-faint); font-size:9px; font-weight:650; letter-spacing:.04em; text-transform:uppercase; }
-  .dealId code { overflow:hidden; color:var(--color-text-soft); font-family:var(--font-mono); font-size:10px; text-overflow:ellipsis; white-space:nowrap; }
+     .dealMeta { display:flex; align-items:center; gap:10px; margin:10px 20px 0; }
+  .dealIdLabel { flex:0 0 auto; color:var(--color-text-faint); font-size:9px; font-weight:650; letter-spacing:.04em; text-transform:uppercase; }
   .copyButton { display:grid; min-width:30px; min-height:30px; flex:0 0 auto; place-items:center; border:1px solid var(--color-border); border-radius:7px; color:var(--color-text-soft); font-size:9px; }
   .copyButton:focus-visible { outline:var(--focus-ring-width) solid var(--color-focus); outline-offset:2px; }
-     .dealDeadline { margin:7px 20px 0; color:var(--color-text-faint); font-size:10px; line-height:1.45; }
+     .dealDeadline { flex:1 1 auto; min-width:0; margin:0; color:var(--color-text-faint); font-size:10px; line-height:1.45; }
   .people { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:16px; padding:26px 26px 0; }
   .person { display:grid; min-width:0; justify-items:start; gap:8px; }
   .person.other { justify-items:end; }
@@ -992,18 +955,13 @@
   .destinationIcons { display:inline-flex; align-items:center; gap:4px; }
   .destinationIcons img { width:18px; height:18px; object-fit:contain; }
   .destinationRow code { min-width:0; flex:1 1 auto; overflow-wrap:anywhere; color:var(--color-text); font-family:var(--font-mono); font-size:10px; line-height:1.5; }
-  .legs { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; padding:18px 26px 0; }
   .feeBox { display:grid; gap:8px; margin:14px 26px 0; padding:12px; border:1px solid var(--color-border); border-radius:10px; background:var(--color-panel); }
   .feeBox strong { font-size:11px; }
   .feeBox small { color:var(--color-text-faint); font-size:10px; line-height:1.45; }
   .feeBox code { overflow-wrap:anywhere; color:var(--color-text); font-family:var(--font-mono); font-size:10px; }
-  .leg { display:grid; min-width:0; gap:2px; padding:9px 10px; border:1px solid var(--color-border); border-radius:10px; background:var(--color-panel); }
-  .leg.done { border-color:color-mix(in srgb, var(--color-good-ink) 38%, var(--color-border)); background:var(--otc-buy-soft); }
-  .leg small { color:var(--color-text-faint); font-size:9px; font-weight:650; letter-spacing:.04em; text-transform:uppercase; }
-  .leg b { overflow:hidden; font-family:var(--font-mono); font-size:11px; font-weight:650; text-overflow:ellipsis; white-space:nowrap; }
   .notice { margin:12px 26px 0; color:var(--color-text-soft); font-size:11px; line-height:1.45; text-align:center; }
   .error { margin:14px 26px 0; color:var(--color-danger); font-size:11px; line-height:1.45; text-align:center; }
-  .action { padding:22px 26px 26px; }
+  .action { margin-top:auto; padding:22px 26px 26px; }
   .routePicker,.routeQuote { display:grid; gap:10px; margin:18px 26px 0; padding:13px; border:1px solid var(--color-border); border-radius:12px; background:var(--color-panel); }
   .routePicker label { display:grid; gap:6px; color:var(--color-text-soft); font-size:11px; }
   .routePicker select,.routePicker input { width:100%; min-height:40px; padding:8px 10px; border:1px solid var(--color-border); border-radius:8px; background:var(--color-paper); color:var(--color-text); font:inherit; }
@@ -1027,6 +985,6 @@
   @keyframes spin { to { transform:rotate(360deg); } }
   @keyframes travel { 0%,100% { transform:translate(-50%,-50%); } 50% { transform:translate(calc(-50% + 13px),-50%); } }
   @media (max-width:900px) { .dealDialog.chatOpen .modalPanels { grid-template-columns:minmax(0,1fr); grid-template-rows:repeat(2,minmax(0,1fr)); } }
-  @media (max-width:420px) { .people, .flow, .legs, .action { padding-right:18px; padding-left:18px; } .dealHead { padding-right:18px; padding-left:18px; } .notice, .dealMeta, .dealDeadline { margin-right:18px; margin-left:18px; } }
+  @media (max-width:420px) { .people, .flow, .action { padding-right:18px; padding-left:18px; } .dealHead { padding-right:18px; padding-left:18px; } .notice, .dealMeta { margin-right:18px; margin-left:18px; } }
   @media (prefers-reduced-motion:reduce) { .spinner { animation:none; } }
 </style>

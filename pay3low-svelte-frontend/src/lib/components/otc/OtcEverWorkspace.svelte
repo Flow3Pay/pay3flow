@@ -34,7 +34,7 @@
   let rfqKey = "", listingId = "", bookingUnknown = "", requestingQuote = false;
   let transferReview: { attempt: Attempt; trade: Trade; kind: string } | null = null;
   let handoff: { tradeId: string; kind: string; key: string; phase: string; attemptId?: string } | null = null;
-  let motionDuration = 320, mounted = false;
+  let motionDuration = 320, mounted = false, mobile = false;
   let selectionVersion = 0, accountVersion = 0, walletProgress = "", accountLocked = false;
   let tab: "trades" | "buy" | "sell" | "orders" | "history" = "trades", now = Date.now();
   let offersBusy = false;
@@ -184,10 +184,22 @@
     },
     paymentSource?: string,
   ) {
+    notice = "";
+    // A connected browser wallet is not an OTC session: accepting needs the
+    // signed-in account. Sign in with an already connected Everscale or
+    // Ethereum wallet, or open the wallet dialog to collect one.
+    if (!session) {
+      const chain: "everscale" | "ethereum" | null = $wallets.everscale ? "everscale" : $wallets.evm ? "ethereum" : null;
+      if (!chain) {
+        error = say("Sign in with an Everscale or Ethereum wallet to accept an offer.", "Войдите с кошельком Everscale или Ethereum, чтобы принять оффер.");
+        openWalletDialog("otc");
+        return;
+      }
+      await run(() => connectAccount(chain));
+      if (!session) return;
+    }
     const owner = session;
     tab = "orders";
-    notice = "";
-    if (!owner) { error = say("Connect your wallet to accept an offer.", "Подключите кошелёк, чтобы принять оффер."); return; }
     await run(async () => {
       const accepted = await request<P2pDeal>(`/offers/${id}/accept`, owner.token, destination || {}, crypto.randomUUID());
       await tick();
@@ -291,12 +303,21 @@
   function openIdentity(forQuote = false) { requestingQuote = forQuote; openWalletDialog("otc"); }
   function closeIdentity() { requestingQuote = false; accountVersion++; busy = false; accountLocked = false; walletProgress = ""; }
   function setTab(next: typeof tab) { tab = next; }
+  // The orderbook is a desktop tab; on phones it is replaced by the two
+  // direction tickets. Rendering only the visible tabs keeps the hotkeys and
+  // the tab indicator aligned with what the trader can actually click.
+  $: visibleTabs = (mobile ? ["buy", "sell", "orders", "history"] : ["trades", "orders", "history"]) as Array<typeof tab>;
+  $: if (mounted && !visibleTabs.includes(tab)) tab = visibleTabs[0];
   function navigateTab(event: KeyboardEvent) {
-    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return; event.preventDefault();     const tabs = ["trades", "buy", "sell", "orders", "history"] as const;
-    setTab(tabs[event.key === "Home" ? 0 : event.key === "End" ? 2 : (tabs.indexOf(tab) + (event.key === "ArrowRight" ? 1 : -1) + 3) % 3]); document.getElementById(`otc-${tab}-tab`)?.focus();
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return; event.preventDefault();
+    const tabs = visibleTabs;
+    const current = tabs.indexOf(tab);
+    setTab(tabs[event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : (current + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length]);
+    document.getElementById(`otc-${tab}-tab`)?.focus();
   }
   onMount(() => {
     const media = matchMedia("(prefers-reduced-motion: reduce)"); const motionChanged = () => motionDuration = media.matches ? 0 : 320; motionChanged(); media.addEventListener("change", motionChanged);
+    const viewport = matchMedia("(max-width: 640px)"); mobile = viewport.matches; const viewportChanged = () => mobile = viewport.matches; viewport.addEventListener("change", viewportChanged);
     const restoreDirection = () => { const shared = parseOtcHash(location.hash); if (shared.marketId === "GNK-USDT") return; if (shared.side) direction = shared.side; edited(); syncLink(); };
     const shared = parseOtcHash(location.hash); direction = shared.side || "buy"; if (shared.amount && exactInput(shared.amount, direction)) input = shared.amount;
     let restoreToken = "";
@@ -306,7 +327,7 @@
       if (saved?.actor && !sessionStorage.getItem("pay3flow.otc.recovery.actor")) sessionStorage.setItem("pay3flow.otc.recovery.actor", saved.actor);
     } catch { /* Ignore malformed saved sessions. */ }
 
-    if (window.innerWidth <= 640) tab = "buy";
+    if (mobile) tab = "buy";
     mounted = true; syncLink(); let stopped = false, polling = false;
     const restoreVersion = accountVersion;
     void run(async () => {
@@ -325,7 +346,7 @@
     const balanceTimer = setInterval(() => { if (!stopped && session && !busy) void refreshBalances(); }, 20_000);
     const clock = setInterval(() => now = Date.now(), 1000);
     window.addEventListener("hashchange", restoreDirection); window.addEventListener("popstate", restoreDirection);
-    return () => { closeWalletDialog(); otcWalletDialog.set(null); stopped = true; mounted = false; accountVersion++; clearInterval(timer); clearInterval(balanceTimer); clearInterval(clock); media.removeEventListener("change", motionChanged); window.removeEventListener("hashchange", restoreDirection); window.removeEventListener("popstate", restoreDirection); };
+    return () => { closeWalletDialog(); otcWalletDialog.set(null); stopped = true; mounted = false; accountVersion++; clearInterval(timer); clearInterval(balanceTimer); clearInterval(clock); media.removeEventListener("change", motionChanged); viewport.removeEventListener("change", viewportChanged); window.removeEventListener("hashchange", restoreDirection); window.removeEventListener("popstate", restoreDirection); };
   });
 </script>
 <OtcOffers enabled={!!config?.public_offers_available} {direction} {session} {busy} bind:posting={offersBusy} onConnect={() => run(() => session ? verify("everscale") : connectAccount("everscale"))} onPublished={() => { tab = "trades"; }} let:ticket let:offers let:mine let:history={offerHistory} let:offerError let:onCancel>
@@ -342,7 +363,7 @@
     <OtcMarketChart slot="chart" {trades} publicOffers={config?.public_offers_available && (saleEnabled || !trades.length) ? offerHistory : null} />
     <svelte:fragment slot="book">
       <section class="activityCard" id="otc-activity" aria-label={say("Trade activity", "Активность сделок")}>
-        <div class="activityTabs" role="tablist" aria-label={say("Trade activity", "Активность сделок")} use:activityIndicator={`${tab}:${$locale}:${activeTrades.length}`} style:--activity-motion={`${motionDuration}ms`}>{#each ["trades", "buy", "sell", "orders", "history"] as item, index}<button type="button" role="tab" id={`otc-${item}-tab`} aria-selected={tab === item} tabindex={tab === item ? 0 : -1} aria-controls={`otc-${item}-content`} class={item === "trades" ? "desktopTab" : item === "buy" || item === "sell" ? "mobileTab" : ""} class:active={tab === item} use:hotkey={{ keys: `shift+${index + 1}`, allowInInputs: true }} on:keydown={navigateTab} on:click={() => setTab(item as typeof tab)}>{item === "trades" ? (config?.public_offers_available ? say("Orderbook", "Стакан") : say("Desk offers", "Предложения деска")) : item === "buy" ? say("Buy EVER", "Купить EVER") : item === "sell" ? say("Sell EVER", "Продать EVER") : item === "orders" ? (config?.public_offers_available ? say("My orders", "Мои заявки") : say("My trades", "Мои сделки")) : say("History", "История")}{#if item === "orders" && activeTrades.length + mine.filter(o => o.state === "open").length + p2pActiveCount}<span class="orderCount">{activeTrades.length + mine.filter(o => o.state === "open").length + p2pActiveCount}</span>{/if}</button>{/each}<span class="tabIndicator" aria-hidden="true"></span></div>
+        <div class="activityTabs" role="tablist" aria-label={say("Trade activity", "Активность сделок")} use:activityIndicator={`${tab}:${$locale}:${activeTrades.length}`} style:--activity-motion={`${motionDuration}ms`}>{#each visibleTabs as item, index}<button type="button" role="tab" id={`otc-${item}-tab`} aria-selected={tab === item} tabindex={tab === item ? 0 : -1} aria-controls={`otc-${item}-content`} class:active={tab === item} use:hotkey={{ keys: `shift+${index + 1}`, allowInInputs: true }} on:keydown={navigateTab} on:click={() => setTab(item)}>{item === "trades" ? (config?.public_offers_available ? say("Orderbook", "Стакан") : say("Desk offers", "Предложения деска")) : item === "buy" ? say("Buy EVER", "Купить EVER") : item === "sell" ? say("Sell EVER", "Продать EVER") : item === "orders" ? (config?.public_offers_available ? say("My orders", "Мои заявки") : say("My trades", "Мои сделки")) : say("History", "История")}{#if item === "orders" && activeTrades.length + mine.filter(o => o.state === "open").length + p2pActiveCount}<span class="orderCount">{activeTrades.length + mine.filter(o => o.state === "open").length + p2pActiveCount}</span>{/if}</button>{/each}<span class="tabIndicator" aria-hidden="true"></span></div>
         <OtcActivityContent activeKey={tab} duration={motionDuration}>
         <div class="activityContent" role="tabpanel" id={`otc-${tab}-content`} aria-labelledby={`otc-${tab}-tab`} tabindex="0">
           {#if tab === "trades" || tab === "buy" || tab === "sell"}
@@ -412,9 +433,6 @@
   .panelMeta { color: var(--color-text-faint); font-family: var(--font-mono); font-size: 12px; }
   .activityCard { display: flex; width: 100%; min-width: 0; flex-direction: column; border: 1px solid var(--color-border-strong); border-radius: var(--otc-card-radius, 15px); background: var(--exchange-card-bg); overflow: hidden; scroll-margin-top: 24px; }
   .activityTabs { position: relative; display: flex; flex: 0 0 auto; align-items: stretch; gap: 4px; margin: 16px var(--otc-panel-padding) 8px; padding: 4px; border-radius: 10px; background: var(--color-panel); box-shadow: inset 0 0 0 1px var(--color-border); }
-  .desktopTab { display: inline-flex; }
-  .mobileTab { display: none; }
-  @media (max-width: 640px) { .desktopTab { display: none; } .mobileTab { display: inline-flex; } }
   .activityTabs button { position: relative; z-index: 1; display: flex; flex: 1 1 0; min-width: 0; min-height: 38px; align-items: center; justify-content: center; gap: 8px; padding: 6px 10px; border-radius: 7px; color: var(--color-text-soft); font-size: 13px; line-height: 1.35; text-align: center; transition: color var(--activity-motion) ease; }
   .activityTabs button:hover { color: var(--color-text); }
   .activityTabs button.active { color: var(--color-text); font-weight: 650; }
