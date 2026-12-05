@@ -203,7 +203,6 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
   }
   async function publish() {
     if (!enabled || !session || !seller || posting || busy || linkingWallet || !valid) return;
-    if (!reviewing) { reviewing = true; error = ""; return; }
     key ||= crypto.randomUUID();
     const selectedAsset = stablecoinAssets.find(item => item.symbol === stablecoin && item.network === stablecoinNetwork);
     if (stablecoinNetwork !== "ethereum" && !selectedAsset) {
