@@ -223,7 +223,7 @@
 </section>
 
 <style>
-  .chatPanel { box-sizing:border-box; display:none; min-width:0; min-height:0; height:100%; grid-template-rows:auto auto minmax(0,1fr) auto; overflow:hidden; border:1px solid var(--color-border-strong); border-radius:18px; background:var(--color-paper); color:var(--color-text); }
+  .chatPanel { box-sizing:border-box; display:none; min-width:0; min-height:0; height:100%; grid-template-rows:auto minmax(0,1fr) auto; overflow:hidden; border:1px solid var(--color-border-strong); border-radius:18px; background:var(--color-paper); color:var(--color-text); }
   .chatPanel.visible { display:grid; }
   .chatHead { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:18px 18px 0; }
   .chatTitle { display:grid; min-width:0; gap:4px; }
