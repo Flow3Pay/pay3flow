@@ -325,7 +325,12 @@ async function connectSui(connectorId?: string): Promise<ExtraWallet> {
     .map(wallet => wallet as unknown as SuiWallet);
   const injected = injectedStandardWallet("sui:mainnet");
   if (injected && !wallets.some(wallet => wallet.name === injected.name)) wallets.push(injected as unknown as SuiWallet);
-  if (!wallets.length) throw new Error("Install a Sui wallet such as Slush or Trust Wallet, then retry");
+  if (!wallets.length) {
+    const trust = record((window as Window & { trustwallet?: unknown }).trustwallet);
+    throw new Error(trust
+      ? "Trust Wallet does not expose a Sui dApp provider in this browser. Open Pay3Flow in Slush or another Wallet Standard Sui wallet."
+      : "Install a Sui wallet such as Slush, then retry");
+  }
   const indexed = wallets.map((wallet, index) => ({ wallet, index }));
   const selected = selectWalletConnector(indexed.map(({ wallet, index }) => ({
     id: standardWalletId(wallet, index),
