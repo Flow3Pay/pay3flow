@@ -955,9 +955,26 @@
   .token.failed { border-color:var(--color-danger); }
   .rail { display:flex; align-items:center; justify-content:center; height:32px; background:transparent; }
   .rail img { width:32px; height:32px; object-fit:contain; }
-  .destination { display:grid; gap:5px; margin:14px 26px 0; padding:10px 12px; border:1px solid var(--color-border); border-radius:9px; background:var(--color-panel); }
-  .destination span { color:var(--color-text-soft); font-size:10px; }
-  .destinationRow { display:flex; align-items:center; gap:8px; }
+     .destination { display:flex; align-items:center; justify-content:space-between; gap:10px; margin:14px 26px 0; padding:10px 12px; border:1px solid var(--color-border); border-radius:9px; background:var(--color-panel); }
+   .destination span { color:var(--color-text-soft); font-size:10px; }
+   .destinationRow { display:flex; align-items:center; gap:8px; margin:0; }
+  .methodControls { position: relative; z-index: 4; display: flex; width: 100%; max-width: none; min-width: 0; align-items: stretch; justify-content: flex-start; gap: 0; overflow: hidden; border: 1px solid var(--exchange-asset-border, var(--color-border)); border-radius: 5px; background: var(--exchange-asset-bg, var(--color-panel)); }
+  .methodTrigger { display: flex; width: auto; min-width: 0; min-height: 44px; flex: 1 1 auto; align-items: center; gap: 7px; padding: 6px 8px 6px 6px; border: 0; border-radius: 0; background: transparent; text-align: left; }
+  .methodTrigger:hover { background: color-mix(in srgb, var(--exchange-asset-bg, var(--color-panel)) 80%, var(--color-paper)); }
+  .methodTrigger:focus-visible, .networkButton:focus-visible { outline: var(--focus-ring-width) solid var(--color-focus); outline-offset: calc(-1 * var(--focus-ring-width)); }
+  .methodAvatar { display: grid; width: 28px; height: 28px; flex: 0 0 auto; place-items: center; overflow: hidden; border-radius: 50%; }
+  .methodAvatar img { display: block; width: 20px; height: 20px; object-fit: contain; border-radius: 50%; }
+  .methodText { min-width: 0; }
+  .methodText strong { color: var(--color-text); font-size: 14px; font-weight: 650; line-height: 1.2; }
+  .methodTextAsset strong { font-weight: 850; }
+  .networkControl { position: relative; z-index: 6; display: flex; min-width: 0; flex: 0 1 auto; align-items: stretch; margin-top: 0; border-left: 1px solid var(--exchange-asset-border, var(--color-border)); }
+  .networkButton { display: inline-flex; min-width: 0; min-height: 44px; flex: 1 1 auto; align-items: center; gap: 7px; padding: 6px 8px; border: 0; border-radius: 0; background: transparent; color: var(--color-text-soft); text-align: left; }
+  .networkButton:hover { background: transparent; }
+  .networkDot { display: grid; width: 18px; height: 18px; flex: 0 0 auto; place-items: center; overflow: hidden; border-radius: 50%; }
+  .networkDot img { display: block; width: 100%; height: 100%; object-fit: contain; }
+  .networkCopy { display: flex; min-width: 0; align-items: center; gap: 4px; white-space: nowrap; }
+  .networkName { overflow: hidden; font-size: 12px; font-weight: 600; line-height: 1; text-overflow: ellipsis; }
+  .networkChevron { flex: 0 0 auto; color: var(--color-text-faint); }
   .destinationIcons { display:inline-flex; align-items:center; gap:4px; }
   .destinationIcons img { width:18px; height:18px; object-fit:contain; }
   .destinationRow code { min-width:0; flex:1 1 auto; overflow-wrap:anywhere; color:var(--color-text); font-family:var(--font-mono); font-size:10px; line-height:1.5; }
