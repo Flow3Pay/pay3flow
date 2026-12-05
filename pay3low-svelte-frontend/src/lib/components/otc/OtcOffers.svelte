@@ -8,7 +8,9 @@
   import { chainIdForNetwork, walletFamily } from "$lib/wallet-execution";
 import { fetchMarketPrices } from "$lib/exchange";
 import { otcNetworkAllowed } from "$lib/otc/p2p";
-  import { saleRate, offerDecimal, offerTotal, offerEver, offerUnits, offerFloored, balanceUnits, offerShortfall, marketUsdtPerEver, marketUsdPerEver, MAX_OFFER_EVER_UNITS, MAX_OFFER_USDT_UNITS, type PublicOffer as Offer, type OfferHistoryPoint, type SaleTicketState, type Stablecoin } from "$lib/otc/public-offers";
+  import { saleRate, offerDecimal, offerTotal, offerEver, offerUnits, offerFloored, balanceUnits, offerShortfall, marketUsdtPerEver, marketUsdPerEver, walletNetworkBalance, MAX_OFFER_EVER_UNITS, MAX_OFFER_USDT_UNITS, type PublicOffer as Offer, type OfferHistoryPoint, type SaleTicketState, type Stablecoin } from "$lib/otc/public-offers";
+  import { balanceInputValue, resolveWalletToken } from "$lib/token-catalog";
+  import { readExtraTokenBalance } from "$lib/wallet-multichain";
   export let session: Session | null;
   export let busy = false;
   export let onConnect: () => void;
@@ -87,18 +89,44 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
       minimum: network === "ethereum" ? "0" : entry.outgoing,
       fee: network === "ethereum" ? "0" : entry.fee?.outgoing || "0",
     }));
-  /** Only the leg the trader pays from their own wallet can be short: EVER when selling, USDT when buying. */
+  /** Only the leg the trader pays from their own wallet can be short: EVER when selling, the stablecoin when buying. */
   $: fundedLeg = direction === "sell" ? "ever" as const : "usdt" as const;
-  // Backend balance reads cover Everscale + Ethereum only. Other stablecoin networks
-  // must not inherit the Ethereum USDT warning.
   $: ethereumWallet = session?.wallets.find(wallet => wallet.chain === "ethereum")?.address || "";
+  // Every EVM network pays from the verified Ethereum account, so the backend
+  // row of the selected network is that payer's own balance. A non-EVM payment
+  // is signed by the booked address itself, so its balance is read from that
+  // address on the selected chain, not from the Ethereum rows.
+  $: stablecoinPaysFromEthereum = walletFamily(stablecoinNetwork) === "evm";
+  $: selectedNetworkBalance = walletNetworkBalance(balances, stablecoin, networkLabels[stablecoinNetwork] ?? stablecoinNetwork);
+  let payerBalance = "", payerBalanceKey = "";
+  $: {
+    const address = receivingAddress.trim();
+    const extra = fundedLeg === "usdt"
+      && !stablecoinPaysFromEthereum
+      && !!address
+      && isValidWalletAddress(stablecoinNetwork, address);
+    const key = extra ? `${stablecoinNetwork}:${stablecoin}:${address}` : "";
+    if (key !== payerBalanceKey) {
+      payerBalanceKey = key;
+      payerBalance = "";
+      if (key) {
+        const network = stablecoinNetwork, symbol = stablecoin;
+        void (async () => {
+          const token = await resolveWalletToken(network, symbol);
+          if (!token?.contract_address || payerBalanceKey !== key) return;
+          const balance = await readExtraTokenBalance(network, address, token.contract_address, token.decimals);
+          if (payerBalanceKey === key) payerBalance = balanceInputValue(balance, token.decimals) || "";
+        })();
+      }
+    }
+  }
   $: fundedBalance = fundedLeg === "ever"
     ? balances.find(balance => balance.symbol === "EVER" && balance.state === "ok")?.amount || ""
-    : stablecoinNetwork === "ethereum"
-      && !!ethereumWallet
-      && sameWalletAddress("evm", receivingAddress.trim(), ethereumWallet)
-      ? balances.find(balance => balance.symbol === stablecoin && balance.chain === "ethereum" && balance.state === "ok")?.amount || ""
-      : "";
+    : stablecoinPaysFromEthereum
+      ? !!ethereumWallet && sameWalletAddress("evm", receivingAddress.trim(), ethereumWallet)
+        ? selectedNetworkBalance
+        : ""
+      : payerBalance;
   $: shortfall = offerShortfall(
     fundedLeg === "ever" ? everUnits : usdtUnits,
     balanceUnits(fundedBalance, fundedLeg === "ever" ? 9 : 6),

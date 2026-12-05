@@ -26,7 +26,7 @@ export interface OfferHistoryPoint {
   terms: { direction: Direction; stablecoin?: Stablecoin; ever_amount: string; usdt_amount: string };
 }
 
-export { offerDecimal, offerTotal, offerEver, offerUnits, offerFloored, balanceUnits, offerShortfall, marketUsdtPerEver, marketUsdPerEver, everFromUsd, p2pFeeSplit, swapPayoutRows, MAX_OFFER_EVER_UNITS, MAX_OFFER_USDT_UNITS, saleRate, compareOfferRates } from "./offer-amount";
+export { offerDecimal, offerTotal, offerEver, offerUnits, offerFloored, balanceUnits, offerShortfall, marketUsdtPerEver, marketUsdPerEver, everFromUsd, p2pFeeSplit, swapPayoutRows, walletNetworkBalance, MAX_OFFER_EVER_UNITS, MAX_OFFER_USDT_UNITS, saleRate, compareOfferRates } from "./offer-amount";
 export type { SwapOption } from "./offer-amount";
 
 export const offerDirection = (offer: PublicOffer): Direction => offer.terms.direction || "sell";

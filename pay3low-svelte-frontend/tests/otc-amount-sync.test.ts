@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { offerTotal, offerEver, saleRate, marketUsdtPerEver } from "../src/lib/otc/offer-amount.ts";
+import { offerTotal, offerEver, saleRate, marketUsdtPerEver, walletNetworkBalance } from "../src/lib/otc/offer-amount.ts";
 import { sameWalletAddress } from "../src/lib/wallet-amount.ts";
 
 /** Mirror of the OTC ticket hint: convert one filled leg without writing the other. */
@@ -11,20 +11,25 @@ function conversionHints(everAmount: string, usdtAmount: string, rate: string) {
   };
 }
 
-/** Mirror of the funded USDT balance gate: Ethereum balances never apply to other networks. */
+/** Mirror of the funded stablecoin gate: EVM rows for the selected network, chain reads otherwise. */
 function fundedStablecoinBalance(args: {
   network: string;
+  networkLabel: string;
   receivingAddress: string;
   verifiedEthereum: string;
-  balances: Array<{ symbol: string; chain: string; state: string; amount: string | null }>;
+  balances: Array<{ symbol: string; network: string; state: string; amount: string | null }>;
   symbol: string;
+  payerBalance?: string;
 }) {
-  if (args.network !== "ethereum" || !args.verifiedEthereum) return "";
-  if (!sameWalletAddress("evm", args.receivingAddress.trim(), args.verifiedEthereum)) return "";
-  return args.balances.find(
-    (balance) => balance.symbol === args.symbol && balance.chain === "ethereum" && balance.state === "ok",
-  )?.amount || "";
+  if (!EVM_NETWORKS.has(args.network)) return args.payerBalance || "";
+  if (!args.verifiedEthereum || !sameWalletAddress("evm", args.receivingAddress.trim(), args.verifiedEthereum)) return "";
+  return walletNetworkBalance(args.balances, args.symbol, args.networkLabel);
 }
+
+const EVM_NETWORKS = new Set([
+  "ethereum", "gnosis", "arbitrum-one", "base", "polygon-pos", "avalanche-c",
+  "bnb-smart-chain", "optimism", "linea", "plasma", "ink", "sei",
+]);
 
 test("changing one amount only updates the opposite conversion hint", () => {
   const rate = marketUsdtPerEver(0.000837, 1.0054)!;
@@ -48,36 +53,40 @@ test("empty counterpart fields keep amounts independent of the market rate", () 
   assert.deepEqual(conversionHints("", "0.1", rate), { usdtApprox: "", everApprox: "100" });
 });
 
-test("USDT shortfall uses the Ethereum balance only on the Ethereum network", () => {
+test("a buy offer reads the stablecoin balance of the selected network", () => {
   const balances = [
-    { symbol: "USDT", chain: "ethereum", state: "ok", amount: "2" },
-    { symbol: "EVER", chain: "everscale", state: "ok", amount: "1000" },
+    { symbol: "USDT", network: "Ethereum", state: "ok", amount: "900" },
+    { symbol: "USDT", network: "BNB Smart Chain", state: "ok", amount: "5" },
+    { symbol: "EVER", network: "Everscale", state: "ok", amount: "1000" },
   ];
   const eth = `0x${"a".repeat(40)}`;
   assert.equal(
     fundedStablecoinBalance({
-      network: "ethereum",
+      network: "bnb-smart-chain",
+      networkLabel: "BNB Smart Chain",
       receivingAddress: eth,
       verifiedEthereum: eth,
       balances,
       symbol: "USDT",
     }),
-    "2",
-  );
-  assert.equal(
-    fundedStablecoinBalance({
-      network: "near",
-      receivingAddress: "alice.near",
-      verifiedEthereum: eth,
-      balances,
-      symbol: "USDT",
-    }),
-    "",
-    "NEAR offers must not inherit the Ethereum USDT balance warning",
+    "5",
+    "the selected EVM network is judged on its own row",
   );
   assert.equal(
     fundedStablecoinBalance({
       network: "ethereum",
+      networkLabel: "Ethereum",
+      receivingAddress: eth,
+      verifiedEthereum: eth,
+      balances,
+      symbol: "USDT",
+    }),
+    "900",
+  );
+  assert.equal(
+    fundedStablecoinBalance({
+      network: "ethereum",
+      networkLabel: "Ethereum",
       receivingAddress: `0x${"b".repeat(40)}`,
       verifiedEthereum: eth,
       balances,
@@ -85,5 +94,29 @@ test("USDT shortfall uses the Ethereum balance only on the Ethereum network", ()
     }),
     "",
     "a hand-typed paying address is not judged against the verified wallet",
+  );
+  assert.equal(
+    fundedStablecoinBalance({
+      network: "solana",
+      networkLabel: "Solana",
+      receivingAddress: "T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb",
+      verifiedEthereum: eth,
+      balances,
+      symbol: "USDT",
+    }),
+    "",
+    "a non-EVM payer uses the balance read from its own address",
+  );
+  assert.equal(
+    fundedStablecoinBalance({
+      network: "solana",
+      networkLabel: "Solana",
+      receivingAddress: "T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb",
+      verifiedEthereum: eth,
+      balances,
+      symbol: "USDT",
+      payerBalance: "2",
+    }),
+    "2",
   );
 });

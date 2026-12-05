@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 
 const ever = `0:${"a".repeat(64)}`, eth = `0x${"b".repeat(40)}`;
-async function setup(page: Page, options: { signedIn?: boolean; lostResponse?: boolean; verifiedEthereum?: boolean; cancelledReplay?: boolean; failPublicRefresh?: boolean; failPrivateRefresh?: boolean; deals?: any[]; balances?: { ever?: string | null; usdt?: string | null; state?: "ok" | "unverified" | "unavailable"; fail?: boolean }; destinationAssets?: any[]; minStablecoinAmount?: string } = {}) {
+async function setup(page: Page, options: { signedIn?: boolean; lostResponse?: boolean; verifiedEthereum?: boolean; cancelledReplay?: boolean; failPublicRefresh?: boolean; failPrivateRefresh?: boolean; deals?: any[]; balances?: { ever?: string | null; usdt?: string | null; state?: "ok" | "unverified" | "unavailable"; fail?: boolean; networks?: Array<{ symbol: "USDT" | "USDC"; network: string; amount: string | null; state?: "ok" | "unverified" | "unavailable" }> }; destinationAssets?: any[]; minStablecoinAmount?: string } = {}) {
   const session = { token: "seller-token", actor: "https://relay.example/actors/seller", desk: false, expires_at: "2099-01-01T00:00:00Z", signing_wallet: { chain: "everscale", address: ever }, wallets: [{ chain: "everscale", address: ever, verified_at: new Date().toISOString() }] };
   if (options.verifiedEthereum) session.wallets.push({chain:"ethereum",address:eth,verified_at:new Date().toISOString()});
   const calls: { path: string; method: string; body: any; key: string | undefined }[] = [];
@@ -54,7 +54,13 @@ async function setup(page: Page, options: { signedIn?: boolean; lostResponse?: b
           chain: symbol === "EVER" ? "everscale" : "ethereum", symbol, network: symbol === "EVER" ? "Everscale" : "Ethereum",
           amount: amount ?? null, state: wallet?.state ?? (amount === undefined ? "unavailable" : "ok"),
         });
-        response = { balances: [leg("EVER", wallet?.ever), leg("USDT", wallet?.usdt)] };
+        const networks = (wallet?.networks ?? []).map(row => ({
+          chain: "wallet", symbol: row.symbol, network: row.network,
+          amount: row.amount, state: row.state ?? (row.amount === null ? "unavailable" : "ok"),
+        }));
+        const rows = [leg("EVER", wallet?.ever)];
+        if (!networks.some(row => row.symbol === "USDT" && row.network === "Ethereum")) rows.push(leg("USDT", wallet?.usdt));
+        response = { balances: [...rows, ...networks] };
       }
     }
     else if (path === "/config") response = { enabled: false, available: false, public_offers_available: true, public_offer_directions: ["buy","sell"], p2p_available: !!options.deals, wallet_login_available: true, wallet_login_chains: ["everscale", "ethereum"], demo: false, desk: "", desk_name: "", ever_resource: "", usdt_resource: "" };
@@ -639,6 +645,37 @@ test("a buy offer warns on the USDT total and only for the verified paying walle
   await expect(warning).toHaveAttribute("data-tooltip", /Not enough USDT in your wallet — available 2 USDT/);
   await openOfferSettings(page);
   await page.getByTestId("otc-offer-recipient").fill(`0x${"c".repeat(40)}`);
+  await expect(warning).toHaveCount(0);
+});
+
+test("buying EVER checks the selected network balance and its Max fills it", async ({ page }) => {
+  await setup(page, {
+    signedIn: true,
+    verifiedEthereum: true,
+    destinationAssets: [
+      { symbol: "USDT", network: "ethereum", asset_id: "eth-usdt" },
+      { symbol: "USDT", network: "bnb-smart-chain", asset_id: "bsc-usdt" },
+    ],
+    balances: {
+      ever: "1000", usdt: "900",
+      networks: [{ symbol: "USDT", network: "BNB Smart Chain", amount: "2" }],
+    },
+  });
+  await page.locator(".sideTabs").getByRole("button", { name: "Buy EVER", exact: true }).click();
+  await page.getByTestId("otc-offer-ever").fill("100");
+  await page.getByTestId("otc-offer-usdt").fill("300");
+  await expect(page.getByTestId("otc-shortfall-warning")).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Select recipient network: Ethereum (ERC-20)", exact: true }).click();
+  await page.getByRole("dialog", { name: "Choose USDT network" }).getByRole("option").filter({ hasText: "BNB Smart Chain" }).click();
+
+  const warning = page.getByTestId("otc-shortfall-warning");
+  await expect(warning).toHaveCount(1);
+  await expect(page.locator("#otc-receive")).toHaveClass(/shortfall/);
+  await expect(warning).toHaveAttribute("data-tooltip", /Not enough USDT in your wallet — available 2 USDT/);
+
+  await page.getByTestId("otc-stablecoin-max").click();
+  await expect(page.getByTestId("otc-offer-usdt")).toHaveValue("2");
   await expect(warning).toHaveCount(0);
 });
 

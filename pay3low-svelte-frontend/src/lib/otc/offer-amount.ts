@@ -101,6 +101,19 @@ export function offerEver(usdt: string, price: string): { amount: string; rounde
   return {amount:decimal((numerator/denominator).toString(),9),rounded:numerator%denominator!==0n};
 }
 
+/** Displayed balance of a wallet row for the selected network; empty unless that read succeeded. */
+export function walletNetworkBalance(
+  balances: Array<{ symbol: string; network: string; state: string; amount: string | null }>,
+  symbol: string,
+  networkLabel: string,
+): string {
+  return balances.find((balance) =>
+    balance.symbol === symbol
+    && balance.network === networkLabel
+    && balance.state === "ok"
+  )?.amount || "";
+}
+
 /** One stablecoin delivery network and its NEAR Intents floor and fixed fee. */
 export interface SwapOption {
   network: string;

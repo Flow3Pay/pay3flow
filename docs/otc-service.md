@@ -29,7 +29,14 @@ Buy/Sell amount and Total to pay/receive labels. Both the unit price and total U
 EVER amount calculates the total with integer arithmetic, rounded down to six
 USDT decimals with an explicit hint. With a price set, either amount can be edited: a USDT budget computes EVER
 rounded down to nine decimals, and an EVER quantity computes USDT rounded down
-to six. Without a manually entered price, entering both amounts derives the rate. Decimal commas and surrounding whitespace normalize before submission.
+to six. Without a manually entered price, entering both amounts derives the rate. Decimal commas and surrounding whitespace normalize before submission. The ≈ buttons beside the USD toggle and below the total fill the empty leg from the other amount at the market rate.
+
+On a buy offer the total is compared with the wallet balance read for the
+selected stablecoin network, and an amount above it shows the same non-blocking
+warning as a sale's EVER leg. EVM networks use the verified Ethereum account's
+row for that network; a non-EVM paying address is read on its own chain. The Max
+button beside the stablecoin total fills that network's balance, while the sale
+Max fills the EVER balance. Publication still requires no token inventory.
 The disabled button explains the missing or invalid field. The review shows the
 exact canonical amounts and addresses before publication, explicitly marked as
 not yet published. The Publish button performs the write. The returned open

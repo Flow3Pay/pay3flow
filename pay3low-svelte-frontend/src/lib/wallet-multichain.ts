@@ -2,6 +2,7 @@ import { env } from "$env/dynamic/public";
 import type { RouteExecutionAction } from "$lib/exchange";
 import { Buffer } from "buffer";
 import { selectWalletConnector, walletConnectorId } from "./wallet-connector-choice";
+import { atomicToDecimal } from "./wallet-amount";
 
 type Hex = `0x${string}`;
 type AddressLike = { toBase58(): string };
@@ -619,6 +620,48 @@ export async function hasExtraExecutionFunds(action: Extract<RouteExecutionActio
   }
   const jetton = await tonJettonBalance(wallet.address, tokenContract);
   return jetton.amount >= required && Boolean(jetton.walletAddress);
+}
+
+/**
+ * Token balance an address holds on a non-EVM network, read from the public RPC
+ * rather than a connected provider, so an offer can be checked before signing.
+ * Returns null when the network or token cannot be read.
+ */
+export async function readExtraTokenBalance(
+  network: string,
+  address: string,
+  contract: string,
+  decimals: number,
+): Promise<string | null> {
+  try {
+    if (network === "solana") {
+      const [{ PublicKey }, spl, connection] = await Promise.all([
+        import("@solana/web3.js"), import("@solana/spl-token"), getSolanaConnection(),
+      ]);
+      const account = await spl.getAssociatedTokenAddress(new PublicKey(contract), new PublicKey(address));
+      try {
+        const { amount } = await spl.getAccount(connection, account);
+        return atomicToDecimal(amount.toString(), decimals);
+      } catch (error) {
+        if (error instanceof spl.TokenAccountNotFoundError) return "0";
+        throw error;
+      }
+    }
+    if (network === "sui") {
+      const client = await getSuiClient();
+      const balance = await client.getBalance({ owner: address, coinType: contract });
+      return atomicToDecimal(balance.totalBalance, decimals);
+    }
+    if (network === "aptos") {
+      return atomicToDecimal((await getAptosStoreBalance(address, contract)).toString(), decimals);
+    }
+    if (network === "ton") {
+      return atomicToDecimal((await tonJettonBalance(address, contract)).amount.toString(), decimals);
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 function memoCell(text: string, beginCell: (typeof import("@ton/core"))["beginCell"]) {
