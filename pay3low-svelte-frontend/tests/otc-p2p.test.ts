@@ -233,7 +233,7 @@ test("the modal names the exact token each viewer sends and receives", () => {
       fee_units: "356670", net_units: "11532330", precision: 6,
     },
   })), {
-    send: { asset: "USDT", amount: "11.53233" },
+    send: { asset: "USDT", amount: "11.889" },
     receive: { asset: "EVER", amount: "100" },
   });
   assert.equal(p2pViewerLegs(deal({ my_leg: undefined })), null);

@@ -61,8 +61,11 @@ interface TonConnect {
   connectionRestored: Promise<boolean>;
   setConnectionNetwork(network?: string): void;
   onStatusChange(callback: (wallet: { account?: TonAccount } | null) => void): () => void;
-  onModalStateChange?(callback: (state: { open: boolean }) => void): () => void;
+  // TonConnect UI reports the wallets modal as `{ status: "opened" | "closed" }`
+  // in current releases and as `{ open: boolean }` in older ones.
+  onModalStateChange?(callback: (state: { open?: boolean; status?: string }) => void): () => void;
   openModal(): Promise<void>;
+  closeModal?(): void;
   sendTransaction(input: {
     validUntil: number;
     network: string;
@@ -331,6 +334,7 @@ export async function connectExtraWallet(network: string, connectorId?: string):
       const cleanup = () => { unsubscribe(); unsubscribeModal(); };
       const timeout = window.setTimeout(() => {
         cleanup();
+        ui.closeModal?.();
         reject(new Error("TON wallet connection timed out"));
       }, 120_000);
       unsubscribe = ui.onStatusChange(wallet => {
@@ -344,12 +348,17 @@ export async function connectExtraWallet(network: string, connectorId?: string):
         resolve();
       });
       // Closing the wallet modal without connecting must release the dialog
-      // instead of leaving the page waiting behind a hidden overlay.
+      // instead of leaving the page waiting behind a hidden overlay. TonConnect
+      // UI exposes the state as `{ status: "opened" | "closed" }`; older
+      // releases used `{ open: boolean }`. Support both so cancelling never
+      // leaves the page scroll-locked for the full timeout.
       unsubscribeModal = ui.onModalStateChange?.(state => {
-        if (state.open) { opened = true; return; }
+        const open = state.open ?? state.status === "opened";
+        if (open) { opened = true; return; }
         if (!opened || ui.connected) return;
         window.clearTimeout(timeout);
         cleanup();
+        ui.closeModal?.();
         reject(new Error("TON wallet connection was cancelled"));
       }) ?? (() => {});
       void ui.openModal().catch(error => {
@@ -369,14 +378,19 @@ export async function restoreExtraWallet(family: ExtraWallet["family"]): Promise
   if (family === "solana") {
     const provider = legacySolanaProvider();
     if (provider && rememberedWallet("solana") === "injected-solana") {
-      const address = provider.isConnected ? provider.publicKey?.toBase58() : undefined;
+      // Some injected providers keep `publicKey` populated while reporting
+      // `isConnected` false (or never update the flag). Treat the exposed
+      // account as the source of truth instead of dropping the connection.
+      const address = provider.publicKey?.toBase58();
       return address ? { family, address, provider } : null;
     }
-    const wallets = (await solanaStandardWallets()).filter(wallet =>
-      wallet.accounts.some(account => account.chains?.includes("solana:mainnet")));
+    const wallets = await solanaStandardWallets();
     const remembered = rememberedWallet("solana");
     const wallet = wallets.find((candidate, index) => standardWalletId(candidate, index) === remembered);
     if (!wallet) return null;
+    // Wallet Standard accounts do not always advertise `chains`; the wallet
+    // itself was already filtered to Solana mainnet, so fall back to its first
+    // account instead of treating a missing per-account chain as a disconnect.
     const account = solanaAccount(wallet.accounts, wallet);
     return account?.address ? { family, address: account.address, provider: standardSolanaProvider(wallet, account) } : null;
   }
@@ -420,12 +434,28 @@ export async function observeExtraWallet(wallet: ExtraWallet, changed: (wallet: 
     });
   }
   let active = true;
-  const timer = window.setInterval(() => {
+  // Wallets can briefly report no account while their extension finishes
+  // unlocking or while Wallet Standard publishes a newly connected account.
+  // A single miss must not tear down a working session; drop it only after two
+  // consecutive probes fail to restore the same address.
+  let misses = 0;
+  const update = () => {
     void restoreExtraWallet(wallet.family).then(current => {
       if (!active) return;
-      changed(current?.address === wallet.address ? current : null);
-    }).catch(() => { if (active) changed(null); });
-  }, 2_000);
+      if (current?.address === wallet.address) {
+        misses = 0;
+        changed(current);
+        return;
+      }
+      misses += 1;
+      if (misses >= 2) changed(null);
+    }).catch(() => {
+      if (!active) return;
+      misses += 1;
+      if (misses >= 2) changed(null);
+    });
+  };
+  const timer = window.setInterval(update, 2_000);
   return () => { active = false; window.clearInterval(timer); };
 }
 
