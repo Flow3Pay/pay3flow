@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ru" data-theme="light">
+<html lang="ru" data-theme="dark">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -15,7 +15,7 @@
         savedTheme = localStorage.getItem("pay3flow-theme");
       } catch (_) {}
       if (savedTheme === "light" || savedTheme === "dark") root.dataset.themeManual = "true";
-      root.dataset.theme = root.dataset.themeManual ? savedTheme : systemTheme.matches ? "dark" : "light";
+      root.dataset.theme = root.dataset.themeManual ? savedTheme : "dark";
       systemTheme.addEventListener("change", (event) => {
         if (!root.dataset.themeManual) root.dataset.theme = event.matches ? "dark" : "light";
       });
