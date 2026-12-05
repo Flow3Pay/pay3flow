@@ -34,7 +34,7 @@
   $: sourceHost = host(venue.url);
   function host(url: string) { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; } }
   function format(value: number | null | undefined, digits = 0) { return value == null ? '—' : value.toLocaleString($locale, { maximumFractionDigits: digits }); }
-  function date(value: string, time = false) { return new Date(value).toLocaleString($locale, { day: 'numeric', month: 'short', ...(time ? { hour: '2-digit', minute: '2-digit' } : { year: 'numeric' }), timeZone: 'UTC' }); }
+  function date(value: string, time = false) { return new Date(value).toLocaleString($locale, { day: 'numeric', month: 'short', ...(time ? { hour: '2-digit', minute: '2-digit', hour12: false } : { year: 'numeric' }), timeZone: 'UTC' }); }
   async function loadStatistics() {
     statsController?.abort();
     const current = new AbortController(); statsController = current;

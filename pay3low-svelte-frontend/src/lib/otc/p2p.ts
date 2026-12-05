@@ -233,11 +233,12 @@ export interface P2pViewerLegs {
 /** The exact token amounts this viewer sends and receives in the deal. */
 export function p2pViewerLegs(deal: P2pDeal): P2pViewerLegs | null {
   if (!deal.my_leg) return null;
+  const totalUsdtAmount = deal.terms.usdt_amount;
   const netAmount = deal.fee_policy
     ? p2pFormatUnits(deal.fee_policy.net_units, deal.fee_policy.precision)
-    : deal.terms.usdt_amount;
+    : totalUsdtAmount;
   const send = deal.my_leg === "payment"
-    ? { asset: p2pLegAsset("payment", deal.terms.stablecoin), amount: netAmount }
+    ? { asset: p2pLegAsset("payment", deal.terms.stablecoin), amount: totalUsdtAmount }
     : { asset: p2pLegAsset("payout"), amount: deal.terms.ever_amount };
   const receive = deal.my_leg === "payment"
     ? { asset: p2pLegAsset("payout"), amount: deal.terms.ever_amount }

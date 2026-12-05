@@ -691,7 +691,7 @@
     </div>
     {#if deal.expires_at && p2pActive(deal)}
       <p class="dealDeadline" data-testid="otc-p2p-deadline">
-        {say("Open for 24 hours, closes", "Открыта 24 часа, закроется")} {new Date(deal.expires_at).toLocaleString($locale === "ru" ? "ru-RU" : "en-US")}
+        {say("Open for 24 hours, closes", "Открыта 24 часа, закроется")} {new Date(deal.expires_at).toLocaleString($locale === "ru" ? "ru-RU" : "en-US", { hour12: false })}
       </p>
     {/if}
 
@@ -719,7 +719,7 @@
     <div class="flow" class:active={flowActive} class:done={paymentDone && payoutDone}>
       <span class="token usdt" class:done={paymentDone} class:active={p2pLegActive(deal, "payment")} class:failed={p2pLegFailed(deal, "payment")}>
         <img src={deal.terms.stablecoin === "USDC" ? "/icons/assets/usdc.png" : "/icons/assets/usdt.png"} alt="" width="24" height="24" />
-        <b>{netAmount}</b>
+        <b>{deal.terms.usdt_amount}</b>
       </span>
       <span class="rail" aria-hidden="true"><img src="/icons/assets/p2p-flow-icon.png" alt="" width="32" height="32" /></span>
       <span class="token ever" class:done={payoutDone} class:active={p2pLegActive(deal, "payout")} class:failed={p2pLegFailed(deal, "payout")}>
@@ -765,7 +765,7 @@
               <small>{say("Route fee", "Комиссия маршрута")}: {feeAttempt.instructions.expected_fee.amount} {feeAttempt.instructions.expected_fee.asset}</small>
             {/if}
             {#if feeAttempt.instructions.quote_expires_at}
-              <small>{say("Quote expires", "Котировка действует до")}: {new Date(feeAttempt.instructions.quote_expires_at).toLocaleString($locale === "ru" ? "ru-RU" : "en-US")}</small>
+              <small>{say("Quote expires", "Котировка действует до")}: {new Date(feeAttempt.instructions.quote_expires_at).toLocaleString($locale === "ru" ? "ru-RU" : "en-US", { hour12: false })}</small>
             {/if}
           {:else}
             <small>{`USDT, ${outputNetwork}`}</small>
@@ -844,7 +844,7 @@
         {#if intentQuote.instructions.slippage_bps !== undefined}
           <small>{say("Maximum slippage", "Максимальное проскальзывание")}: {(intentQuote.instructions.slippage_bps / 100).toFixed(2)}%</small>
         {/if}
-        <small>{say("Quote expires", "Котировка действует до")}: {new Date(intentQuote.instructions.quote_expires_at || "").toLocaleString($locale === "ru" ? "ru-RU" : "en-US")}</small>
+        <small>{say("Quote expires", "Котировка действует до")}: {new Date(intentQuote.instructions.quote_expires_at || "").toLocaleString($locale === "ru" ? "ru-RU" : "en-US", { hour12: false })}</small>
         {#if intentQuote.instructions.deposit_memo}
           <small>{say("Required payment memo", "Обязательное сообщение платежа")}: <code>{intentQuote.instructions.deposit_memo}</code></small>
         {/if}
@@ -861,7 +861,7 @@
     {#if directPaymentAttempt && actionKind === "payment"}
       <section class="routeQuote" aria-label={say("Direct payment review", "Проверка прямого платежа")} data-testid="otc-direct-payment-review">
         <strong>{say("Direct payment", "Прямой платёж")}</strong>
-                 <p>{netAmount} {deal.terms.stablecoin || "USDT"}, {outputNetwork}</p>
+                 <p>{deal.terms.usdt_amount} {deal.terms.stablecoin || "USDT"}, {outputNetwork}</p>
         <small>{say("Seller receives", "Продавец получает")}: <code>{directPaymentAttempt.instructions.leg.recipient}</code></small>
         {#if directPaymentAttempt.instructions.fee_preflight}
           <strong>{say("Service-fee route estimate", "Расчёт маршрута комиссии")}</strong>
@@ -921,7 +921,7 @@
   .chatBadge { position:absolute; top:-6px; right:-6px; min-width:16px; height:16px; padding:0 4px; border-radius:999px; background:var(--color-danger,#d64545); color:#fff; font-size:10px; font-weight:700; line-height:16px; text-align:center; box-shadow:0 2px 6px #0004; }
   .chatButton:hover { border-color:var(--color-border-strong); color:var(--color-text); }
   .chatButton:focus-visible { outline:var(--focus-ring-width) solid var(--color-focus); outline-offset:2px; }
-  .dealMeta { display:flex; align-items:center; gap:8px; margin:10px 26px 0; }
+     .dealMeta { display:flex; align-items:center; gap:8px; margin:10px 20px 0; }
   .dealId { display:flex; min-width:0; flex:1 1 auto; align-items:baseline; gap:7px; }
   .dealId small { flex:0 0 auto; color:var(--color-text-faint); font-size:9px; font-weight:650; letter-spacing:.04em; text-transform:uppercase; }
   .dealId code { overflow:hidden; color:var(--color-text-soft); font-family:var(--font-mono); font-size:10px; text-overflow:ellipsis; white-space:nowrap; }
