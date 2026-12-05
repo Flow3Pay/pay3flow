@@ -184,7 +184,7 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
   {@const taker = level.own ? "own" : offerDirection(level.offer) === "sell" ? "buy" : "sell"}
   {@const token = offerStablecoin(level.offer)}
   <div class="obRow" class:own={level.own} data-testid={testId} title={`${offerOwner(level.offer)} · ${formatEver(level.amount, numberLocale)} EVER → ${formatEver(level.offer.terms.usdt_amount, numberLocale)} ${token}`}>
-    <span class="obOwner"><img class="obAvatar" src={avatar(level.offer)} alt="" width="18" height="18" /><code>{offerOwner(level.offer).slice(0, 4)}…{offerOwner(level.offer).slice(-3)}</code>{#if level.own}<span class="ownBadge">{say("You", "Вы")}</span>{/if}</span>
+    <span class="obOwner"><img class="obAvatar" src={avatar(level.offer)} alt="" width="18" height="18" /><code>{offerOwner(level.offer).slice(0, 4)}…</code>{#if level.own}<span class="ownBadge">{say("You", "Вы")}</span>{/if}</span>
     <span class="obPrice"><b data-testid="otc-book-price">{formatPrice(level.price, numberLocale)}</b><small>{token}</small></span>
     <span class="obAmount">{formatEver(level.amount, numberLocale)}</span>
     <span class="obTotal">{formatEver(level.total, numberLocale)}<small>{token}</small></span>
@@ -216,7 +216,7 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
           <span class="rowPrice" data-testid="otc-book-price">{saleRate(offer.terms.ever_amount,offer.terms.usdt_amount)}</span>
           <span class="rowAmount">{offer.terms.ever_amount}<small>EVER</small></span>
           <span class="rowTotal">{offer.terms.usdt_amount}<small>{token}</small></span>
-          <span class="rowOwner"><img class="obAvatar" src={avatar(offer)} alt="" width="16" height="16" /><code title={offerOwner(offer)}>{offerOwner(offer).slice(0,4)}…{offerOwner(offer).slice(-3)}</code>{#if isOwn}<span class="ownTag">{say("You", "Вы")}</span>{/if}</span>
+          <span class="rowOwner"><img class="obAvatar" src={avatar(offer)} alt="" width="16" height="16" /><code title={offerOwner(offer)}>{offerOwner(offer).slice(0,4)}…</code>{#if isOwn}<span class="ownTag">{say("You", "Вы")}</span>{/if}</span>
           <svg class="rowChevron" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m6 3 5 5-5 5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </button>
       {/each}

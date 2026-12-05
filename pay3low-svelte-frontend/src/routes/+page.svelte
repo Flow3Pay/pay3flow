@@ -86,7 +86,7 @@
 </script>
 
 <svelte:head>
-  <title>{otcActive ? "Pay3Flow — OTC" : copy.title}</title>
+  <title>{otcActive ? "Buy & Sell GNK OTC | Gonka Trading on HEX Exchange, HEX Exchange by HOT Labs | Cross-Chain Swaps & GNK" : copy.title}</title>
   <meta name="description" content={copy.description} />
   <link rel="canonical" href={SITE_URL} />
   <meta property="og:type" content="website" />
