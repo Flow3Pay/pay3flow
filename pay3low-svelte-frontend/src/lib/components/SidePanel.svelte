@@ -172,7 +172,7 @@
               {#if route.route_fees?.length || route.quote_expires_at}
                 <span class="routeQuoteMeta">
                   {#if route.route_fees?.length}Fee {route.route_fees.map((fee) => `${fee.amount} ${fee.asset}`).join(" + ")}{/if}
-                  {#if route.quote_expires_at} · Quote expires {new Date(route.quote_expires_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}{/if}
+                  {#if route.quote_expires_at}, Quote expires {new Date(route.quote_expires_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false })}{/if}
                 </span>
               {/if}
               </div>

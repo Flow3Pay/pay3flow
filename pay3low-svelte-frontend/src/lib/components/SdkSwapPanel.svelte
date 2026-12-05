@@ -134,7 +134,7 @@
     {#if !prepared}<button type="button" class="primary" disabled={!service || busy || !recipient.trim() || !state.ready} on:click={prepare}>{busy ? copy("Preparing…") : copy("Swap {from} for {to}", { from: fromSymbol, to: toSymbol })}</button>
     {:else}
       <p>{copy("Recipient")} · {recipient}</p>
-      <p>{copy("Quote expires")} · {new Date(prepared.expiresAt).toLocaleTimeString($locale)}</p>
+      <p>{copy("Quote expires")}, {new Date(prepared.expiresAt).toLocaleTimeString($locale, { hour: "2-digit", minute: "2-digit", hour12: false })}</p>
       {#if manualDeposit && state.depositAddress}
         <p>{copy("Send {amount} {asset} to the deposit address", { amount: input.amount, asset: fromSymbol })}</p>
         <code data-testid="swap-deposit-address">{state.depositAddress}</code>

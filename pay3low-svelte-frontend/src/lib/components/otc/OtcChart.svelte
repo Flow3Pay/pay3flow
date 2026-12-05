@@ -48,7 +48,7 @@
     hovered = Math.max(0, Math.min(candles.length - 1, Math.floor((svgX - left) / step)));
   }
   function dateLabel(time: number) {
-    return new Date(time).toLocaleString($locale === "ru" ? "ru-RU" : "en-GB", range === "1D" ? { hour: "2-digit", minute: "2-digit", timeZone: "UTC" } : { day: "numeric", month: "short", timeZone: "UTC" });
+    return new Date(time).toLocaleString($locale === "ru" ? "ru-RU" : "en-GB", range === "1D" ? { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "UTC" } : { day: "numeric", month: "short", timeZone: "UTC" });
   }
   function fullDateLabel(time: number) {
     return new Date(time).toLocaleString({ en: "en-GB", ru: "ru-RU", hy: "hy-AM" }[$locale], { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false, timeZone: "UTC" });

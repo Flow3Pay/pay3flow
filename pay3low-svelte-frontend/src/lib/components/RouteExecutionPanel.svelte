@@ -72,7 +72,7 @@
     return value.length > 18 ? `${value.slice(0, 8)}…${value.slice(-6)}` : value;
   }
   function quoteExpiry(value: string) {
-    return new Date(value).toLocaleTimeString($locale, { hour: "2-digit", minute: "2-digit" });
+    return new Date(value).toLocaleTimeString($locale, { hour: "2-digit", minute: "2-digit", hour12: false });
   }
   function executionOwner(): string {
     if (!ownerId) ownerId = getAnonymousUserId() ?? crypto.randomUUID();

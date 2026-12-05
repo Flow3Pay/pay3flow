@@ -174,7 +174,7 @@ approved release.
       <section class="results" aria-live="polite">
         <div class="resultsHeading">
           <div><span class="eyebrow">{response.asset} / USDT</span><h2>{response.opportunities.length} {russian ? "возможностей" : armenian ? "հնարավորություն" : "opportunities"}</h2></div>
-          <span class="asOf">{new Date(response.searched_at).toLocaleTimeString()}</span>
+          <span class="asOf">{new Date(response.searched_at).toLocaleTimeString($locale === "ru" ? "ru-RU" : "en-US", { hour: "2-digit", minute: "2-digit", hour12: false })}</span>
         </div>
         {#if response.opportunities.length}
           <div class="tableWrap">

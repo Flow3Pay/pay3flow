@@ -139,7 +139,6 @@
         <small>{p2pShortAddress(deal.counterparty_ever || "")}</small>
       </div>
     </header>
-    <p class="chatPrivacy">{say("Encrypted at rest. Support can review messages when investigating a report.", "Сообщения зашифрованы при хранении. Поддержка может прочитать их при разборе жалобы.")}</p>
     <div class="chatMessages" bind:this={viewport} aria-live="polite" data-testid="otc-p2p-chat-messages">
       {#if !messages.length && connected}
         <p class="chatEmpty">{say("Start the conversation", "Начните переписку")}</p>
@@ -151,7 +150,7 @@
           <div class="messageBubble">
             <small>{own ? say("You", "Вы") : p2pShortAddress(deal.counterparty_ever || "")}</small>
             <p>{message.content}</p>
-            <time>{new Date(message.created_at).toLocaleTimeString($locale === "ru" ? "ru-RU" : "en-US", { hour: "2-digit", minute: "2-digit" })}</time>
+            <time>{new Date(message.created_at).toLocaleTimeString($locale === "ru" ? "ru-RU" : "en-US", { hour: "2-digit", minute: "2-digit", hour12: false })}</time>
           </div>
         </div>
       {/each}

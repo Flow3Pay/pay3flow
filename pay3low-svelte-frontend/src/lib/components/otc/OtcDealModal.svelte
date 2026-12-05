@@ -673,7 +673,7 @@
     <div class="dealHead">
       <div class="dealAmount">
         <strong>{deal.terms.ever_amount}</strong><small>EVER</small>
-        <span>·</span>
+        <span>/</span>
         <strong>{deal.terms.usdt_amount}</strong><small>{deal.terms.stablecoin || "USDT"}</small>
       </div>
       <div class="dealActions">
@@ -691,7 +691,7 @@
     </div>
     {#if deal.expires_at && p2pActive(deal)}
       <p class="dealDeadline" data-testid="otc-p2p-deadline">
-        {say("Open for 24 hours · closes", "Открыта 24 часа · закроется")} {new Date(deal.expires_at).toLocaleString($locale === "ru" ? "ru-RU" : "en-US")}
+        {say("Open for 24 hours, closes", "Открыта 24 часа, закроется")} {new Date(deal.expires_at).toLocaleString($locale === "ru" ? "ru-RU" : "en-US")}
       </p>
     {/if}
 
@@ -728,9 +728,12 @@
       </span>
     </div>
     <div class="destination" data-testid="otc-stablecoin-destination">
-      <span>{say(`${deal.terms.stablecoin || "USDT"} recipient · ${outputNetwork}`, `Получатель ${deal.terms.stablecoin || "USDT"} · ${outputNetwork}`)}</span>
+      <span>{say(`${deal.terms.stablecoin || "USDT"} recipient, ${outputNetwork}`, `Получатель ${deal.terms.stablecoin || "USDT"}, ${outputNetwork}`)}</span>
       <div class="destinationRow">
-        <code>{deal.terms.usdt_payee}</code>
+        <span class="destinationIcons" aria-hidden="true">
+          <img src={deal.terms.stablecoin === "USDC" ? "/icons/assets/usdc.png" : "/icons/assets/usdt.png"} alt="" width="18" height="18" />
+          <img src={`/icons/assets/${outputNetwork === "solana" ? "sol.webp" : outputNetwork === "near" ? "near.webp" : outputNetwork + ".png"}`} alt="" width="18" height="18" />
+        </span>
         <button type="button" class="copyButton" aria-label={say("Copy recipient address", "Копировать адрес получателя")} on:click={() => void copyText(deal.terms.usdt_payee, "payee")}>
           {#if copied === "payee"}<span>{say("Copied", "Скопировано")}</span>{:else}<svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="7" y="7" width="9" height="10" rx="1.5" stroke="currentColor" stroke-width="1.5"/><path d="M12 7V4.5A1.5 1.5 0 0 0 10.5 3h-6A1.5 1.5 0 0 0 3 4.5v8A1.5 1.5 0 0 0 4.5 14H7" stroke="currentColor" stroke-width="1.5"/></svg>{/if}
         </button>
@@ -765,7 +768,7 @@
               <small>{say("Quote expires", "Котировка действует до")}: {new Date(feeAttempt.instructions.quote_expires_at).toLocaleString($locale === "ru" ? "ru-RU" : "en-US")}</small>
             {/if}
           {:else}
-            <small>{`USDT · ${outputNetwork}`}</small>
+            <small>{`USDT, ${outputNetwork}`}</small>
           {/if}
           <small>{feeAttempt.instructions.source_asset ? say("Route deposit address", "Адрес депозита маршрута") : say("Fee recipient", "Получатель комиссии")}</small>
           <code>{feeAttempt.instructions.leg.recipient}</code>
@@ -858,7 +861,7 @@
     {#if directPaymentAttempt && actionKind === "payment"}
       <section class="routeQuote" aria-label={say("Direct payment review", "Проверка прямого платежа")} data-testid="otc-direct-payment-review">
         <strong>{say("Direct payment", "Прямой платёж")}</strong>
-        <p>{netAmount} {deal.terms.stablecoin || "USDT"} · {outputNetwork}</p>
+                 <p>{netAmount} {deal.terms.stablecoin || "USDT"}, {outputNetwork}</p>
         <small>{say("Seller receives", "Продавец получает")}: <code>{directPaymentAttempt.instructions.leg.recipient}</code></small>
         {#if directPaymentAttempt.instructions.fee_preflight}
           <strong>{say("Service-fee route estimate", "Расчёт маршрута комиссии")}</strong>
@@ -947,6 +950,8 @@
   .destination { display:grid; gap:5px; margin:14px 26px 0; padding:10px 12px; border:1px solid var(--color-border); border-radius:9px; background:var(--color-panel); }
   .destination span { color:var(--color-text-soft); font-size:10px; }
   .destinationRow { display:flex; align-items:center; gap:8px; }
+  .destinationIcons { display:inline-flex; align-items:center; gap:4px; }
+  .destinationIcons img { width:18px; height:18px; object-fit:contain; }
   .destinationRow code { min-width:0; flex:1 1 auto; overflow-wrap:anywhere; color:var(--color-text); font-family:var(--font-mono); font-size:10px; line-height:1.5; }
   .legs { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; padding:18px 26px 0; }
   .feeBox { display:grid; gap:8px; margin:14px 26px 0; padding:12px; border:1px solid var(--color-border); border-radius:10px; background:var(--color-panel); }

@@ -63,7 +63,7 @@
 
   function timeLabel(time: number): string {
     const options: Intl.DateTimeFormatOptions = period === "1h"
-      ? { hour: "2-digit", minute: "2-digit", timeZone: "UTC" }
+      ? { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "UTC" }
       : period === "1d" || period === "1w"
         ? { day: "numeric", month: "short", hour: "2-digit", timeZone: "UTC" }
         : { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" };
