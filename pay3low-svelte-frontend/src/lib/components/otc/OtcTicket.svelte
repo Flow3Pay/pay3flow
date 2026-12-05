@@ -231,17 +231,20 @@
     </button></div>
   </div>{:else}{@render asset(receiveAsset)}{/if}</div><div class="panelCopy"><label for="otc-receive">{sale ? direction === "buy" ? say(`Total to pay · ${sale.stablecoin}`, `Всего к оплате · ${sale.stablecoin}`) : say(`Total to receive · ${sale.stablecoin}`, `Всего к получению · ${sale.stablecoin}`) : say(`You receive · ${receiveAsset} on ${receiveAsset === "EVER" ? "Everscale" : "Ethereum"}`, `Вы получаете · ${receiveAsset} · ${receiveAsset === "EVER" ? "Everscale" : "Ethereum"}`)}</label><div class="amountRow"><input id="otc-receive" class="amountInput amountOutput" class:shortfall={receiveShort} class:blocked={belowMinimum} readonly={!sale} value={receiveValue} data-testid={sale ? "otc-offer-usdt" : undefined} disabled={busy} inputmode="decimal" autocomplete="off" on:input={(event) => changeReceive(event.currentTarget.value)} placeholder={usdtHint} />{#if receiveShort}{@render shortfallMark(sale?.stablecoin || "USDT")}{/if}</div>{#if sale}<div class="marketMeta marketMetaEnd">{#if maxBalance && direction === "buy"}<button type="button" class="usdToggle" class:usdToggleActive={stablecoinMaxActive} data-testid="otc-stablecoin-max" aria-pressed={stablecoinMaxActive} disabled={busy} title={stablecoinMaxActive ? say("Clear the amount", "Сбросить сумму") : say("Use the whole available balance", "Внести весь доступный баланс")} aria-label={stablecoinMaxActive ? say("Clear the amount", "Сбросить сумму") : say("Use the whole available balance", "Внести весь доступный баланс")} use:hotkey={{ keys: "shift+*", allowInInputs: true }} on:click={applyMax}>{say("Max", "Макс")}</button>{/if}<button type="button" class="usdToggle marketInsert" data-testid="otc-market-insert-usdt" disabled={!marketUsdtValue || busy} title={say(`Insert ${sale.stablecoin} for the EVER amount above at the market price`, `Подставить ${sale.stablecoin} по рыночному курсу к сумме EVER выше`)} aria-label={say(`Insert ${sale.stablecoin} at the market price`, `Подставить ${sale.stablecoin} по рыночному курсу`)} on:click={insertMarketUsdt}>≈ {sale.stablecoin}</button></div>{/if}</div></div>
   </div>
-  <div class="priceField">
-    <div class="priceHead">
-      <span>{copy.price} · {sale?.stablecoin || "USDT"} / EVER</span>
-      {#if sale}
-        <label class="marketToggle">
-          <input type="checkbox" checked={sale.marketPrice} disabled={busy || !sale.marketRate} on:change={(event) => sale.onMarketPrice(event.currentTarget.checked)} />
-          <span>{say("Market price", "Рыночная цена")}</span>
-        </label>
-      {/if}
+  <div class="moneyPanel exchangeMoneyPanel pricePanel">
+    <div class="panelCopy">
+      <label for="otc-offer-price">{copy.price} · {sale?.stablecoin || "USDT"} / EVER</label>
+      <div class="amountRow">
+        <input id="otc-offer-price" class="amountInput" aria-label={copy.price} readonly={!sale || sale.marketPrice} value={sale ? sale.price : quote ? rate(quote.terms) : "—"} data-testid={sale ? "otc-offer-price" : undefined} disabled={busy} inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="—" on:input={(event) => sale?.onPrice(event.currentTarget.value)} />
+        <span class="priceToken">{sale?.stablecoin || "USDT"}</span>
+        {#if sale}
+          <button type="button" class="marketPriceToggle" aria-pressed={sale.marketPrice} disabled={busy || !sale.marketRate} title={say("Market price", "Рыночная цена")} aria-label={say("Market price", "Рыночная цена")} on:click={() => sale.onMarketPrice(!sale.marketPrice)}>
+            <span class="marketPriceLabel">{say("Market price", "Рыночная цена")}</span>
+            <span class="iosSwitch" class:iosSwitchOn={sale.marketPrice} aria-hidden="true"><i></i></span>
+          </button>
+        {/if}
+      </div>
     </div>
-    <div class="priceFieldRow"><input aria-label={copy.price} readonly={!sale || sale.marketPrice} value={sale ? sale.price : quote ? rate(quote.terms) : "—"} data-testid={sale ? "otc-offer-price" : undefined} disabled={busy} inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="—" on:input={(event) => sale?.onPrice(event.currentTarget.value)} /><span>{sale?.stablecoin || "USDT"}</span></div>
   </div>
   {#if sale}
     {#if sale.priceRounded}<p class="priceHint">{sale.roundingAsset === "EVER" ? say("The EVER amount is rounded down to 9 decimals. Review the exact amounts before publishing.", "Сумма EVER округлена вниз до 9 знаков. Проверьте точные суммы перед публикацией.") : say(`The total is rounded down to 6 ${sale.stablecoin} decimal places. Review the exact amount before publishing.`, `Общая сумма округлена вниз до 6 знаков ${sale.stablecoin}. Проверьте точную сумму перед публикацией.`)}</p>{/if}
@@ -266,15 +269,15 @@
   .sideTabs button { flex: 1; min-width: 0; min-height: 40px; padding: 8px 4px; border-radius: 9px; color: var(--color-text-soft); font-size: 13px; font-weight: 650; line-height: 1.5; transition: color .2s ease; }
   .sideTabs button.active { color: #152016; }
   .sideTabs.selling button.active { color: var(--color-text-invert); }
-  .priceField { display: block; margin-top: 6px; color: var(--color-text-soft); font-size: 12px; }
-  .priceHead { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-  .marketToggle { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; color: var(--color-text-soft); font-size: 12px; line-height: 1.4; white-space: nowrap; }
-  .marketToggle input { width: 16px; height: 16px; margin: 0; accent-color: var(--color-accent-strong); }
-  .marketToggle input:disabled { cursor: default; }
-  .marketToggle input:disabled + span { opacity: .5; }
-  .priceFieldRow { display: flex; min-height: 38px; align-items: center; gap: 8px; margin-top: 6px; padding: 6px 10px; border: 1px solid var(--exchange-field-border); border-radius: 7px; background: var(--exchange-field-bg); }
-  .priceFieldRow input { width: 100%; min-width: 0; min-height: 24px; height: 24px; padding: 0; border: 0; outline: 0; background: transparent; font-family: var(--font-mono); font-size: 16px; }
-  .priceFieldRow > span { flex: 0 0 auto; font-family: var(--font-mono); font-size: 12px; }
+  .pricePanel { margin-top: 6px; }
+  .priceToken { flex: 0 0 auto; font-family: var(--font-mono); font-size: 12px; }
+  .marketPriceToggle { display: inline-flex; align-items: center; gap: 8px; min-height: 30px; padding: 4px 8px; border: 1px solid var(--color-border); border-radius: 8px; background: var(--color-panel); color: var(--color-text-soft); font-size: 11px; font-weight: 650; white-space: nowrap; }
+  .marketPriceToggle:disabled { opacity: .5; cursor: default; }
+  .marketPriceLabel { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .iosSwitch { display: inline-flex; width: 34px; height: 20px; flex: 0 0 34px; align-items: center; padding: 2px; border-radius: 999px; background: #a5a5a5; transition: background 180ms ease; }
+  .iosSwitch i { width: 16px; height: 16px; border-radius: 50%; background: white; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22); transition: transform 180ms ease; }
+  .iosSwitchOn { background: var(--color-accent); }
+  .iosSwitchOn i { transform: translateX(14px); }
   .moneyPanel .amountInput::placeholder { color: var(--color-text-soft); font-size: 20px; letter-spacing: -.02em; opacity: .55; }
   .priceHint { margin: 6px 0 12px; color: var(--color-text-soft); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
   .intentLabel { margin: 0 0 8px; color: var(--color-text-soft); font-family: var(--font-mono); font-size: 12px; font-weight: 400; letter-spacing: .04em; text-transform: uppercase; }
