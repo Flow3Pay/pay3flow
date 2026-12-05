@@ -238,13 +238,13 @@
           <span class="assetAvatar" aria-hidden="true"><img src={assetIcon(sale?.stablecoin || "USDT")} alt="" width="28" height="28" /></span>
           <span class="assetText"><strong>{sale?.stablecoin || "USDT"}</strong></span>
         </span>
+        {#if sale}
+          <button type="button" class="marketPriceToggle" aria-pressed={sale.marketPrice} disabled={busy || !sale.marketRate} title={say("Market price", "Рыночная цена")} aria-label={say("Market price", "Рыночная цена")} on:click={() => sale.onMarketPrice(!sale.marketPrice)}>
+            <span class="marketPriceLabel">{say("Market price", "Рыночная цена")}</span>
+            <span class="iosSwitch" class:iosSwitchOn={sale.marketPrice} aria-hidden="true"><i></i></span>
+          </button>
+        {/if}
       </div>
-      {#if sale}
-        <button type="button" class="marketPriceToggle" aria-pressed={sale.marketPrice} disabled={busy || !sale.marketRate} title={say("Market price", "Рыночная цена")} aria-label={say("Market price", "Рыночная цена")} on:click={() => sale.onMarketPrice(!sale.marketPrice)}>
-          <span class="marketPriceLabel">{say("Market price", "Рыночная цена")}</span>
-          <span class="iosSwitch" class:iosSwitchOn={sale.marketPrice} aria-hidden="true"><i></i></span>
-        </button>
-      {/if}
     </div>
     <div class="panelCopy">
       <label for="otc-offer-price">{copy.price} · {sale?.stablecoin || "USDT"} / EVER</label>
@@ -304,7 +304,7 @@
   .moneyPanel .amountInput.shortfall { color: var(--color-warn); }
   .moneyPanel .amountInput.blocked { color: var(--color-danger); }
   .shortfallMark { display: grid; width: 20px; height: 20px; flex: 0 0 auto; place-items: center; border: 0; padding: 0; background: transparent; color: var(--color-warn); }
-  .assetIdentity { display: flex; width: 100%; min-width: 0; align-items: center; overflow: hidden; border: 1px solid var(--exchange-asset-border); border-radius: 5px; background: var(--exchange-asset-bg); }
+  .assetIdentity { display: flex; width: 100%; min-width: 0; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 8px; overflow: hidden; border: 1px solid var(--exchange-asset-border); border-radius: 5px; background: var(--exchange-asset-bg); }
   .assetMain { display: flex; min-width: 0; flex: 1 1 auto; align-items: center; gap: 7px; min-height: 40px; padding: 5px 7px 5px 6px; }
   .assetAvatar { display: grid; flex: 0 0 auto; width: 28px; height: 28px; place-items: center; overflow: hidden; border-radius: 50%; }
   .assetAvatar img { display: block; width: 20px; height: 20px; border-radius: 50%; object-fit: contain; }
