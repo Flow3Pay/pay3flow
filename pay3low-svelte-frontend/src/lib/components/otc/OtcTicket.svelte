@@ -278,7 +278,7 @@
   .sideTabs.selling button.active { color: var(--color-text-invert); }
   .pricePanel { margin-top: 6px; }
   .priceToken { flex: 0 0 auto; font-family: var(--font-mono); font-size: 12px; }
-  .marketPriceToggle { display: inline-flex; align-items: center; gap: 8px; min-height: 30px; padding: 4px 8px; border: 1px solid var(--color-border); border-radius: 8px; background: var(--color-panel); color: var(--color-text-soft); font-size: 11px; font-weight: 650; white-space: nowrap; }
+  .marketPriceToggle { display: inline-flex; align-items: center; gap: 8px; min-height: 30px; padding: 4px 8px; border: 0; border-radius: 8px; background: transparent; color: var(--color-text-soft); font-size: 11px; font-weight: 650; white-space: nowrap; }
   .marketPriceToggle:disabled { opacity: .5; cursor: default; }
   .marketPriceLabel { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .iosSwitch { display: inline-flex; width: 34px; height: 20px; flex: 0 0 34px; align-items: center; padding: 2px; border-radius: 999px; background: #a5a5a5; transition: background 180ms ease; }

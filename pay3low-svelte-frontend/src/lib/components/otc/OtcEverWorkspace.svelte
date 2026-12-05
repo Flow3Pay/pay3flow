@@ -36,7 +36,7 @@
   let handoff: { tradeId: string; kind: string; key: string; phase: string; attemptId?: string } | null = null;
   let motionDuration = 320, mounted = false;
   let selectionVersion = 0, accountVersion = 0, walletProgress = "", accountLocked = false;
-  let tab: "trades" | "orders" | "history" = "trades", now = Date.now();
+  let tab: "trades" | "buy" | "sell" | "orders" | "history" = "trades", now = Date.now();
   let offersBusy = false;
   let balances: WalletBalance[] = [], balanceToken = "", balanceGeneration = 0;
   let p2pActiveDeals: P2pDeal[] = [];
@@ -292,7 +292,7 @@
   function closeIdentity() { requestingQuote = false; accountVersion++; busy = false; accountLocked = false; walletProgress = ""; }
   function setTab(next: typeof tab) { tab = next; }
   function navigateTab(event: KeyboardEvent) {
-    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return; event.preventDefault();     const tabs = ["trades", "orders", "history"] as const;
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return; event.preventDefault();     const tabs = ["trades", "buy", "sell", "orders", "history"] as const;
     setTab(tabs[event.key === "Home" ? 0 : event.key === "End" ? 2 : (tabs.indexOf(tab) + (event.key === "ArrowRight" ? 1 : -1) + 3) % 3]); document.getElementById(`otc-${tab}-tab`)?.focus();
   }
   onMount(() => {
@@ -306,6 +306,7 @@
       if (saved?.actor && !sessionStorage.getItem("pay3flow.otc.recovery.actor")) sessionStorage.setItem("pay3flow.otc.recovery.actor", saved.actor);
     } catch { /* Ignore malformed saved sessions. */ }
 
+    if (window.innerWidth <= 640) tab = "buy";
     mounted = true; syncLink(); let stopped = false, polling = false;
     const restoreVersion = accountVersion;
     void run(async () => {
@@ -341,11 +342,11 @@
     <OtcMarketChart slot="chart" {trades} publicOffers={config?.public_offers_available && (saleEnabled || !trades.length) ? offerHistory : null} />
     <svelte:fragment slot="book">
       <section class="activityCard" id="otc-activity" aria-label={say("Trade activity", "Активность сделок")}>
-        <div class="activityTabs" role="tablist" aria-label={say("Trade activity", "Активность сделок")} use:activityIndicator={`${tab}:${$locale}:${activeTrades.length}`} style:--activity-motion={`${motionDuration}ms`}>{#each ["trades", "orders", "history"] as item, index}<button type="button" role="tab" id={`otc-${item}-tab`} aria-selected={tab === item} tabindex={tab === item ? 0 : -1} aria-controls={`otc-${item}-content`} class:active={tab === item} use:hotkey={{ keys: `shift+${index + 1}`, allowInInputs: true }} on:keydown={navigateTab} on:click={() => setTab(item as typeof tab)}>{item === "trades" ? config?.public_offers_available ? say("Orderbook", "Стакан") : say("Desk offers", "Предложения деска") : item === "orders" ? config?.public_offers_available ? say("My orders", "Мои заявки") : say("My trades", "Мои сделки") : say("History", "История")}{#if item === "orders" && activeTrades.length + mine.filter(o => o.state === "open").length + p2pActiveCount}<span class="orderCount">{activeTrades.length + mine.filter(o => o.state === "open").length + p2pActiveCount}</span>{/if}</button>{/each}<span class="tabIndicator" aria-hidden="true"></span></div>
+        <div class="activityTabs" role="tablist" aria-label={say("Trade activity", "Активность сделок")} use:activityIndicator={`${tab}:${$locale}:${activeTrades.length}`} style:--activity-motion={`${motionDuration}ms`}>{#each ["trades", "buy", "sell", "orders", "history"] as item, index}<button type="button" role="tab" id={`otc-${item}-tab`} aria-selected={tab === item} tabindex={tab === item ? 0 : -1} aria-controls={`otc-${item}-content`} class={item === "trades" ? "desktopTab" : item === "buy" || item === "sell" ? "mobileTab" : ""} class:active={tab === item} use:hotkey={{ keys: `shift+${index + 1}`, allowInInputs: true }} on:keydown={navigateTab} on:click={() => setTab(item as typeof tab)}>{item === "trades" ? (config?.public_offers_available ? say("Orderbook", "Стакан") : say("Desk offers", "Предложения деска")) : item === "buy" ? say("Buy EVER", "Купить EVER") : item === "sell" ? say("Sell EVER", "Продать EVER") : item === "orders" ? (config?.public_offers_available ? say("My orders", "Мои заявки") : say("My trades", "Мои сделки")) : say("History", "История")}{#if item === "orders" && activeTrades.length + mine.filter(o => o.state === "open").length + p2pActiveCount}<span class="orderCount">{activeTrades.length + mine.filter(o => o.state === "open").length + p2pActiveCount}</span>{/if}</button>{/each}<span class="tabIndicator" aria-hidden="true"></span></div>
         <OtcActivityContent activeKey={tab} duration={motionDuration}>
         <div class="activityContent" role="tabpanel" id={`otc-${tab}-content`} aria-labelledby={`otc-${tab}-tab`} tabindex="0">
-          {#if tab === "trades"}
-            <OtcDeskBook publicOffers={offers} ownIds={mine.map(o => o.id)} onCancel={onCancel} onAccept={acceptOffer} busy={busy || offersBusy} {config} {balances} evmAddress={evmWalletAddress} everAddress={everWalletAddress} wallets={$wallets} {listings} selectedId={listing?.id || ""} onSelect={selectListing} />
+          {#if tab === "trades" || tab === "buy" || tab === "sell"}
+            <OtcDeskBook publicOffers={offers} ownIds={mine.map(o => o.id)} onCancel={onCancel} onAccept={acceptOffer} busy={busy || offersBusy} {config} {balances} evmAddress={evmWalletAddress} everAddress={everWalletAddress} wallets={$wallets} {listings} selectedId={listing?.id || ""} onSelect={selectListing} viewSide={tab === "buy" ? "buy" : tab === "sell" ? "sell" : "all"} />
           {:else}
             {#if tab === "orders" && p2pActiveCount}
               <div class="activeDealRow">
@@ -411,6 +412,9 @@
   .panelMeta { color: var(--color-text-faint); font-family: var(--font-mono); font-size: 12px; }
   .activityCard { display: flex; width: 100%; min-width: 0; flex-direction: column; border: 1px solid var(--color-border-strong); border-radius: var(--otc-card-radius, 15px); background: var(--exchange-card-bg); overflow: hidden; scroll-margin-top: 24px; }
   .activityTabs { position: relative; display: flex; flex: 0 0 auto; align-items: stretch; gap: 4px; margin: 16px var(--otc-panel-padding) 8px; padding: 4px; border-radius: 10px; background: var(--color-panel); box-shadow: inset 0 0 0 1px var(--color-border); }
+  .desktopTab { display: inline-flex; }
+  .mobileTab { display: none; }
+  @media (max-width: 640px) { .desktopTab { display: none; } .mobileTab { display: inline-flex; } }
   .activityTabs button { position: relative; z-index: 1; display: flex; flex: 1 1 0; min-width: 0; min-height: 38px; align-items: center; justify-content: center; gap: 8px; padding: 6px 10px; border-radius: 7px; color: var(--color-text-soft); font-size: 13px; line-height: 1.35; text-align: center; transition: color var(--activity-motion) ease; }
   .activityTabs button:hover { color: var(--color-text); }
   .activityTabs button.active { color: var(--color-text); font-weight: 650; }
