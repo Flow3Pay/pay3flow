@@ -282,18 +282,22 @@
   onMount(() => {
     const restored = savedRange();
     if (restored !== range) { range = restored; history = null; signature = ""; }
-    chart = init(plot, { locale: "en-US", timezone: "UTC", styles: buildStyles() });
-    if (chart) {
-      chart.setSymbol({ ticker: "EVER/USDT", pricePrecision: precision, volumePrecision: 2 });
-      chart.setPeriod(periodFor(chartBounds(history, range).bucketSeconds));
-      chart.createIndicator({ name: "VOL", calcParams: [] });
-      chart.setDataLoader({ getBars: ({ callback }) => callback(bars) });
-      chart.setOffsetRightDistance(12);
-    }
+    requestAnimationFrame(() => {
+      chart = init(plot, { locale: "en-US", timezone: "UTC", styles: buildStyles() });
+      if (chart) {
+        chart.setSymbol({ ticker: "EVER/USDT", pricePrecision: precision, volumePrecision: 2 });
+        chart.setPeriod(periodFor(chartBounds(history, range).bucketSeconds));
+        chart.createIndicator({ name: "VOL", calcParams: [] });
+        chart.setDataLoader({ getBars: ({ callback }) => callback(bars) });
+        chart.setOffsetRightDistance(12);
+        chart.resize();
+      }
+    });
     void load();
     mounted = true;
     syncThumb();
     window.addEventListener("resize", syncThumb);
+    window.addEventListener("resize", () => chart?.resize());
     document.fonts?.ready.then(syncThumb);
     const timer = setInterval(() => void load(), 60_000);
     const resize = new ResizeObserver(() => chart?.resize());

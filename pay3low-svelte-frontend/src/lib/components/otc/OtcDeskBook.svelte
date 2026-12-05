@@ -38,6 +38,7 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
   export let selectedId = "";
   export let onSelect: (proposal: Proposal, direction: Direction) => void;
   let selectedOffer: PublicOffer | null = null;
+  let bookTab: "sell" | "buy" = "sell";
   let dialog: HTMLDialogElement;
   let copied = "";
   let buyDestinationAssets: Array<{ symbol: "USDT" | "USDC"; network: string; asset_id: string }> = [];
@@ -193,7 +194,7 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
 {/snippet}
 
 {#snippet side(levels: BookLevel[], label: string, empty: string, key: string)}
-  <section class="obTable" data-side={key} aria-label={label}>
+  <section class="obTable" class:bookTabActive={(key === "asks" && bookTab === "sell") || (key === "bids" && bookTab === "buy")} data-side={key} aria-label={label}>
     <div class="obHead"><span>{say("Offer", "Оффер")}</span><span>{say("Price", "Цена")}<small><img src="/icons/assets/usdt.png" alt="" width="12" height="12" />USDT / <img src="/icons/assets/usdc.png" alt="" width="12" height="12" />USDC</small></span><span>{say("Amount", "Объём")}<small><img src="/icons/assets/ever.svg" alt="" width="12" height="12" />EVER</small></span><span>{say("Total", "Сумма")}<small><img src="/icons/assets/usdt.png" alt="" width="12" height="12" />USDT / <img src="/icons/assets/usdc.png" alt="" width="12" height="12" />USDC</small></span><span class="obHeadAction">{say("Action", "Действие")}</span></div>
     {#each levels as level (level.offer.id)}
       {@render levelRow(level)}
@@ -233,6 +234,10 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
   {:else}
     {#if config?.public_offers_available}
     <div class="orderbook">
+      <div class="bookTabs" role="tablist" aria-label={say("Order book side", "Сторона книги")}>
+        <button type="button" role="tab" aria-selected={bookTab === "sell"} class:active={bookTab === "sell"} on:click={() => (bookTab = "sell")}>{say("Sell EVER", "Продать EVER")}</button>
+        <button type="button" role="tab" aria-selected={bookTab === "buy"} class:active={bookTab === "buy"} on:click={() => (bookTab = "buy")}>{say("Buy EVER", "Купить EVER")}</button>
+      </div>
       <div class="obTables">
         <!-- Selling EVER lands in the sellers' book, buying EVER in the buyers' book. -->
         {@render side(askLevels, say("Sellers · they sell EVER", "Продавцы · продают EVER"), say("Nobody is selling EVER yet", "Пока никто не продаёт EVER"), "asks")}
@@ -371,6 +376,9 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
 <style>
   .bookRows.compact { min-height:0; flex:0 0 auto; }
   .orderbook { display:flex; flex:1; min-height:0; flex-direction:column; overflow-y:auto; scrollbar-width:thin; padding:0 var(--otc-panel-padding,20px) 12px; gap:12px; }
+  .bookTabs { display:none; gap:6px; margin:0 0 4px; }
+  .bookTabs button { flex:1; min-height:34px; border:1px solid var(--color-border); border-radius:8px; background:var(--color-panel); color:var(--color-text-soft); font-size:11px; font-weight:650; }
+  .bookTabs button.active { border-color:var(--color-accent-strong); background:var(--color-accent); color:#152016; }
   .obTables { display:flex; flex-wrap:wrap; align-items:flex-start; gap:20px; }
   .obTable { display:flex; flex:1 1 300px; min-width:0; flex-direction:column; gap:6px; }
   .obHead { display:grid; grid-template-columns:minmax(0,1.1fr) minmax(0,.9fr) minmax(0,.9fr) minmax(0,1fr) 96px; gap:8px; align-items:end; min-height:28px; padding:0 12px; color:var(--color-text-soft); font-size:11px; line-height:1.35; text-align:right; }
@@ -480,6 +488,7 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
   .acceptOffer:disabled { opacity:.45; cursor:default; }
   .acceptOffer:focus-visible { outline:var(--focus-ring-width) solid var(--color-focus); outline-offset:2px; }
   @media (min-width:640px) { .rowOwner { display:flex; } }
+  @media (max-width:640px) { .bookTabs { display:flex; } .obTable { display:none; } .obTable.bookTabActive { display:flex; } }
   @media (max-width:520px) { .bookHeader,.bookRow { grid-template-columns:minmax(0,1fr) minmax(0,.8fr) minmax(0,.75fr) 12px; gap:5px; } .bookHeader,.bookRow { padding-right:12px; padding-left:12px; } .rowAmount small,.rowTotal small { display:none; } .obHead,.obRow,.obSideHead,.obEmpty { padding-right:8px; padding-left:8px; } .obHead,.obRow { grid-template-columns:minmax(0,1fr) minmax(0,.72fr) minmax(0,.72fr) minmax(0,.85fr) 86px; gap:5px; font-size:10.5px; } .obTake { font-size:10px; } .orderbook { padding-right:12px; padding-left:12px; } .dialogHead,.dialogSummary,.addressList { padding-right:16px; padding-left:16px; } .settlementNote { padding-right:16px; padding-left:16px; } .acceptRow { padding-right:16px; padding-left:16px; } .dialogFoot { align-items:flex-start; padding-right:16px; padding-left:16px; } }
   @media (prefers-reduced-motion:reduce) { .bookRow,.obRow,.proposalSelect,.copyButton { transition:none; } }
 </style>
