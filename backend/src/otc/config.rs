@@ -216,7 +216,7 @@ impl Default for Config {
             relay_origin: String::new(),
             matcher_actor: String::new(),
             desk_actor: String::new(),
-            desk_name: String::new(),
+            desk_name: "Pay3Flow OTC Desk".into(),
             ethereum_rpc: Vec::new(),
             everscale_graphql: Vec::new(),
             everscale_graphql_authorization: None,

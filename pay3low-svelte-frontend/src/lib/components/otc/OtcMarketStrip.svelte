@@ -36,7 +36,7 @@
   </div>
   <div class="marketStat deskStat">
     <span>{say("Desk", "Деск")}</span>
-    <strong><i class:offline={!deskOnline}></i>{config?.desk_name || "—"}</strong>
+    <strong><i class:offline={!deskOnline}></i>{config?.desk_name || "Pay3Flow OTC Desk"}</strong>
     <small>{deskOnline ? say("OTC · direct", "OTC · напрямую") : say("Trading paused", "Торги приостановлены")}</small>
   </div>
   <div class="marketStat secondaryStat">

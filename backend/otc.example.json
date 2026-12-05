@@ -23,7 +23,7 @@
   "relay_origin": "https://relay.example",
   "matcher_actor": "https://relay.example/actors/fmatch",
   "desk_actor": "https://relay.example/actors/desk",
-  "desk_name": "Configure onboarded desk",
+  "desk_name": "Pay3Flow OTC Desk",
   "ethereum_rpc": [],
   "everscale_graphql": [],
   "everwallet_code_hashes": [],

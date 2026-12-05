@@ -87,7 +87,7 @@
   <div class="referenceRates" data-testid="reference-rates" aria-label={t("Reference rate", {}, locale)} aria-busy={loading}>
     {#if crypto}
       {#if median}
-        <div class="rateRow"><span><img class="rateIcon" src="/icons/ui/coinbase-pictogram.svg" alt="" width="14" height="14" />{t("Reference rate", {}, locale)} · 1 {from} = {formatReferenceRate(median.rate, locale)} {to}</span><span class="details">{t("Route median", {}, locale)} · {t("{count} samples", { count: median.sample_count }, locale)}</span></div>
+        <div class="rateRow"><span><img class="rateIcon" src="/icons/venues/gate.png" alt="" width="14" height="14" />{t("Reference rate", {}, locale)} · 1 {from} = {formatReferenceRate(median.rate, locale)} {to}</span><span class="details">{t("Route median", {}, locale)} · {t("{count} samples", { count: median.sample_count }, locale)}</span></div>
       {:else}{/if}
     {:else if loading}
       <span class="skeleton" role="status" aria-label={t("Loading reference rate", {}, locale)}></span>
