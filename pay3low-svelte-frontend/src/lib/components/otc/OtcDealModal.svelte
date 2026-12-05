@@ -6,6 +6,9 @@
   import type { RouteExecution } from "$lib/exchange";
   import { identiconDataUri } from "$lib/otc/identicon";
   import OtcChatModal from "./OtcChatModal.svelte";
+  import PaymentMethodPicker from "../PaymentMethodPicker.svelte";
+  import type { CryptoNetwork } from "$lib/networks";
+  import type { PaymentMethod } from "$lib/payment-methods";
   import {
     otcNetworkAllowed, p2pAction, p2pActive, p2pBothConfirmed, p2pCompatibleSources, p2pDefaultSourceAsset, p2pDirectAssetMatch, p2pDirectDirectionAllowed, p2pKind, p2pLegActive, p2pLegAsset, p2pLegDone,
     p2pFeeStatus, p2pFormatUnits, p2pLegFailed, p2pOpenAttempt, p2pOverdue, p2pShortAddress, p2pViewerLegs,
@@ -23,6 +26,8 @@
   let dialog: HTMLDialogElement | undefined;
   let chatModal: { openChat(current: P2pDeal, owner: Session): Promise<void>; closeChat(): void } | undefined;
   let chatOpen = false;
+  let sourcePickerOpen = false;
+  let sourcePickerStage: "currency" | "detail" = "currency";
   let deals: P2pDeal[] = [];
   let selectedId = "";
   let busy = false;
@@ -84,6 +89,11 @@
     || destinationAssets.find(item => item.asset === outputAsset)?.asset_id
     || "";
   $: compatibleSourceAssets = p2pCompatibleSources(sourceAssets, outputAssetId);
+  $: sourceNetworks = buildSourceNetworks(compatibleSourceAssets);
+  $: sourceMethods = buildSourceMethods(compatibleSourceAssets);
+  $: selectedSourceSymbol = selectedSourceAsset.split("@")[0].toUpperCase();
+  $: selectedSourceMethod = sourceMethods.find(method => method.currency === selectedSourceSymbol) || null;
+  $: selectedSourceNetwork = sourceNetworks.find(network => network.id === (selectedSourceAsset.split("@")[1] || "")) || undefined;
   $: directPaymentAvailable = !!deal
     && p2pDirectDirectionAllowed(deal.terms.direction, outputNetwork)
     && p2pDirectAssetMatch(selectedSource, outputAsset, outputAssetId, outputNetwork);
@@ -132,6 +142,7 @@
   $: counterpartyEver = deal?.counterparty_ever || "";
   $: selfAvatar = deal?.my_avatar || selfWallet?.avatar || (selfEver ? identiconDataUri(selfEver) : "");
   $: counterpartyAvatar = deal?.counterparty_avatar || (counterpartyEver ? identiconDataUri(counterpartyEver) : "");
+  $: selfSendsUsdt = deal?.my_leg === "payment";
   $: paymentDone = deal ? p2pLegDone(deal, "payment") : false;
   $: payoutDone = deal ? p2pLegDone(deal, "payout") : false;
   $: feeStatus = deal ? p2pFeeStatus(deal) : "not_due";
@@ -169,8 +180,65 @@
     }
   }
 
-  function openChat() {
+  const sourceNetworkNames: Record<string, string> = {
+    ethereum: "Ethereum",
+    polygon: "Polygon",
+    avalanche: "Avalanche",
+    arbitrum: "Arbitrum",
+    optimism: "Optimism",
+    base: "Base",
+    bsc: "BNB Chain",
+    solana: "Solana",
+    near: "NEAR",
+    ton: "TON",
+  };
+  function sourceNetworkName(network: string): string {
+    return sourceNetworkNames[network.toLowerCase()] || network.charAt(0).toUpperCase() + network.slice(1);
+  }
+  function buildSourceNetworks(sources: typeof compatibleSourceAssets): CryptoNetwork[] {
+    const byNetwork = new Map<string, Set<string>>();
+    for (const source of sources) {
+      const network = source.network.toLowerCase();
+      if (!byNetwork.has(network)) byNetwork.set(network, new Set());
+      byNetwork.get(network)!.add(source.symbol.toUpperCase());
+    }
+    return [...byNetwork.entries()].map(([id, currencies]) => ({
+      id,
+      name: sourceNetworkName(id),
+      currencies: [...currencies],
+    }));
+  }
+  function buildSourceMethods(sources: typeof compatibleSourceAssets): PaymentMethod[] {
+    const symbols = [...new Set(sources.map(source => source.symbol.toUpperCase()))];
+    return symbols.map(symbol => ({
+      id: symbol,
+      name: symbol,
+      country: "",
+      currency: symbol,
+      role: "sender" as const,
+      kind: "wallet" as const,
+      color: "#2775ca",
+      initials: symbol.slice(0, 2),
+      p2pQuery: symbol,
+      iconUrl: `/icons/assets/${symbol.toLowerCase()}.png`,
+    }));
+  }
+  function openSourcePicker(stage: "currency" | "detail") {
+    sourcePickerStage = stage;
+    sourcePickerOpen = true;
+  }
+  function selectSourceAsset(method: PaymentMethod, network?: CryptoNetwork) {
+    if (network) selectedSourceAsset = `${method.currency.toUpperCase()}@${network.id}`;
+    else selectedSourceAsset = selectedSourceAsset;
+    sourcePickerOpen = false;
+  }
+
+  function toggleChat() {
     if (!deal || !session) return;
+    if (chatOpen) {
+      chatModal?.closeChat();
+      return;
+    }
     chatOpen = true;
     void chatModal?.openChat(deal, session);
   }
@@ -578,14 +646,11 @@
         <span>·</span>
         <strong>{deal.terms.usdt_amount}</strong><small>{deal.terms.stablecoin || "USDT"}</small>
       </div>
-      {#if session}
-        <button type="button" class="chatButton" aria-label={say("Open deal chat", "Открыть чат сделки")} on:click={openChat} data-testid="otc-p2p-open-chat">
-          <svg width="17" height="17" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M4 4.5h12a1.5 1.5 0 0 1 1.5 1.5v7a1.5 1.5 0 0 1-1.5 1.5H9l-4.5 2v-2H4A1.5 1.5 0 0 1 2.5 13V6A1.5 1.5 0 0 1 4 4.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M6 8h8M6 11h5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-        </button>
-      {/if}
+      <div class="dealActions">
       <button type="button" class="closeButton" aria-label={say("Close window", "Закрыть окно")} on:click={dismiss}>
         <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
       </button>
+      </div>
     </div>
 
     <div class="dealMeta" data-testid="otc-p2p-deal-id">
@@ -603,21 +668,21 @@
     <div class="people">
       <div class="person self">
         <span class="avatarFrame">
-          <img src={selfAvatar} alt="" data-testid="otc-p2p-avatar-self" />
-          {#if deal.my_confirmed}
+          <img src={selfSendsUsdt ? selfAvatar : counterpartyAvatar} alt="" data-testid="otc-p2p-avatar-self" />
+          {#if selfSendsUsdt ? deal.my_confirmed : deal.counterparty_confirmed}
             <span class="confirmed" aria-hidden="true"><svg width="11" height="11" viewBox="0 0 20 20" fill="none"><path d="m5 10 3.2 3.2L15 6.5" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
           {/if}
         </span>
-        <span class="personLabel">{say("You", "Вы")}</span>
+        <span class="personLabel" title={selfSendsUsdt ? selfEver : counterpartyEver}>{selfSendsUsdt ? say("You", "Вы") : p2pShortAddress(counterpartyEver)}</span>
       </div>
-      <div class="person other" class:pending={!deal.counterparty_confirmed}>
+      <div class="person other" class:pending={selfSendsUsdt ? !deal.counterparty_confirmed : !deal.my_confirmed}>
         <span class="avatarFrame">
-          <img src={counterpartyAvatar} alt="" data-testid="otc-p2p-avatar-counterparty" />
-          {#if deal.counterparty_confirmed}
+          <img src={selfSendsUsdt ? counterpartyAvatar : selfAvatar} alt="" data-testid="otc-p2p-avatar-counterparty" />
+          {#if selfSendsUsdt ? deal.counterparty_confirmed : deal.my_confirmed}
             <span class="confirmed" aria-hidden="true"><svg width="11" height="11" viewBox="0 0 20 20" fill="none"><path d="m5 10 3.2 3.2L15 6.5" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
           {/if}
         </span>
-        <span class="personLabel" title={counterpartyEver}>{p2pShortAddress(counterpartyEver)}</span>
+        <span class="personLabel" title={selfSendsUsdt ? counterpartyEver : selfEver}>{selfSendsUsdt ? p2pShortAddress(counterpartyEver) : say("You", "Вы")}</span>
       </div>
     </div>
 
@@ -701,13 +766,20 @@
 
     {#if routePickerOpen && actionKind === "payment"}
       <section class="routePicker" aria-label={say("Choose payment network", "Выбрать сеть оплаты")} data-testid="otc-payment-network-picker">
-        <label>{say("Pay with", "Оплатить активом")}
-          <select bind:value={selectedSourceAsset} disabled={busy || locked}>
-            {#each compatibleSourceAssets as source}
-              <option value={source.asset}>{source.symbol} · {source.network}</option>
-            {/each}
-          </select>
-        </label>
+        <div class="methodControls">
+          <button type="button" class="methodTrigger" aria-haspopup="dialog" aria-label={say("Select payment asset", "Выбрать актив оплаты")} disabled={busy || locked} on:click={() => openSourcePicker("currency")}>
+            <span class="methodAvatar" aria-hidden="true"><img alt="" width="24" height="24" src={selectedSourceMethod?.iconUrl || "/icons/assets/usdt.png"} /></span>
+            <span class="methodText methodTextAsset"><strong>{selectedSourceMethod?.currency || selectedSourceSymbol}</strong></span>
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+          </button>
+          <div class="networkControl">
+            <button type="button" class="networkButton" aria-haspopup="dialog" aria-label={say("Select payment network", "Выбрать сеть оплаты")} disabled={busy || locked} title={selectedSourceNetwork?.name} on:click={() => openSourcePicker("detail")}>
+              <span class="networkDot" aria-hidden="true"><img alt="" width="18" height="18" src={selectedSourceNetwork ? `/icons/assets/${selectedSourceNetwork.id === "solana" ? "sol.webp" : selectedSourceNetwork.id === "near" ? "near.webp" : selectedSourceNetwork.id + ".png"}` : "/icons/assets/eth.png"} /></span>
+              <span class="networkCopy"><span class="networkName">{selectedSourceNetwork?.name || selectedSourceAsset.split("@")[1]}</span></span>
+              <svg class="networkChevron" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+            </button>
+          </div>
+        </div>
         {#if selectedSource && selectedSource.asset === outputAsset && directPaymentAvailable}
           <p class="routeNote">{say("Same token and network: this payment is sent directly, without conversion.", "Токен и сеть совпадают: платёж отправляется напрямую, без конвертации.")}</p>
         {:else if selectedSource}
@@ -723,6 +795,9 @@
           <button type="button" class="quitButton" disabled={busy} on:click={() => { routePickerOpen = false; }}>{say("Back", "Назад")}</button>
         </div>
       </section>
+      {#if sourcePickerOpen}
+        <PaymentMethodPicker open={sourcePickerOpen} title={say("Choose payment asset and network", "Выберите актив и сеть оплаты")} role="sender" networks={sourceNetworks} paymentMethods={sourceMethods} selected={selectedSourceMethod} selectedNetwork={selectedSourceNetwork} initialStage={sourcePickerStage} initialCurrency={selectedSourceSymbol} onClose={() => { sourcePickerOpen = false; }} onSelect={selectSourceAsset} />
+      {/if}
     {/if}
 
     {#if intentQuote && actionKind === "payment"}
@@ -776,8 +851,14 @@
       {/if}
       {#if canCancel}
         <button type="button" class="quitButton" disabled={busy || locked} data-testid="otc-p2p-cancel" on:click={cancelDeal}>{say("Cancel deal", "Отменить сделку")}</button>
+      {:else}
+        <button type="button" class="quitButton" disabled={busy || locked} data-testid="otc-p2p-close" on:click={() => void closeDeal()}>{say("Close deal", "Закрыть сделку")}</button>
       {/if}
-      <button type="button" class="quitButton" disabled={busy || locked} data-testid="otc-p2p-close" on:click={() => void closeDeal()}>{say("Close deal", "Закрыть сделку")}</button>
+      {#if session}
+        <button type="button" class="chatButton" aria-label={chatOpen ? say("Close deal chat", "Закрыть чат сделки") : say("Open deal chat", "Открыть чат сделки")} on:click={toggleChat} data-testid="otc-p2p-open-chat">
+          <svg width="17" height="17" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M4 4.5h12a1.5 1.5 0 0 1 1.5 1.5v7a1.5 1.5 0 0 1-1.5 1.5H9l-4.5 2v-2H4A1.5 1.5 0 0 1 2.5 13V6A1.5 1.5 0 0 1 4 4.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M6 8h8M6 11h5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+        </button>
+      {/if}
     </div>
     </section>
     <OtcChatModal bind:this={chatModal} onClose={() => { chatOpen = false; }} />
@@ -793,7 +874,8 @@
   .dealDialog.chatOpen .modalPanels { height:100%; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
   .dealPanel { min-width:0; height:100%; max-height:inherit; overflow-y:auto; }
   .dealDialog.chatOpen .dealPanel { border:1px solid var(--color-border-strong); border-radius:18px; background:var(--color-paper); }
-  .dealHead { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:18px 20px 0; }
+     .dealHead { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:18px 20px 0; }
+   .dealActions { display:flex; align-items:center; gap:8px; flex:0 0 auto; }
   .dealAmount { display:flex; min-width:0; align-items:baseline; gap:5px; overflow:hidden; font-family:var(--font-mono); font-variant-numeric:tabular-nums; white-space:nowrap; }
   .dealAmount strong { overflow:hidden; text-overflow:ellipsis; font-size:15px; font-weight:650; }
   .dealAmount small { color:var(--color-text-faint); font-family:var(--font-sans,inherit); font-size:9px; font-weight:650; }
