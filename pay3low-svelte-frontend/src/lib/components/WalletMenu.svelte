@@ -10,9 +10,9 @@
   import { wallets, connectWallet, disconnectFamily, restoreWallets } from "$lib/wallet-session";
   import { identiconDataUri } from "$lib/otc/identicon";
   import { getAnonymousUserId } from "$lib/anonymous-user";
-import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesAppKitEvm, type EvmWalletChoice, type WalletFamily } from "$lib/wallet-execution";
+import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesAppKitEvm, walletFamily, type EvmWalletChoice, type WalletFamily } from "$lib/wallet-execution";
   import { mobileWalletLinks, type MobileWalletLink } from "$lib/mobile-wallet-links";
-  import { walletDialogMode, otcWalletDialog, venueWalletMenu, openWalletDialog, closeWalletDialog } from "$lib/wallet-dialog";
+  import { walletDialogMode, otcWalletDialog, otcWalletAutoNetwork, venueWalletMenu, openWalletDialog, closeWalletDialog } from "$lib/wallet-dialog";
   import PickerOptionCard from "./PickerOptionCard.svelte";
 
   const choices: { family: WalletFamily; network: string; label: string; icon: string; keywords: string }[] = [
@@ -37,6 +37,12 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
     { family: "everscale", network: "everscale", label: "Everscale", icon: "/icons/assets/ever.svg", keywords: "EVER эверскейл" },
   ];
   $: open = $walletDialogMode !== null;
+  $: if (open && account && $otcWalletAutoNetwork) {
+    const network = $otcWalletAutoNetwork;
+    otcWalletAutoNetwork.set(null);
+    const family = walletFamily(network);
+    if (family) void selectChoice(family, network);
+  }
   $: account = $walletDialogMode === "otc" ? $otcWalletDialog : null;
   let query = "";
   $: if (!open) { query = ""; error = ""; evmChoices = []; pendingEvmNetwork = ""; extraChoices = []; pendingExtraNetwork = ""; }

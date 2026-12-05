@@ -168,9 +168,23 @@
     touched = true;
     if (!sale || !maxBalance) return;
     usdEntry = "";
-    const value = (direction === "sell" ? everMaxActive : stablecoinMaxActive) ? "" : maxBalance;
-    if (direction === "sell") sale.onEver(value);
-    else sale.onUsdt(value);
+    const currentlyMax = direction === "sell" ? everMaxActive : stablecoinMaxActive;
+    const value = currentlyMax ? "" : maxBalance;
+    if (direction === "sell") {
+      sale.onEver(value);
+      // Keep the two legs in sync at the market rate, just like the ≈ buttons:
+      // using the whole EVER balance also fills the USDT total it buys/sells.
+      if (value && sale.marketRate) {
+        const total = offerTotal(value, sale.marketRate)?.amount;
+        if (total) sale.onUsdt(total);
+      }
+    } else {
+      sale.onUsdt(value);
+      if (value && sale.marketRate) {
+        const ever = offerEver(value, sale.marketRate)?.amount;
+        if (ever) sale.onEver(ever);
+      }
+    }
   }
   function changeReceive(value: string) { touched = true; sale?.onUsdt(value); }
   $: walletNetworkLabel = sale ? (networkNames[sale.stablecoinNetwork] ?? sale.stablecoinNetwork) : "";

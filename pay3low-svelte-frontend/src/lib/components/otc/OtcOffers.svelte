@@ -3,6 +3,7 @@
   import { locale } from "$lib/i18n";
   import { getBalances, request, otcP2pNetwork, walletNetwork, type Session, type Direction, type WalletBalance } from "$lib/otc/service";
   import { connectWallet, wallets } from "$lib/wallet-session";
+  import { requestOtcWallet } from "$lib/wallet-dialog";
   import { sameWalletAddress } from "$lib/wallet-amount";
   import { isValidWalletAddress } from "$lib/wallet-address";
   import { chainIdForNetwork, walletFamily } from "$lib/wallet-execution";
@@ -179,6 +180,10 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
     const family = walletFamily(stablecoinNetwork);
     if (!family) {
       error = say(`Connect a ${networkLabel(stablecoinNetwork)} wallet from the wallet menu.`, `Подключите кошелёк ${networkLabel(stablecoinNetwork)} через меню кошельков.`);
+      return;
+    }
+    if (!$wallets[family]) {
+      requestOtcWallet(stablecoinNetwork);
       return;
     }
     const actor = session?.actor; linkingWallet = true; error = "";
