@@ -94,8 +94,7 @@ impl Service {
             let response = request.send().await?;
             if transient(response.status()) && attempt < RPC_ATTEMPTS {
                 let delay_ms = (500u64 * (1u64 << (attempt - 1).min(4))).min(8000);
-                tokio::time::sleep(std::time::Duration::from_millis(delay_ms))
-                    .await;
+                tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
                 continue;
             }
             return Ok(response.error_for_status()?.json().await?);

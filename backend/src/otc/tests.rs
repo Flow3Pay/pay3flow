@@ -420,6 +420,7 @@ pub(super) async fn fixture() -> (Service, tokio::task::JoinHandle<()>, String) 
         jwt: crate::core::jwt::Jwt::new("fixture-jwt"),
         http: reqwest::Client::new(),
         near_intents: None,
+        chat_rate: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
     };
     let client = service.pool.get().await.unwrap();
     client.batch_execute("UPDATE otc_controls SET paused=FALSE; UPDATE otc_observers SET paused=FALSE,last_scan=now(),checkpoint='{\"block\":\"0x1\",\"timestamp\":\"2026-10-10T00:00:00Z\"}'; INSERT INTO otc_inventory(chain,balance,gas_reserve,observed_at) VALUES('ethereum',1000000000,0,now()),('everscale',10000000000000,1000000000,now())").await.unwrap();
@@ -1138,6 +1139,7 @@ async fn p2p_fixture() -> (Service, tokio::task::JoinHandle<()>, String, String)
         jwt: crate::core::jwt::Jwt::new("fixture-jwt"),
         http: reqwest::Client::new(),
         near_intents: None,
+        chat_rate: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
     };
     let owner = format!("{base}/actors/customer");
     let taker = format!("{base}/actors/customer2");

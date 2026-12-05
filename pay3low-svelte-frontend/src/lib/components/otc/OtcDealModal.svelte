@@ -5,6 +5,7 @@
   import { connectWallet } from "$lib/wallet-session";
   import type { RouteExecution } from "$lib/exchange";
   import { identiconDataUri } from "$lib/otc/identicon";
+  import { lockPageScroll } from "$lib/page-scroll-lock";
   import OtcChatModal from "./OtcChatModal.svelte";
   import PaymentMethodPicker from "../PaymentMethodPicker.svelte";
   import type { CryptoNetwork } from "$lib/networks";
@@ -24,8 +25,10 @@
   export let onActiveDeals: (deals: P2pDeal[]) => void = () => {};
 
   let dialog: HTMLDialogElement | undefined;
+  let unlockPageScroll: (() => void) | undefined;
   let chatModal: { openChat(current: P2pDeal, owner: Session): Promise<void>; closeChat(): void } | undefined;
   let chatOpen = false;
+  let chatWasOpen = false;
   let unreadChatCount = 0;
   let sourcePickerOpen = false;
   let sourcePickerStage: "currency" | "detail" = "currency";
@@ -295,10 +298,20 @@
 
   async function present() {
     await tick();
-    if (dialog && !dialog.open) dialog.showModal();
+    if (dialog && !dialog.open) {
+      unlockPageScroll?.();
+      unlockPageScroll = lockPageScroll();
+      dialog.showModal();
+      if (chatWasOpen && deal && session) {
+        chatWasOpen = false;
+        chatOpen = true;
+        void chatModal?.openChat(deal, session);
+      }
+    }
   }
 
   function dismiss() {
+    chatWasOpen = chatOpen;
     chatModal?.closeChat();
     if (selectedId) {
       dismissed.add(selectedId);
@@ -306,6 +319,8 @@
     }
     autoOpen = false;
     if (dialog?.open) dialog.close();
+    unlockPageScroll?.();
+    unlockPageScroll = undefined;
     selectedId = "";
     error = "";
     copied = "";
@@ -685,6 +700,14 @@
         <strong>{deal.terms.usdt_amount}</strong><small>{deal.terms.stablecoin || "USDT"}</small>
       </div>
       <div class="dealActions">
+      {#if session}
+        <button type="button" class="chatButton" aria-label={chatOpen ? say("Close deal chat", "Закрыть чат сделки") : say("Open deal chat", "Открыть чат сделки")} on:click={toggleChat} data-testid="otc-p2p-open-chat">
+          <svg width="17" height="17" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M4 4.5h12a1.5 1.5 0 0 1 1.5 1.5v7a1.5 1.5 0 0 1-1.5 1.5H9l-4.5 2v-2H4A1.5 1.5 0 0 1 2.5 13V6A1.5 1.5 0 0 1 4 4.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M6 8h8M6 11h5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          {#if unreadChatCount > 0}
+            <span class="chatBadge" aria-label={say(`${unreadChatCount} unread messages`, `${unreadChatCount} непрочитанных сообщений`)}>{unreadChatCount > 9 ? "9+" : unreadChatCount}</span>
+          {/if}
+        </button>
+      {/if}
       <button type="button" class="closeButton" aria-label={say("Close window", "Закрыть окно")} on:click={dismiss}>
         <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
       </button>
@@ -821,11 +844,9 @@
             </button>
           </div>
         </div>
-        {#if selectedSource && selectedSource.asset === outputAsset && directPaymentAvailable}
-          <p class="routeNote">{say("Same token and network: this payment is sent directly, without conversion.", "Токен и сеть совпадают: платёж отправляется напрямую, без конвертации.")}</p>
-        {:else if selectedSource}
+        {#if selectedSource && selectedSource.asset !== outputAsset}
           <p class="routeNote">{say(`The quote delivers ${netAmount} ${deal?.terms.stablecoin || "USDT"} to the seller; ${feeAmount} USDT is routed separately to the service-fee address on ${outputNetwork}.`, `Котировка доставит продавцу ${netAmount} ${deal?.terms.stablecoin || "USDT"}; ${feeAmount} USDT отдельно переводится на адрес комиссии в сети ${outputNetwork}.`)}</p>
-        {:else}
+        {:else if !selectedSource}
           <p class="routeNote">{assetLoadError || say("No compatible production payment networks are available.", "Нет доступных production-сетей для оплаты.")}</p>
         {/if}
         <div class="routeActions">
@@ -895,14 +916,6 @@
       {:else}
         <button type="button" class="quitButton" disabled={busy || locked} data-testid="otc-p2p-close" on:click={() => void closeDeal()}>{say("Close deal", "Закрыть сделку")}</button>
       {/if}
-      {#if session}
-        <button type="button" class="chatButton" aria-label={chatOpen ? say("Close deal chat", "Закрыть чат сделки") : say("Open deal chat", "Открыть чат сделки")} on:click={toggleChat} data-testid="otc-p2p-open-chat">
-          <svg width="17" height="17" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M4 4.5h12a1.5 1.5 0 0 1 1.5 1.5v7a1.5 1.5 0 0 1-1.5 1.5H9l-4.5 2v-2H4A1.5 1.5 0 0 1 2.5 13V6A1.5 1.5 0 0 1 4 4.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M6 8h8M6 11h5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-          {#if unreadChatCount > 0}
-            <span class="chatBadge" aria-label={say(`${unreadChatCount} unread messages`, `${unreadChatCount} непрочитанных сообщений`)}>{unreadChatCount > 9 ? "9+" : unreadChatCount}</span>
-          {/if}
-        </button>
-      {/if}
     </div>
     </section>
     <OtcChatModal bind:this={chatModal} onClose={() => { chatOpen = false; }} onIncomingMessage={handleIncomingChatMessage} />
@@ -935,7 +948,7 @@
   .dealId code { overflow:hidden; color:var(--color-text-soft); font-family:var(--font-mono); font-size:10px; text-overflow:ellipsis; white-space:nowrap; }
   .copyButton { display:grid; min-width:30px; min-height:30px; flex:0 0 auto; place-items:center; border:1px solid var(--color-border); border-radius:7px; color:var(--color-text-soft); font-size:9px; }
   .copyButton:focus-visible { outline:var(--focus-ring-width) solid var(--color-focus); outline-offset:2px; }
-  .dealDeadline { margin:7px 26px 0; color:var(--color-text-faint); font-size:10px; line-height:1.45; }
+     .dealDeadline { margin:7px 20px 0; color:var(--color-text-faint); font-size:10px; line-height:1.45; }
   .people { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:16px; padding:26px 26px 0; }
   .person { display:grid; min-width:0; justify-items:start; gap:8px; }
   .person.other { justify-items:end; }
@@ -961,6 +974,7 @@
   .methodControls { position: relative; z-index: 4; display: flex; width: 100%; max-width: none; min-width: 0; align-items: stretch; justify-content: flex-start; gap: 0; overflow: hidden; border: 1px solid var(--exchange-asset-border, var(--color-border)); border-radius: 5px; background: var(--exchange-asset-bg, var(--color-panel)); }
   .methodTrigger { display: flex; width: auto; min-width: 0; min-height: 44px; flex: 1 1 auto; align-items: center; gap: 7px; padding: 6px 8px 6px 6px; border: 0; border-radius: 0; background: transparent; text-align: left; }
   .methodTrigger:hover { background: color-mix(in srgb, var(--exchange-asset-bg, var(--color-panel)) 80%, var(--color-paper)); }
+  .methodTrigger svg { margin-left: auto; }
   .methodTrigger:focus-visible, .networkButton:focus-visible { outline: var(--focus-ring-width) solid var(--color-focus); outline-offset: calc(-1 * var(--focus-ring-width)); }
   .methodAvatar { display: grid; width: 28px; height: 28px; flex: 0 0 auto; place-items: center; overflow: hidden; border-radius: 50%; }
   .methodAvatar img { display: block; width: 20px; height: 20px; object-fit: contain; border-radius: 50%; }

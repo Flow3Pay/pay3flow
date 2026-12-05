@@ -59,6 +59,14 @@ pub struct Service {
     pub(crate) jwt: Jwt,
     pub(crate) http: reqwest::Client,
     pub(crate) near_intents: Option<NearIntentsProvider>,
+    pub(crate) chat_rate: Arc<
+        std::sync::Mutex<
+            std::collections::HashMap<
+                String,
+                (Vec<std::time::Instant>, Option<std::time::Instant>),
+            >,
+        >,
+    >,
 }
 impl Service {
     /// Load OTC configuration, disabled by default, and build bounded HTTP transport.
@@ -85,6 +93,7 @@ impl Service {
             secrets_key: Arc::from(secrets_key),
             jwt: Jwt::new(&format!("otc:{jwt_secret}")),
             near_intents: None,
+            chat_rate: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             http: reqwest::Client::builder()
                 .timeout(std::time::Duration::from_secs(15))
                 .redirect(reqwest::redirect::Policy::none())

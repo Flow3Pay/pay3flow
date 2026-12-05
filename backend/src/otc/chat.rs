@@ -14,7 +14,7 @@ use chrono::{DateTime, Utc};
 use deadpool_postgres::GenericClient;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 const HISTORY_LIMIT: i64 = 100;
@@ -98,6 +98,29 @@ impl Service {
         content: &str,
     ) -> Result<ChatMessage> {
         let content = validate_content(content)?;
+        let key = format!("{}:{}", actor, trade_id);
+        {
+            let mut guard = self.chat_rate.lock().unwrap();
+            let entry = guard
+                .entry(key.clone())
+                .or_insert_with(|| (Vec::new(), None));
+            let now = Instant::now();
+            if let Some(until) = entry.1 {
+                if now < until {
+                    return Err(invalid("rate_limited"));
+                }
+                entry.1 = None;
+                entry.0.clear();
+            }
+            entry
+                .0
+                .retain(|timestamp| now.duration_since(*timestamp) < Duration::from_secs(10));
+            if entry.0.len() >= 20 {
+                entry.1 = Some(now + Duration::from_secs(20));
+                return Err(invalid("rate_limited"));
+            }
+            entry.0.push(now);
+        }
         let mut client = self.pool.get().await?;
         let tx = client.transaction().await?;
         let lock_key = format!("otc-p2p-chat:{trade_id}");
@@ -199,6 +222,9 @@ async fn handle(mut socket: WebSocket, service: Service) {
                         Ok(message) => {
                             cursor = cursor.max(message.sequence);
                             if send(&mut socket, &json!({"type":"message","message":message})).await.is_err() { break; }
+                        }
+                        Err(Error::Invalid(message)) if message == "rate_limited" => {
+                            if send(&mut socket, &json!({"type":"error","code":"rate_limited"})).await.is_err() { break; }
                         }
                         Err(Error::Invalid(_)) => {
                             if send(&mut socket, &json!({"type":"error","code":"invalid_message"})).await.is_err() { break; }
