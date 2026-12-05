@@ -243,9 +243,19 @@
     }
   }
 
+  function playChatOpenSound() {
+    try {
+      const audio = new Audio("/sounds/chat-open-notification.mp3");
+      void audio.play();
+    } catch {
+      // Ignore autoplay restrictions.
+    }
+  }
+
   function handleIncomingChatMessage() {
     if (chatOpen) {
       unreadChatCount = 0;
+      playChatOpenSound();
       return;
     }
     unreadChatCount += 1;
