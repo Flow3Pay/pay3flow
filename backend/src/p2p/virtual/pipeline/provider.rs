@@ -23,6 +23,10 @@ use crate::route_engine::{Amount, Asset, PublicRouteQuote};
 use super::super::model::RouteBatch;
 use super::super::streaming::send_batch;
 
+// Provider quotes are useful when they arrive early, but a user search must not
+// wait for every slow or rate-limited venue. Results are streamed as they land.
+const PROVIDER_WORKFLOW_BUDGET: std::time::Duration = std::time::Duration::from_secs(8);
+
 pub(super) async fn produce_workflow_routes(
     service: &P2pSearchService,
     query: &NormalizedRouteQuery,
@@ -30,7 +34,7 @@ pub(super) async fn produce_workflow_routes(
     target_is_crypto: bool,
     batches: mpsc::Sender<RouteBatch>,
 ) -> Result<()> {
-    if !query.includes_exchangers() {
+    if !query.includes_exchangers() && !query.includes_swap() {
         return Ok(());
     }
     // Larger catalogs retain all supported networks, but a search must stay bounded.
@@ -69,11 +73,10 @@ pub(super) async fn produce_workflow_routes(
         };
         Ok::<_, anyhow::Error>(result)
     };
-    let (_routes, exhaustive) =
-        match tokio::time::timeout(std::time::Duration::from_secs(60), search).await {
-            Ok(result) => result?,
-            Err(_) => (Vec::new(), false),
-        };
+    let (_routes, exhaustive) = match tokio::time::timeout(PROVIDER_WORKFLOW_BUDGET, search).await {
+        Ok(result) => result?,
+        Err(_) => (Vec::new(), false),
+    };
     if !exhaustive {
         send_batch(
             &batches,

@@ -12,7 +12,9 @@ export interface DiscoveryQuery {
   target_payment_method?: string;
   allow_cross_venue: boolean;
   max_actions: number;
-  exchange_mode: "all" | "p2p" | "exchanger";
+  /** Comma-separated market categories: p2p, exchanger, swap, spot. */
+  methods?: string;
+  exchange_mode?: "all" | "p2p" | "exchanger" | "swap" | "spot";
   sources?: string;
   intermediary_assets?: string;
   cursor?: string;

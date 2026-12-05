@@ -22,7 +22,7 @@ impl P2pSearchService {
             return Vec::new();
         }
         let mut intermediary_groups = HashMap::<String, Vec<Asset>>::new();
-        for intermediary in self.intermediary_assets(query).await {
+        for intermediary in self.workflow_intermediary_assets(query).await {
             intermediary_groups
                 .entry(intermediary.symbol.clone())
                 .or_default()

@@ -290,8 +290,10 @@ Useful route parameters:
 | `intermediary_assets` | Comma-separated crypto bridges for fiat routes or crypto cycles; omitted crypto-cycle intermediaries come from provider catalogs |
 | `source_payment_method`, `target_payment_method` | Bank or payment-method filters |
 | `sources` | Comma-separated source slugs; omit to search all configured adapters |
+| `methods` | Comma-separated market categories: `p2p`, `exchanger`, `swap`, `spot`. The converter always sends all enabled categories. Takes precedence over `exchange_mode`. |
+| `exchange_mode` | Legacy single category (`all`, `p2p`, `exchanger`, `swap`, `spot`); used only when `methods` is absent |
 | `allow_cross_venue` | Allow routes whose legs execute on different venues |
-| `max_actions` | Optional spot crypto-cycle action limit, `2`–`8`. Each trade counts once; switching venues adds one transfer. Set `8` to include complex routes with more than five actions. Omit for the existing two/three-trade search. |
+| `max_actions` | Optional spot crypto-cycle action limit, `2`–`8`. Each trade counts once; switching venues adds one transfer. The converter always searches `8`, so routes longer than five actions are included. |
 | `merchant_only` | Keep merchant ads only |
 | `min_orders` | Minimum completed orders reported by a venue |
 | `min_completion_rate` | Completion-rate fraction from `0` to `1` |
@@ -300,13 +302,15 @@ Useful route parameters:
 
 `routes_found` counts all unique valid routes before `limit` is applied.
 
-The **Complex routes** switch in converter settings requests `max_actions=8`
-for spot crypto cycles. Extended searches inspect at most 10,000 graph
-continuations in stable order and can return shorter routes as well. They are
-bounded searches, not an exhaustive scan of 10,000 complete routes. Intermediate
-assets cannot repeat. Bid/ask prices include the existing estimated trading fee;
-transfer fees and order-book depth remain unverified. These routes are estimates
-and do not execute a sequence of trades automatically.
+The converter always requests `max_actions=8` for spot crypto cycles; there is
+no separate complex-route switch to turn the wider search on. Extended searches
+inspect at most 10,000 graph continuations in stable order and can return
+shorter routes as well. They are bounded searches, not an exhaustive scan of
+10,000 complete routes, and results stream in as they are found, so the wider
+depth does not delay the first routes. Intermediate assets cannot repeat. Bid/ask
+prices include the existing estimated trading fee; transfer fees and order-book
+depth remain unverified. These routes are estimates and do not execute a
+sequence of trades automatically.
 
 The separate capability graph published to Fmatch/Lefine supports
 `route_max_depth` up to `8` (default `4`); its edges already count individual

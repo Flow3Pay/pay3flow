@@ -636,7 +636,7 @@ impl RouteEngine {
             let fiat = Asset::new(fiat, None)?;
             for symbol in &config.p2p_assets {
                 let response = p2p
-                    .search(crate::p2p::P2pSearchQuery {
+                    .search_background(crate::p2p::P2pSearchQuery {
                         fiat: fiat.symbol.clone(),
                         asset: symbol.clone(),
                         side: crate::p2p::P2pSide::BuyCrypto,
@@ -1644,7 +1644,7 @@ mod tests {
                     serde_json::from_value(json!({
                         "source_fiat": "NEAR", "target_fiat": target, "source_amount": 1.25,
                         "source_network": source_network, "target_network": "near",
-                        "sources": "near-intents", "exchange_mode": "exchanger"
+                        "sources": "near-intents", "exchange_mode": "swap"
                     }))
                     .unwrap(),
                 )

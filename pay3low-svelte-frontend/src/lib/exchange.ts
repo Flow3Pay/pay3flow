@@ -581,7 +581,8 @@ export function fetchP2pRoutes(query: {
   sourcePaymentFeePercent?: number;
   targetPaymentFeePercent?: number;
   sources?: string[];
-  exchangeMode?: "all" | "p2p" | "exchanger";
+  methods?: string;
+  exchangeMode?: "all" | "p2p" | "exchanger" | "swap" | "spot";
   allowCrossVenue?: boolean;
   maxActions?: number;
   limit?: number;
@@ -629,6 +630,9 @@ export function fetchP2pRoutes(query: {
   if (query.sources?.length) {
     params.set("sources", query.sources.join(","));
   }
+  if (query.methods) {
+    params.set("methods", query.methods);
+  }
   if (query.exchangeMode) {
     params.set("exchange_mode", query.exchangeMode);
   }
@@ -656,6 +660,7 @@ function routeQueryPayload(query: P2pLiveQuery): Record<string, unknown> {
     source_payment_fee_percent: query.sourcePaymentFeePercent,
     target_payment_fee_percent: query.targetPaymentFeePercent,
     sources: query.sources?.join(","),
+    methods: query.methods,
     exchange_mode: query.exchangeMode ?? "all",
     allow_cross_venue: query.allowCrossVenue ?? true,
     max_actions: query.maxActions,

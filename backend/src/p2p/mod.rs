@@ -18,7 +18,7 @@ pub use models::{
 pub(crate) use declarative::DeclarativeP2pSource;
 pub(crate) use models::P2pOfferMarket;
 pub use routes::{
-    CryptoCycleLeg, CryptoMarketPath, ExchangeMode, P2pRoute, P2pRouteSearchQuery,
+    CryptoCycleLeg, CryptoMarketPath, ExchangeMode, MarketSelection, P2pRoute, P2pRouteSearchQuery,
     P2pRouteSearchResponse, RouteAssetStatus, RouteCostKind, RouteExecutionDescriptor, RouteFee,
     RouteProfitability,
 };

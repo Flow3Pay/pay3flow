@@ -49,6 +49,21 @@ pub(in crate::p2p) fn provider_coefficient_key(provider: &str, from: &Asset, to:
     format!("coefficient|{provider}|{from}|{to}")
 }
 
+/// Wallet-signed swap routers and exchange offices are different products, so
+/// the settings can switch them independently.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::p2p) enum ProviderMarket {
+    Exchanger,
+    Swap,
+}
+
+pub(in crate::p2p) fn provider_market(provider: &str) -> ProviderMarket {
+    match provider {
+        "cow-swap" | "symbiosis" | "near-intents" | "0x" => ProviderMarket::Swap,
+        _ => ProviderMarket::Exchanger,
+    }
+}
+
 pub(in crate::p2p) fn provider_priority(provider: &str) -> u8 {
     match provider {
         // Pay3Flow's own OTC book is read from the local database, so it is quoted

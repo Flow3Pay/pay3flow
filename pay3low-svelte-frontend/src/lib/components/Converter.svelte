@@ -79,19 +79,25 @@
   type AmountSide = "source" | "target";
   const REFRESH_OPTIONS: RefreshSeconds[] = [0, 5, 15, 30, 60, 300];
   type P2pSource = string;
-  type ExchangeMethod = "p2p" | "exchanger";
+  type ExchangeMethod = "p2p" | "exchanger" | "swap" | "spot";
   type ProviderSearchMode = "selectable" | "always_on" | "catalog_only";
   type P2pSourceOption = { id: P2pSource; label: string; iconUrl: string; searchable: boolean; searchMode: ProviderSearchMode; feeDescription?: string };
-  const INITIAL_ROUTE_BATCH_SIZE = 100;
-  const ROUTE_BATCH_SIZE = 100;
-  const ROUTE_BATCH_DELAY_MS = 10;
+  // Reveal routes a few at a time so live batches glide in instead of jumping.
+  const INITIAL_ROUTE_BATCH_SIZE = 5;
+  const ROUTE_BATCH_SIZE = 4;
+  const ROUTE_BATCH_DELAY_MS = 40;
+  // Always search the full action depth; the backend streams results as they
+  // land, so a wider search never delays the first routes.
+  const MAX_ROUTE_ACTIONS = 8;
   const INTERNAL_DISCOVERY_SOURCES = new Set(["fmatch", "database_cache", "provider_fallback", "provider"]);
   let INTERMEDIARY_ASSETS: string[] = [];
-  const EXCHANGE_METHODS: ExchangeMethod[] = ["p2p", "exchanger"];
+  const EXCHANGE_METHODS: ExchangeMethod[] = ["p2p", "exchanger", "swap", "spot"];
+  const EXCHANGE_METHOD_LABELS: Record<ExchangeMethod, string> = { p2p: "P2P", exchanger: "Exchangers", swap: "Swap", spot: "Spot" };
+  function exchangeMethodLabel(method: ExchangeMethod): string { return t(EXCHANGE_METHOD_LABELS[method], {}, activeLocale); }
   let paymentMethods: PaymentMethod[] = [];
   let paymentCatalogError = "";
   let paymentCatalogLoading = true;
-  const STORAGE = { amount: "pay3flow.exchange.amount", refresh: "pay3flow.exchange.refresh-seconds", activityPeriod: "pay3flow.exchange.activity-period", activityVisible: "pay3flow.exchange.activity-visible", routesVisible: "pay3flow.exchange.routes-visible", sources: "pay3flow.exchange.p2p-sources", knownSources: "pay3flow.exchange.known-p2p-sources", methods: "pay3flow.exchange.methods", corridor: "pay3flow.exchange.corridor", sourceMethod: "pay3flow.exchange.source-method", targetMethod: "pay3flow.exchange.target-method", sourceNetwork: "pay3flow.exchange.source-network", targetNetwork: "pay3flow.exchange.target-network", direction: "pay3flow.exchange.direction-reversed", assets: "pay3flow.exchange.intermediary-assets" };
+  const STORAGE = { amount: "pay3flow.exchange.amount", refresh: "pay3flow.exchange.refresh-seconds", activityPeriod: "pay3flow.exchange.activity-period", activityVisible: "pay3flow.exchange.activity-visible", routesVisible: "pay3flow.exchange.routes-visible", sources: "pay3flow.exchange.p2p-sources", knownSources: "pay3flow.exchange.known-p2p-sources", methods: "pay3flow.exchange.methods.v2", corridor: "pay3flow.exchange.corridor", sourceMethod: "pay3flow.exchange.source-method", targetMethod: "pay3flow.exchange.target-method", sourceNetwork: "pay3flow.exchange.source-network", targetNetwork: "pay3flow.exchange.target-network", direction: "pay3flow.exchange.direction-reversed", assets: "pay3flow.exchange.intermediary-assets" };
 
   let corridors: ExchangeCorridor[] = [];
   let corridorId = "";
@@ -133,7 +139,6 @@
   let venueUrls: Record<string, string> = {};
   let providerGuidance: Record<string, ProviderGuidance> = {};
   let selectedSources: P2pSource[] = [];
-  let complexRoutes = false;
   let selectedExchangeMethods: ExchangeMethod[] = [...EXCHANGE_METHODS];
   let selectedIntermediaryAssets: string[] = [];
   let searching = false;
@@ -621,7 +626,7 @@
     source_network:sourceMethod?.kind === "wallet" ? sourceNetwork?.id : undefined,
     target_network:targetMethod?.kind === "wallet" ? targetNetwork?.id : undefined,
     intermediary_assets:selectedIntermediaryAssets.join(",") || undefined, sources:selectedSources.join(",") || undefined,
-    exchange_mode:exchangeMode, max_actions:complexRoutes ? 8 : 4, allow_cross_venue:true,
+    methods:selectedExchangeMethods.join(","), max_actions:MAX_ROUTE_ACTIONS, allow_cross_venue:true,
   } satisfies DiscoveryQuery;
   $: sourceCurrencyChoice = sourceMethod?.currency || sourceCurrency;
   $: targetCurrencyChoice = targetMethod?.currency || targetCurrency;
@@ -633,7 +638,7 @@
   $: targetNetworks = targetMethod?.kind === "wallet" ? networks.filter((network) => network.currencies.includes(targetMethod!.currency)) : [];
   $: sourceNetwork = sourceNetworks.find((network) => network.id === sourceNetworkId) ?? (sourceMethod?.kind === "wallet" ? preferredNetwork(sourceMethod.currency) : undefined);
   $: targetNetwork = targetNetworks.find((network) => network.id === targetNetworkId) ?? (targetMethod?.kind === "wallet" ? preferredNetwork(targetMethod.currency) : undefined);
-  $: availableCurrencies = [...new Set([...paymentMethods.map(method => method.currency), ...networks.flatMap(network => network.currencies)])].sort();
+  $: availableCurrencies = [...new Set([...paymentMethods.filter((method) => method.kind !== "wallet").map((method) => method.currency), ...corridors.flatMap((corridor) => [corridor.source_currency, corridor.target_currency])])].sort();
   $: sourceCurrencyChoices = currencyChoicesFor(availableCurrencies);
   $: targetCurrencyChoices = currencyChoicesFor(availableCurrencies);
   $: showBelarusP2pWarning = selectedExchangeMethods.includes("p2p") && [sourceMethod, targetMethod].some((method) => method?.kind === "bank" && method.country === "BY" && method.currency === "BYN");
@@ -725,9 +730,8 @@
   $: filteredAlwaysOnProviders = alwaysOnProviders.filter((source) => `${source.label} ${source.id}`.toLowerCase().includes(exchangesQuery.trim().toLowerCase()));
   $: filteredIntermediaryAssets = INTERMEDIARY_ASSETS.filter((asset) => asset.toLowerCase().includes(exchangesQuery.trim().toLowerCase()));
   $: showRefreshSettings = !settingsQuery || "auto-refresh refresh interval time обновление время custom seconds sec off".includes(settingsQuery.trim().toLowerCase()) || REFRESH_OPTIONS.some((seconds) => refreshOptionLabel(seconds).toLowerCase().includes(settingsQuery.trim().toLowerCase()));
-  $: showExchangeMethods = !settingsQuery || "exchange methods p2p exchangers".includes(settingsQuery.trim().toLowerCase()) || "обмен методы".includes(settingsQuery.trim().toLowerCase());
-  $: exchangeMode = selectedExchangeMethods.length === EXCHANGE_METHODS.length ? "all" as const : selectedExchangeMethods[0];
-  $: searchSignature = `${corridor?.id ?? ""}:${sourceMethod?.id ?? ""}:${sourceNetwork?.id ?? ""}:${targetMethod?.id ?? ""}:${targetNetwork?.id ?? ""}:${amountSide}:${amount}:${targetAmount}:${selectedSources.join(",")}:${selectedExchangeMethods.join(",")}:${selectedIntermediaryAssets.join(",")}:${directionReversed}:${complexRoutes}`;
+  $: showExchangeMethods = !settingsQuery || "exchange methods p2p exchangers swap spot".includes(settingsQuery.trim().toLowerCase()) || "обмен методы".includes(settingsQuery.trim().toLowerCase());
+  $: searchSignature = `${corridor?.id ?? ""}:${sourceMethod?.id ?? ""}:${sourceNetwork?.id ?? ""}:${targetMethod?.id ?? ""}:${targetNetwork?.id ?? ""}:${amountSide}:${amount}:${targetAmount}:${selectedSources.join(",")}:${selectedExchangeMethods.join(",")}:${selectedIntermediaryAssets.join(",")}:${directionReversed}`;
   $: scheduleAutomaticSearch(searchSignature, preferencesLoaded, urlReady, hasAmount, initialSearchReady);
   $: manageRefresh(guideRequested || walkthroughOpen ? 0 : refreshSeconds, lastUpdatedAt, hasAmount);
   $: if (preferencesLoaded) persistPreferences(amount, refreshSeconds, selectedSources, selectedExchangeMethods, selectedIntermediaryAssets, corridorId, sourceMethodId, targetMethodId, sourceNetwork?.id ?? sourceNetworkId, targetNetwork?.id ?? targetNetworkId, directionReversed);
@@ -1073,7 +1077,7 @@
     controller?.abort(); cancelRouteRendering(); revealedRouteCount = 0; controller = new AbortController(); const signal = controller.signal; const currentRequest = ++requestId; searchStartedAt = Date.now(); searching = true; awaitingFirstRoute = true; routesFound = 0; foundVenueIds = []; foundVenues = []; venueStats = {}; venueListOpen = false; responseMetrics = new SearchResponseMetrics(); error = null;
     let rerunForTargetAmount = false;
     try {
-      const liveQuery = { sourceFiat: selectedSourceCurrency, targetFiat: selectedTargetCurrency, sourceAmount: value, intermediaryAssets: !sourceWallet && !targetWallet && selectedIntermediaryAssets.length ? selectedIntermediaryAssets : undefined, sourceNetwork: sourceWallet ? sourceNetwork?.id : undefined, targetNetwork: targetWallet ? targetNetwork?.id : undefined, sourcePaymentMethod: sourceWallet || sourceMethod.kind === "currency" ? undefined : sourceMethod.p2pQuery, targetPaymentMethod: targetWallet || targetMethod.kind === "currency" ? undefined : targetMethod.p2pQuery, sourcePaymentFeePercent: sourceWallet ? 0 : sourceMethod.bankFeePercent, targetPaymentFeePercent: targetWallet ? 0 : targetMethod.bankFeePercent, sources: selectedSources, exchangeMode, allowCrossVenue: true, maxActions: complexRoutes ? 8 : undefined, limit: 40, countActivity };
+      const liveQuery = { sourceFiat: selectedSourceCurrency, targetFiat: selectedTargetCurrency, sourceAmount: value, intermediaryAssets: !sourceWallet && !targetWallet && selectedIntermediaryAssets.length ? selectedIntermediaryAssets : undefined, sourceNetwork: sourceWallet ? sourceNetwork?.id : undefined, targetNetwork: targetWallet ? targetNetwork?.id : undefined, sourcePaymentMethod: sourceWallet || sourceMethod.kind === "currency" ? undefined : sourceMethod.p2pQuery, targetPaymentMethod: targetWallet || targetMethod.kind === "currency" ? undefined : targetMethod.p2pQuery, sourcePaymentFeePercent: sourceWallet ? 0 : sourceMethod.bankFeePercent, targetPaymentFeePercent: targetWallet ? 0 : targetMethod.bankFeePercent, sources: selectedSources, methods: selectedExchangeMethods.join(","), allowCrossVenue: true, maxActions: MAX_ROUTE_ACTIONS, limit: 40, countActivity };
       let response: P2pRouteSearchResponse;
       if (useDiscovery) {
         routesExpanded = true;
@@ -1364,16 +1368,11 @@
                     </section>
                   {/if}
                   {#if showExchangeMethods}
-                    <section class="settingsSection"><div class="settingsSectionHeading"><strong>{t("Exchange methods", {}, activeLocale)}</strong><span>Choose one or both</span></div>
-                      <div class="settingsToggleGrid" aria-label={t("Exchange methods", {}, activeLocale)}>{#each EXCHANGE_METHODS as method}{@const enabled = selectedExchangeMethods.includes(method)}<button type="button" class="settingsToggleOption" aria-pressed={enabled} on:click={() => toggleExchangeMethod(method)}><span>{method === "p2p" ? "P2P" : t("Exchangers", {}, activeLocale)}</span><span class="iosSwitch" class:iosSwitchOn={enabled} aria-hidden="true"><i></i></span></button>{/each}</div>
+                    <section class="settingsSection"><div class="settingsSectionHeading"><strong>{t("Exchange methods", {}, activeLocale)}</strong><span>Choose any categories</span></div>
+                      <div class="settingsToggleGrid" aria-label={t("Exchange methods", {}, activeLocale)}>{#each EXCHANGE_METHODS as method}{@const enabled = selectedExchangeMethods.includes(method)}<button type="button" class="settingsToggleOption" aria-pressed={enabled} on:click={() => toggleExchangeMethod(method)}><span>{exchangeMethodLabel(method)}</span><span class="iosSwitch" class:iosSwitchOn={enabled} aria-hidden="true"><i></i></span></button>{/each}</div>
                     </section>
                   {/if}
-                  {#if !settingsQuery || "complex routes actions сложные маршруты действия".includes(settingsQuery.trim().toLowerCase())}
-                    <section class="settingsSection"><div class="settingsSectionHeading"><strong>{activeLocale === "ru" ? "Сложные маршруты" : "Complex routes"}</strong><span>{activeLocale === "ru" ? "Криптоциклы: до 8 действий, включая переводы между биржами" : "Crypto cycles: up to 8 actions, including transfers between exchanges"}</span></div>
-                      <button type="button" class="settingsToggleOption" aria-pressed={complexRoutes} on:click={() => { complexRoutes = !complexRoutes; initialSearchReady = true; resetResults(); }}><span>{activeLocale === "ru" ? "Искать маршруты длиннее 5 действий" : "Include routes longer than 5 actions"}</span><span class="iosSwitch" class:iosSwitchOn={complexRoutes} aria-hidden="true"><i></i></span></button>
-                    </section>
-                  {/if}
-                  {#if settingsQuery && !"complex routes actions сложные маршруты действия".includes(settingsQuery.trim().toLowerCase()) && !showRefreshSettings && !showExchangeMethods}<p class="settingsNoResults">No matching settings</p>{/if}
+                  {#if settingsQuery && !showRefreshSettings && !showExchangeMethods}<p class="settingsNoResults">No matching settings</p>{/if}
                 </div>
               </div>
             </div>

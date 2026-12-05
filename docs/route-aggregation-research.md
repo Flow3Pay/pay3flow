@@ -250,9 +250,11 @@ remain untested without its credential. Local configuration is not a deployment.
 The complete provider audit does not mean an exhaustive Cartesian search of all
 token pairs.
 
-The fiat workflow uses at most 32 amount-specific jobs per provider and a
-45-second provider search budget; the overall workflow quote stage is capped at
-60 seconds and cancels pending work while retaining streamed routes. Provider limits and incomplete searches remain
+The fiat workflow uses at most 32 amount-specific jobs per provider and an
+8-second provider workflow budget; the fiat composer budget is 20 seconds and
+cancels pending work while retaining streamed routes. Background catalog
+refreshes use separate provider permits, so they cannot queue ahead of a user
+search. Provider limits and incomplete searches remain
 visible. Same-chain token swaps and cross-chain swaps can sit between fiat
 providers, but arbitrary chains of several independent swap providers are not
 implemented. Fiat quote prices remain estimates: bank availability, withdrawal

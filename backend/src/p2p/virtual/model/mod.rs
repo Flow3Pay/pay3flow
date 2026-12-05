@@ -1,6 +1,6 @@
 pub(in crate::p2p) mod provider;
 
-use crate::p2p::routes::ExchangeMode;
+use crate::p2p::routes::MarketSelection;
 use crate::p2p::{P2pOffer, P2pOfferMarket, P2pRoute, P2pSearchResponse, SourceStatus};
 
 #[derive(Debug, Clone)]
@@ -24,7 +24,7 @@ pub(in crate::p2p) struct NormalizedRouteQuery {
     pub(in crate::p2p) max_price_deviation_bps: u32,
     pub(in crate::p2p) limit: usize,
     pub(in crate::p2p) sources: Option<String>,
-    pub(in crate::p2p) exchange_mode: ExchangeMode,
+    pub(in crate::p2p) methods: MarketSelection,
 }
 
 impl NormalizedRouteQuery {
@@ -35,21 +35,32 @@ impl NormalizedRouteQuery {
     }
 
     pub(in crate::p2p) fn includes_p2p(&self) -> bool {
-        matches!(self.exchange_mode, ExchangeMode::All | ExchangeMode::P2p)
+        self.methods.p2p
     }
 
     pub(in crate::p2p) fn includes_exchangers(&self) -> bool {
-        matches!(
-            self.exchange_mode,
-            ExchangeMode::All | ExchangeMode::Exchanger
-        )
+        self.methods.exchanger
+    }
+
+    pub(in crate::p2p) fn includes_swap(&self) -> bool {
+        self.methods.swap
+    }
+
+    pub(in crate::p2p) fn includes_spot(&self) -> bool {
+        self.methods.spot
+    }
+
+    /// P2P ads and exchange-office offers share the offer pipeline. Either one
+    /// keeps that pipeline running; both together leave the market unfiltered.
+    pub(in crate::p2p) fn includes_offers(&self) -> bool {
+        self.methods.p2p || self.methods.exchanger
     }
 
     pub(in crate::p2p) fn offer_market(&self) -> Option<P2pOfferMarket> {
-        match self.exchange_mode {
-            ExchangeMode::All => None,
-            ExchangeMode::P2p => Some(P2pOfferMarket::P2p),
-            ExchangeMode::Exchanger => Some(P2pOfferMarket::DirectExchange),
+        match (self.methods.p2p, self.methods.exchanger) {
+            (true, true) => None,
+            (false, true) => Some(P2pOfferMarket::DirectExchange),
+            _ => Some(P2pOfferMarket::P2p),
         }
     }
 

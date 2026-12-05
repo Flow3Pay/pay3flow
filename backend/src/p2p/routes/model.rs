@@ -14,6 +14,78 @@ pub enum ExchangeMode {
     All,
     P2p,
     Exchanger,
+    Swap,
+    Spot,
+}
+
+/// The market categories a search may use. P2P ads, exchange-office offers,
+/// wallet-signed swaps and spot trading are separate products, so a request can
+/// combine any of them instead of the old all-or-none exchanger switch.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MarketSelection {
+    pub p2p: bool,
+    pub exchanger: bool,
+    pub swap: bool,
+    pub spot: bool,
+}
+
+impl MarketSelection {
+    pub fn all() -> Self {
+        Self {
+            p2p: true,
+            exchanger: true,
+            swap: true,
+            spot: true,
+        }
+    }
+
+    /// Parse the comma-separated `methods` list, falling back to the legacy
+    /// single `exchange_mode` value when the list is absent.
+    ///
+    /// # Errors
+    /// Returns a message when the list names an unknown category or is empty.
+    pub fn from_query(methods: Option<&str>, mode: ExchangeMode) -> Result<Self, String> {
+        let Some(methods) = methods.map(str::trim).filter(|value| !value.is_empty()) else {
+            return Ok(match mode {
+                ExchangeMode::All => Self::all(),
+                ExchangeMode::P2p => Self {
+                    p2p: true,
+                    ..Self::default()
+                },
+                ExchangeMode::Exchanger => Self {
+                    exchanger: true,
+                    ..Self::default()
+                },
+                ExchangeMode::Swap => Self {
+                    swap: true,
+                    ..Self::default()
+                },
+                ExchangeMode::Spot => Self {
+                    spot: true,
+                    ..Self::default()
+                },
+            });
+        };
+        let mut selection = Self::default();
+        for method in methods.split(',') {
+            match method.trim().to_ascii_lowercase().as_str() {
+                "" => {}
+                "p2p" => selection.p2p = true,
+                "exchanger" | "exchangers" => selection.exchanger = true,
+                "swap" => selection.swap = true,
+                "spot" => selection.spot = true,
+                other => return Err(format!("unknown exchange method {other}")),
+            }
+        }
+        if selection == Self::default() {
+            return Err("methods must name at least one exchange method".into());
+        }
+        Ok(selection)
+    }
+
+    pub fn providers(self) -> bool {
+        self.exchanger || self.swap
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -51,7 +123,10 @@ pub struct P2pRouteSearchQuery {
     pub limit: Option<usize>,
     /// Optional comma-separated list of P2P sources to query.
     pub sources: Option<String>,
-    /// Limit results to P2P offers, exchanger routes, or search both (default).
+    /// Optional comma-separated market categories: `p2p`, `exchanger`, `swap`, `spot`.
+    /// Takes precedence over `exchange_mode`.
+    pub methods: Option<String>,
+    /// Legacy single-category switch kept for older clients. Prefer `methods`.
     #[serde(default)]
     pub exchange_mode: ExchangeMode,
 }

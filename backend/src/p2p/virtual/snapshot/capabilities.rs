@@ -2,9 +2,11 @@ use futures::stream::{FuturesUnordered, StreamExt};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::p2p::r#virtual::model::provider::{network_priority, provider_market, ProviderMarket};
 use crate::p2p::routes::{
     intermediary_asset_priority, provider_priority, source_selected, NormalizedRouteQuery,
-    RouteProviderCapability, MAX_PROVIDER_ASSETS,
+    RouteProviderCapability, MAX_PROVIDER_ASSETS, MAX_WORKFLOW_INTERMEDIARY_ASSETS,
+    MAX_WORKFLOW_NETWORKS_PER_SYMBOL,
 };
 use crate::p2p::P2pSearchService;
 use crate::route_engine::{canonical_network_id, Asset, PublicRouteProvider};
@@ -222,6 +224,10 @@ impl P2pSearchService {
         self.route_providers
             .iter()
             .filter(|provider| source_selected(query, provider.name()))
+            .filter(|provider| match provider_market(provider.name()) {
+                ProviderMarket::Swap => query.includes_swap(),
+                ProviderMarket::Exchanger => query.includes_exchangers(),
+            })
             .cloned()
             .collect::<Vec<_>>()
             .into()
@@ -285,6 +291,40 @@ impl P2pSearchService {
             .collect::<HashSet<_>>();
         assets.retain(|asset| allowed.contains(&asset.symbol));
         assets
+    }
+
+    /// Provider workflows quote each intermediary network separately. Bound the
+    /// Cartesian product so a token with many networks cannot turn one search
+    /// into hundreds of external quote requests.
+    pub(in crate::p2p) async fn workflow_intermediary_assets(
+        &self,
+        query: &NormalizedRouteQuery,
+    ) -> Vec<Asset> {
+        let assets = self.intermediary_assets(query).await;
+        let mut groups: Vec<(String, Vec<Asset>)> = Vec::new();
+        for asset in assets {
+            if let Some((_, group)) = groups
+                .iter_mut()
+                .find(|(symbol, _)| symbol == &asset.symbol)
+            {
+                group.push(asset);
+            } else {
+                groups.push((asset.symbol.clone(), vec![asset]));
+            }
+        }
+        for (_, group) in &mut groups {
+            group.sort_by_key(|asset| network_priority(asset.location.as_deref()));
+        }
+        let mut bounded = Vec::new();
+        for round in 0..MAX_WORKFLOW_NETWORKS_PER_SYMBOL {
+            for (_, group) in &groups {
+                if let Some(asset) = group.get(round) {
+                    bounded.push(asset.clone());
+                }
+            }
+        }
+        bounded.truncate(MAX_WORKFLOW_INTERMEDIARY_ASSETS);
+        bounded
     }
 
     pub(in crate::p2p) fn assets_on_network(

@@ -83,8 +83,8 @@
   const compact = (value: number) => Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(value);
   const routeCountLabel = (count: number, language: Locale) => formatRouteCount(count, language);
   const reduceMotion = () => typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const routeFlipDuration = (distance: number) => reduceMotion() || routes.length > 12 ? 0 : Math.min(680, 260 + distance * 0.65);
-  const routeEnterDuration = () => reduceMotion() || routes.length > 12 ? 0 : 380;
+  const routeFlipDuration = (distance: number) => reduceMotion() || routes.length > 40 ? 0 : Math.min(680, 260 + distance * 0.65);
+  const routeEnterDuration = () => reduceMotion() ? 0 : 380;
   $: circularSearch = sourceCurrency.toUpperCase() !== "ANY" && sourceCurrency.toUpperCase() === targetCurrency.toUpperCase();
   $: visibleRoutes = selectedVenueId
     ? routes.filter((route) => route.legs.some((leg) => leg.provider.toLowerCase() === selectedVenueId) || route.route_provider?.toLowerCase() === selectedVenueId || route.market_path?.venue.toLowerCase() === selectedVenueId)
@@ -150,7 +150,7 @@
         <ul class="routeList">
           {#each visibleRoutes as route, index (route.route_id)}
             {@const complete = route.status === "complete"}
-            <li animate:flip={{ duration: routeFlipDuration, easing: quintOut }} in:fly={{ y: 18, duration: routeEnterDuration(), easing: quintOut }}><div class="routeCardShell">
+            <li animate:flip={{ duration: routeFlipDuration, easing: quintOut }} in:fly={{ y: 18, duration: routeEnterDuration(), delay: reduceMotion() ? 0 : (index % 4) * 30, easing: quintOut }}><div class="routeCardShell">
               <div class:routeBest={route.is_current_best} class:selected={route.route_id === selectedRouteId} class="routeCard" data-testid={complete ? "complete-route" : "partial-route"}>
               <button type="button" class="routeCardMain" disabled={!complete} aria-pressed={route.route_id === selectedRouteId} aria-label={`Select route ${index + 1}: ${money(route.target_amount_minor, route.target_currency, route.target_amount)}`} on:click={(event) => cardClick(event, route)}>
                 <span class="routeTopline"><span class="routeRank">#{String(index + 1).padStart(2, "0")}</span><span class="routeBadges">{#if route.is_current_best}<span class="bestBadge" data-testid="best-route-badge">{t("Best router", {}, $locale)}</span>{/if}{#if routeUsesOtc(route)}<span class="otcBadge" data-testid="otc-fast-route-badge" title={t("Quoted instantly from the Pay3Flow OTC book", {}, $locale)}><img src={venueIcon(OTC_PROVIDER)} alt="" width="13" height="13" aria-hidden="true" />{t("Pay3Flow OTC", {}, $locale)}</span>{/if}{#if route.profitability}<span class={route.is_current_best ? "bestBadge" : "deltaBadge"}>{profitLabel(route)}</span>{:else if !route.is_current_best}<span class="deltaBadge">{spreadLabel(route.spread_bps, $locale)}</span>{/if}</span></span>
@@ -180,7 +180,7 @@
           {/each}
           <!-- Futures result cards paused by product decision; retain draft markup for later.
           {#each futuresOpportunities as opportunity, index (`${opportunity.contract}-${opportunity.long_venue}-${opportunity.short_venue}`)}
-            <li animate:flip={{ duration: routeFlipDuration, easing: quintOut }} in:fly={{ y: 18, duration: routeEnterDuration(), easing: quintOut }}>
+            <li animate:flip={{ duration: routeFlipDuration, easing: quintOut }} in:fly={{ y: 18, duration: routeEnterDuration(), delay: reduceMotion() ? 0 : (index % 4) * 30, easing: quintOut }}>
               <div class="routeCardShell">
                 <article class="routeCard futuresCard" data-testid="futures-opportunity">
                   <div class="routeCardMain">

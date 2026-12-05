@@ -17,6 +17,9 @@ use crate::p2p::{
 use super::super::model::RouteBatch;
 use super::super::streaming::send_batch;
 
+const MAX_FIAT_INTERMEDIARIES: usize = 12;
+const FIAT_PIPELINE_BUDGET: std::time::Duration = std::time::Duration::from_secs(20);
+
 pub(super) async fn produce_fiat_to_fiat(
     service: &P2pSearchService,
     query: &NormalizedRouteQuery,
@@ -26,6 +29,12 @@ pub(super) async fn produce_fiat_to_fiat(
     assets.sort_by_key(|asset| {
         crate::p2p::routes::intermediary_asset_priority(asset, &query.target_currency)
     });
+    // The unqualified catalog can contain every supported token. Keep the
+    // prioritized liquid subset for an implicit search; explicit selections
+    // are already bounded by the API.
+    if !query.assets_explicit {
+        assets.truncate(MAX_FIAT_INTERMEDIARIES);
+    }
     let mut searches = stream::iter(assets.into_iter().map(|asset| {
         let entry = super::leg_query_for(query, &query.source_currency, &asset, P2pSide::BuyCrypto);
         let exit = super::leg_query_for(query, &query.target_currency, &asset, P2pSide::SellCrypto);
@@ -39,14 +48,15 @@ pub(super) async fn produce_fiat_to_fiat(
         )
     }))
     .buffer_unordered(4);
-    // Keep the same budget as the provider composers and preserve streamed work.
+    // Keep a bounded budget while preserving streamed work. Four assets run at
+    // a time, so a twelve-asset default needs roughly 3-4 provider rounds.
     let search = async {
         while let Some(result) = searches.next().await {
             result?;
         }
         Ok::<_, anyhow::Error>(())
     };
-    if let Ok(result) = tokio::time::timeout(std::time::Duration::from_secs(60), search).await {
+    if let Ok(result) = tokio::time::timeout(FIAT_PIPELINE_BUDGET, search).await {
         result?;
     } else {
         send_batch(

@@ -372,6 +372,9 @@ pub struct P2pSearchService {
     background_pipeline_semaphore: Arc<Semaphore>,
     background_last_started: Arc<Mutex<Option<Instant>>>,
     provider_search_semaphores: Arc<HashMap<String, Arc<Semaphore>>>,
+    // Catalog refreshes and other maintenance work must not queue ahead of a
+    // user search on the same provider.
+    background_search_semaphores: Arc<HashMap<String, Arc<Semaphore>>>,
     pub(crate) redis: Option<RedisPool>,
     pub(crate) provider_capabilities_cache: Arc<RwLock<Option<ProviderCapabilitiesSnapshot>>>,
     pub(crate) service_latencies: ServiceLatencyTracker,
@@ -752,7 +755,8 @@ impl P2pSearchService {
         });
         fiat_intermediaries.sort();
         fiat_intermediaries.dedup();
-        let provider_search_semaphores = provider_search_semaphores(&sources);
+        let provider_semaphores = provider_search_semaphores(&sources);
+        let background_semaphores = provider_search_semaphores(&sources);
         Ok(Self {
             enabled: config.p2p_search_enabled,
             timeout,
@@ -776,7 +780,8 @@ impl P2pSearchService {
             quote_refreshes: Arc::new(Mutex::new(HashSet::new())),
             background_pipeline_semaphore: Arc::new(Semaphore::new(MAX_BACKGROUND_SEARCHES)),
             background_last_started: Arc::new(Mutex::new(None)),
-            provider_search_semaphores,
+            provider_search_semaphores: provider_semaphores,
+            background_search_semaphores: background_semaphores,
             redis: None,
             provider_capabilities_cache: Arc::new(RwLock::new(None)),
             service_latencies: ServiceLatencyTracker::default(),
@@ -786,7 +791,8 @@ impl P2pSearchService {
 
     #[cfg(test)]
     pub(crate) fn with_sources(sources: Vec<Arc<dyn P2pSource>>, timeout: Duration) -> Self {
-        let provider_search_semaphores = provider_search_semaphores(&sources);
+        let provider_semaphores = provider_search_semaphores(&sources);
+        let background_semaphores = provider_search_semaphores(&sources);
         Self {
             enabled: true,
             timeout,
@@ -836,7 +842,8 @@ impl P2pSearchService {
             quote_refreshes: Arc::new(Mutex::new(HashSet::new())),
             background_pipeline_semaphore: Arc::new(Semaphore::new(MAX_BACKGROUND_SEARCHES)),
             background_last_started: Arc::new(Mutex::new(None)),
-            provider_search_semaphores,
+            provider_search_semaphores: provider_semaphores,
+            background_search_semaphores: background_semaphores,
             redis: None,
             provider_capabilities_cache: Arc::new(RwLock::new(None)),
             service_latencies: ServiceLatencyTracker::default(),
@@ -919,6 +926,18 @@ impl P2pSearchService {
 
     pub async fn search(&self, query: P2pSearchQuery) -> Result<P2pSearchResponse> {
         self.run_search(query, None, None).await
+    }
+
+    /// Maintenance searches use separate provider permits so a catalog refresh
+    /// cannot delay a user's route request.
+    pub async fn search_background(&self, query: P2pSearchQuery) -> Result<P2pSearchResponse> {
+        self.run_search_with_semaphores(
+            query,
+            None,
+            None,
+            self.background_search_semaphores.clone(),
+        )
+        .await
     }
 
     pub(crate) async fn search_market(
@@ -1182,8 +1201,29 @@ impl P2pSearchService {
         updates: Option<mpsc::Sender<P2pSearchResponse>>,
         market: Option<P2pOfferMarket>,
     ) -> Result<P2pSearchResponse> {
+        self.run_search_with_semaphores(
+            query,
+            updates,
+            market,
+            self.provider_search_semaphores.clone(),
+        )
+        .await
+    }
+
+    async fn run_search_with_semaphores(
+        &self,
+        query: P2pSearchQuery,
+        updates: Option<mpsc::Sender<P2pSearchResponse>>,
+        market: Option<P2pOfferMarket>,
+        provider_search_semaphores: Arc<HashMap<String, Arc<Semaphore>>>,
+    ) -> Result<P2pSearchResponse> {
         let response = self
-            .run_search_once(query.clone(), updates.clone(), market)
+            .run_search_once(
+                query.clone(),
+                updates.clone(),
+                market,
+                provider_search_semaphores.clone(),
+            )
             .await?;
         if !response.offers.is_empty() {
             return Ok(response);
@@ -1193,7 +1233,12 @@ impl P2pSearchService {
         if fallback_query.payment_method.is_some() {
             fallback_query.payment_method = None;
             let response = self
-                .run_search_once(fallback_query.clone(), updates.clone(), market)
+                .run_search_once(
+                    fallback_query.clone(),
+                    updates.clone(),
+                    market,
+                    provider_search_semaphores.clone(),
+                )
                 .await?;
             if !response.offers.is_empty() {
                 return Ok(response);
@@ -1202,7 +1247,9 @@ impl P2pSearchService {
         if fallback_query.min_orders.is_some() || fallback_query.min_completion_rate.is_some() {
             fallback_query.min_orders = None;
             fallback_query.min_completion_rate = None;
-            return self.run_search_once(fallback_query, updates, market).await;
+            return self
+                .run_search_once(fallback_query, updates, market, provider_search_semaphores)
+                .await;
         }
         Ok(response)
     }
@@ -1212,6 +1259,7 @@ impl P2pSearchService {
         query: P2pSearchQuery,
         updates: Option<mpsc::Sender<P2pSearchResponse>>,
         market: Option<P2pOfferMarket>,
+        provider_search_semaphores: Arc<HashMap<String, Arc<Semaphore>>>,
     ) -> Result<P2pSearchResponse> {
         if !self.enabled {
             bail!("P2P search is disabled");
@@ -1250,7 +1298,6 @@ impl P2pSearchService {
             })
             .cloned()
             .collect::<Vec<_>>();
-        let provider_search_semaphores = self.provider_search_semaphores.clone();
         let mut searches = selected_sources
             .into_iter()
             .map(|source| {

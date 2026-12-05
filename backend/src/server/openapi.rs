@@ -1677,6 +1677,7 @@ fn extra_parameters(path: &str, method: &str) -> Vec<Value> {
             "target_payment_method",
             "intermediary_assets",
             "sources",
+            "methods",
             "exchange_mode",
             "cursor",
         ] {
@@ -1700,6 +1701,11 @@ fn extra_parameters(path: &str, method: &str) -> Vec<Value> {
         parameters.push(json!({"name":"min_completion_rate","in":"query","required":false,"schema":{"type":"number"}}));
     }
     if path == "/api/p2p/routes" && method == "get" {
+        parameters.push(json!({
+            "name": "methods", "in": "query", "required": false,
+            "description": "Comma-separated market categories: p2p, exchanger, swap, spot. Takes precedence over exchange_mode.",
+            "schema": { "type": "string" }
+        }));
         parameters.push(json!({
             "name": "count_activity", "in": "query", "required": false,
             "description": "Set true for a user-initiated search; false for automatic route refresh.",

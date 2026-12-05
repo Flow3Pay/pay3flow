@@ -12,12 +12,15 @@ use uuid::Uuid;
 
 use super::routes::{is_fiat_currency, normalize_query, profitability_for_route};
 use super::service::PaymentMethodMatch;
-use super::{ExchangeMode, P2pRoute, P2pRouteSearchQuery, RouteProfitability, SourceStatus};
+use super::{
+    ExchangeMode, MarketSelection, P2pRoute, P2pRouteSearchQuery, RouteProfitability, SourceStatus,
+};
 use crate::banks::{Bank, BankFilters};
 use crate::core::{redis, state::AppState};
 use crate::route_engine::Asset;
 
 const BATCH_SIZE: usize = 16;
+const BATCH_CONCURRENCY: usize = 8;
 const BATCH_SECONDS: u64 = 30;
 const CURSOR_TTL: u64 = 900;
 
@@ -46,6 +49,8 @@ pub struct DiscoveryQuery {
     pub target_payment_method: Option<String>,
     pub intermediary_assets: Option<String>,
     pub sources: Option<String>,
+    /// Comma-separated market categories (`p2p`, `exchanger`, `swap`, `spot`).
+    pub methods: Option<String>,
     #[serde(default)]
     pub exchange_mode: ExchangeMode,
     pub merchant_only: Option<bool>,
@@ -81,6 +86,8 @@ impl DiscoveryQuery {
         }
         self.source_amount = self.source_amount.trim().to_string();
         self.sources = super::normalize_sources(self.sources.take())?;
+        MarketSelection::from_query(self.methods.as_deref(), self.exchange_mode)
+            .map_err(anyhow::Error::msg)?;
         self.limit = Some(self.limit.unwrap_or(40).clamp(1, 100));
         if self.max_actions.is_some_and(|n| !(2..=8).contains(&n)) {
             bail!("max_actions must be between 2 and 8");
@@ -466,10 +473,11 @@ fn concrete_query(
                 .allow_cross_venue
                 .unwrap_or(query.mode == DiscoveryMode::Arbitrage),
         ),
-        max_actions: Some(query.max_actions.unwrap_or(4)),
+        max_actions: Some(query.max_actions.unwrap_or(8)),
         max_price_deviation_bps: query.max_price_deviation_bps,
         limit: Some(100),
         sources: query.sources.clone(),
+        methods: query.methods.clone(),
         exchange_mode: query.exchange_mode,
     }
 }
@@ -1141,7 +1149,8 @@ pub async fn run(
         .filter(|e| e.network.is_some())
         .filter_map(|e| Asset::new(&e.currency, e.network.as_deref()).ok())
         .collect::<Vec<_>>();
-    // Valuation is indicative only, and never uses the payments service's mock FX table.
+    // Crypto prices are local, but fiat valuations call external providers. Do
+    // not delay the first route batch for them; merge them when they arrive.
     let currencies = indices
         .iter()
         .flat_map(|&i| {
@@ -1164,25 +1173,23 @@ pub async fn run(
         .into_iter()
         .filter(|c| is_fiat_currency(c))
         .collect::<Vec<_>>();
-    let fiat_jobs = fiats
-        .into_iter()
-        .map(|currency| {
-            let service = state.p2p.clone();
+    let (fiat_tx, mut fiat_values) = mpsc::channel(1);
+    let valuation_service = state.p2p.clone();
+    tokio::spawn(async move {
+        let jobs = fiats.into_iter().map(|currency| {
+            let service = valuation_service.clone();
             async move {
                 let price = service.discovery_fiat_usd(&currency).await;
                 (currency, price)
             }
-        })
-        .collect::<Vec<_>>();
-    let fiat_values = stream::iter(fiat_jobs)
-        .buffer_unordered(4)
-        .collect::<Vec<_>>()
-        .await;
-    for (currency, price) in fiat_values {
-        if let Some(price) = price {
-            prices.insert(currency, price);
-        }
-    }
+        });
+        let values = stream::iter(jobs)
+            .buffer_unordered(4)
+            .collect::<Vec<_>>()
+            .await;
+        let _ = fiat_tx.send(values).await;
+    });
+    let mut fiat_values_loaded = false;
     let concrete_jobs = indices
         .iter()
         .map(|&index| {
@@ -1213,7 +1220,7 @@ pub async fn run(
         }
     }).collect::<Vec<_>>();
     drop(snapshot_tx);
-    let mut jobs = stream::iter(jobs).buffer_unordered(4);
+    let mut jobs = stream::iter(jobs).buffer_unordered(BATCH_CONCURRENCY);
     let deadline = tokio::time::sleep(Duration::from_secs(BATCH_SECONDS));
     tokio::pin!(deadline);
     let mut partitions = HashMap::new();
@@ -1225,6 +1232,18 @@ pub async fn run(
             _ = &mut deadline => { response.coverage.combinations_timed_out=indices.len().saturating_sub(response.coverage.batch_completed); break; },
             _ = async { if let Some(tx)=&updates { tx.closed().await } else { std::future::pending::<()>().await } } => bail!("search cancelled"),
             Some(index) = starts.recv() => { started.insert(index); },
+            values = fiat_values.recv(), if !fiat_values_loaded => {
+                fiat_values_loaded = true;
+                if let Some(values) = values {
+                    for (currency, price) in values {
+                        if let Some(price) = price {
+                            prices.insert(currency, price);
+                        }
+                    }
+                    sort_results(&mut response.routes,query.mode); response.routes_found=response.routes.len();
+                    if let Some(tx)=&updates { let mut visible=response.clone(); visible.routes.truncate(query.limit.unwrap_or(40)); if tx.send(visible).await.is_err() { bail!("search cancelled"); } }
+                }
+            },
             snapshot=snapshots.recv(), if snapshots_open => {
                 if let Some((index,job,snapshot))=snapshot {
                     // A streamed snapshot is not a completed search, even when empty.

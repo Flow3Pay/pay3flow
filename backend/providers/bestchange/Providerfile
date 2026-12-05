@@ -722,7 +722,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::p2p::{P2pRouteSearchQuery, P2pSearchService};
+    use crate::p2p::{ExchangeMode, P2pRouteSearchQuery, P2pSearchService};
 
     fn source() -> BestChangeSource {
         BestChangeSource {
@@ -1123,7 +1123,8 @@ mod tests {
                 max_price_deviation_bps: None,
                 limit: Some(40),
                 sources: Some("bestchange".into()),
-                exchange_mode: Default::default(),
+                methods: Some("exchanger".into()),
+                exchange_mode: ExchangeMode::Exchanger,
             })
             .await
             .unwrap();

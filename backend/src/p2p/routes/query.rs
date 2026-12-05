@@ -31,6 +31,8 @@ pub(in crate::p2p) fn normalize_query(
         query.target_payment_fee_percent,
         "target_payment_fee_percent",
     )?;
+    let methods = MarketSelection::from_query(query.methods.as_deref(), query.exchange_mode)
+        .map_err(anyhow::Error::msg)?;
     let assets_explicit = query.intermediary_assets.is_some() || query.assets.is_some();
     let mut assets = query
         .intermediary_assets
@@ -106,7 +108,7 @@ pub(in crate::p2p) fn normalize_query(
             .unwrap_or(DEFAULT_ROUTE_LIMIT)
             .clamp(1, MAX_ROUTE_LIMIT),
         sources: normalize_sources(query.sources)?,
-        exchange_mode: query.exchange_mode,
+        methods,
     })
 }
 

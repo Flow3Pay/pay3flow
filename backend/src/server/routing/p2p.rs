@@ -14,7 +14,7 @@ use uuid::Uuid;
 use crate::core::error::AppError;
 use crate::core::state::AppState;
 use crate::p2p::{
-    ExchangeMode, FuturesSearchQuery, FuturesSearchResponse, P2pRoute, P2pRouteSearchQuery,
+    FuturesSearchQuery, FuturesSearchResponse, MarketSelection, P2pRoute, P2pRouteSearchQuery,
     P2pRouteSearchResponse, P2pSearchQuery, P2pSearchResponse,
 };
 use crate::route_engine::canonical_network_id;
@@ -806,11 +806,18 @@ impl CachedRouteResponse {
     }
 }
 
+/// Mixed and streaming searches are not cached; only an exchanger-only query has
+/// stable, amount-independent results worth reusing.
+fn exchanger_only(query: &P2pRouteSearchQuery) -> bool {
+    MarketSelection::from_query(query.methods.as_deref(), query.exchange_mode)
+        .is_ok_and(|methods| methods.exchanger && !methods.p2p && !methods.swap && !methods.spot)
+}
+
 async fn cached_route_response(
     state: &AppState,
     query: &P2pRouteSearchQuery,
 ) -> Option<P2pRouteSearchResponse> {
-    if query.exchange_mode != ExchangeMode::Exchanger {
+    if !exchanger_only(query) {
         return None;
     }
     let redis = state.redis.as_ref()?;
@@ -839,7 +846,7 @@ fn cache_route_response(
     query: &P2pRouteSearchQuery,
     response: &P2pRouteSearchResponse,
 ) {
-    if query.exchange_mode != ExchangeMode::Exchanger
+    if !exchanger_only(query)
         || response.routes_found == 0
         || response.routes.is_empty()
         || response.stale

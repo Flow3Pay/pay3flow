@@ -43,7 +43,10 @@ HTTP возвращает итоговый ответ; WebSocket публику�
 сумму, источники, ограничения репутации и способы оплаты. `limit` ограничен
 диапазоном 1–100. Явный список `intermediary_assets` (старый alias `assets`)
 содержит 1–24 кода; весь серверный каталог этим числом не обрезается.
-`max_actions`, если передан, должен быть от 2 до 8.
+`max_actions`, если передан, должен быть от 2 до 8. Конвертер всегда отправляет
+`8`, чтобы не ограничивать поиск; бюджет producers удерживает задержку.
+`methods` задаёт любую комбинацию категорий `p2p`, `exchanger`, `swap`, `spot`,
+а `exchange_mode` остаётся legacy-синонимом для одной категории.
 
 Код актива нормализуется отдельно от идентификатора сети. Старый ticker `TON`
 приводится к `GRAM`, сеть остаётся `ton`. Активы `EVER@ethereum` и
@@ -67,8 +70,9 @@ Capabilities прогреваются конкурентно и переиспо
 Для fiat → fiat одновременно ищутся entry и exit для каждого intermediary asset.
 Fiat → crypto и crypto → fiat используют соответствующий buy/sell leg, а также
 доступные provider workflows. Fiat → crypto может дополнительно сочетать entry
-с spot-путём. Прямые fiat-провайдеры и fiat cycles запускаются отдельными
-producers, когда выбран режим с обменниками.
+с spot-путём. Spot-конвертация запускается только при включённой категории
+`spot` вместе с `p2p`, а прямые fiat-провайдеры и fiat cycles — когда выбраны
+`exchanger` или `swap`.
 
 P2P-объявления читаются у выбранных venues при пользовательском запросе.
 Для direct-exchange допускаются snapshots, Fmatch и ограниченный stale fallback.
@@ -185,7 +189,7 @@ CoW/NEAR Intents. Ответы 429/quota exceeded блокируют lane на 6
 | Fmatch direct-exchange answers | Короткий memory cache, затем live Fmatch, bounded PostgreSQL stale fallback и live providers |
 | Exact provider quote cache | До 30 секунд и не дольше `expires_at`; используется только там, где ветка явно обращается к этому кэшу |
 | Fiat/provider coefficients | Обновление после 30 минут, TTL 35 минут; оценки для соответствующих workflow/background веток |
-| Завершённые route responses | Redis на 15 секунд только для `exchange_mode=exchanger`, непустых и не-stale результатов без failed leg sources; crypto cycles обходят этот кэш |
+| Завершённые route responses | Redis на 15 секунд только для exchanger-only запроса (`methods=exchanger`), непустых и не-stale результатов без failed leg sources; crypto cycles обходят этот кэш |
 
 Ключ общего route cache не содержит anonymous viewer ID. После чтения заново
 добавляются пользовательские votes, service links и execution descriptors.

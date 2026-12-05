@@ -21,8 +21,15 @@ impl P2pSearchService {
         if source_assets.is_empty() {
             return Vec::new();
         }
+        let mut intermediary_groups = HashMap::<String, Vec<Asset>>::new();
+        for intermediary in self.workflow_intermediary_assets(query).await {
+            intermediary_groups
+                .entry(intermediary.symbol.clone())
+                .or_default()
+                .push(intermediary);
+        }
         let mut exit_searches = FuturesUnordered::new();
-        for intermediary in self.intermediary_assets(query).await {
+        for (symbol, intermediaries) in intermediary_groups {
             let service = self.clone();
             let query = query.clone();
             exit_searches.push(async move {
@@ -30,7 +37,7 @@ impl P2pSearchService {
                     .search_market(
                         leg_query(
                             &query.target_currency,
-                            &intermediary.symbol,
+                            &symbol,
                             P2pSide::SellCrypto,
                             None,
                             query.target_payment_method.clone(),
@@ -39,7 +46,7 @@ impl P2pSearchService {
                         query.offer_market(),
                     )
                     .await;
-                (intermediary, exit)
+                (intermediaries, exit)
             });
         }
         let mut searches = FuturesUnordered::new();
@@ -47,7 +54,7 @@ impl P2pSearchService {
         while !exit_searches.is_empty() || !searches.is_empty() {
             tokio::select! {
             exit = exit_searches.next(), if !exit_searches.is_empty() => {
-            let Some((intermediary, exit)) = exit else {
+            let Some((intermediaries, exit)) = exit else {
                 continue;
             };
             let Ok(exit) = exit else {
@@ -59,13 +66,19 @@ impl P2pSearchService {
                     .filter(|offer| query.accepts_offer(offer))
                     .collect(),
                 query.max_price_deviation_bps,
-            )
-                .into_iter()
+            );
+            for intermediary in &intermediaries {
+            let exit_offers = exit_offers
+                .iter()
                 .filter(|offer| offer_matches_network(offer, intermediary.location.as_deref()))
                 .take(MAX_PROVIDER_OFFERS_PER_LEG)
+                .cloned()
                 .collect::<Vec<_>>();
+            if exit_offers.is_empty() {
+                continue;
+            }
             for source in &source_assets {
-                if *source == intermediary {
+                if source == intermediary {
                     continue;
                 }
                 let Ok(amount) = Amount::from_f64(query.source_amount, source.clone()) else {
@@ -73,7 +86,7 @@ impl P2pSearchService {
                 };
                 for capability in capabilities
                     .iter()
-                    .filter(|capability| capability.supports(source, &intermediary))
+                    .filter(|capability| capability.supports(source, intermediary))
                 {
                     let provider = capability.provider.clone();
                     let source = source.clone();
@@ -99,6 +112,7 @@ impl P2pSearchService {
                         let source_currency = source_currency.clone();
                         let target_currency = target_currency.clone();
                         let target_payment_method = target_payment_method.clone();
+                        let exit_offers = exit_offers.clone();
                         exit_offers.iter().filter_map(move |offer| {
                             let price = positive_number(&offer.price)?;
                             let output = quote.output.value.parse::<f64>().ok()?;
@@ -144,8 +158,8 @@ impl P2pSearchService {
                                 transfer_fee_included: !route_quote.fees.is_empty(),
                                 route_kind: "crypto_to_fiat".into(),
                                 profitability: None,
-                    cycle_legs: Vec::new(),
-                    profitability_decimals: None,
+                                cycle_legs: Vec::new(),
+                                profitability_decimals: None,
                                 bridge_currency: None,
                                 market_path: None,
                                 route_provider: Some(provider.clone()),
@@ -178,10 +192,12 @@ impl P2pSearchService {
                                 service_links: Vec::new(),
                             })
                         })
+                        .collect::<Vec<_>>()
                         })
                         .collect::<Vec<_>>()
                     });
                 }
+            }
             }
             }
             batch = searches.next(), if !searches.is_empty() => {
@@ -392,7 +408,7 @@ impl P2pSearchService {
                 let mut attempted = 0;
                 let mut failed = 0;
                 let mut budget_expired = false;
-                let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(45);
+                let deadline = tokio::time::Instant::now() + PROVIDER_WORKFLOW_BUDGET;
                 for job in jobs.into_iter().take(MAX_PROVIDER_NETWORK_PAIRS) {
                     attempted += 1;
                     let key = provider_quote_key(&provider_name, &job.from, &job.to, &job.amount);

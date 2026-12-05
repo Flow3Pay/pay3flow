@@ -116,8 +116,10 @@ composition and ranking; route cards represent complete assembled routes.
 An icon is not a guarantee that a route can execute.
 
 Pay3Flow requests up to 64 candidates per direct-exchanger Fmatch page.
-`exchange_mode=all` searches live P2P ads and direct-exchanger candidates
-concurrently, then merges the partitions while preserving source diversity.
+`methods` selects any combination of `p2p`, `exchanger`, `swap` and `spot`
+(`exchange_mode` remains as a legacy single-category alias); all selected
+categories are searched concurrently, then merged while preserving source
+diversity.
 P2P volume therefore cannot evict a direct source such as Whitebird before
 local route composition. See
 [`route-virtualization-pipeline.md`](route-virtualization-pipeline.md) for the

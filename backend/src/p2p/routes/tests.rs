@@ -98,6 +98,7 @@ async fn explicitly_selected_fiat_named_tokens_keep_crypto_routes() {
     request.source_fiat = "AMD".into();
     request.source_network = Some("ethereum".into());
     request.target_network = Some("ethereum".into());
+    request.exchange_mode = ExchangeMode::Swap;
     let response = service.search_routes(request).await.unwrap();
     assert_eq!(response.routes_found, 1);
     let route = &response.routes[0];
@@ -192,6 +193,7 @@ fn crypto_cycle_request(amount: f64) -> P2pRouteSearchQuery {
         max_price_deviation_bps: None,
         limit: Some(40),
         sources: None,
+        methods: None,
         exchange_mode: ExchangeMode::Exchanger,
     }
 }
@@ -914,7 +916,7 @@ fn query(allow_cross_venue: bool) -> NormalizedRouteQuery {
         max_price_deviation_bps: 1_000,
         limit: 20,
         sources: None,
-        exchange_mode: ExchangeMode::All,
+        methods: MarketSelection::all(),
     }
 }
 
@@ -925,19 +927,29 @@ fn exchange_mode_selects_p2p_exchangers_or_both() {
     exchanger.market = P2pOfferMarket::DirectExchange;
     let offers = [p2p, exchanger];
     let cases = [
-        (ExchangeMode::P2p, vec!["binance"]),
-        (ExchangeMode::Exchanger, vec!["whitebird"]),
-        (ExchangeMode::All, vec!["binance", "whitebird"]),
+        (None, ExchangeMode::P2p, vec!["binance"]),
+        (None, ExchangeMode::Exchanger, vec!["whitebird"]),
+        (None, ExchangeMode::All, vec!["binance", "whitebird"]),
+        (Some("p2p"), ExchangeMode::All, vec!["binance"]),
+        (Some("exchanger"), ExchangeMode::All, vec!["whitebird"]),
+        (
+            Some("p2p,exchanger"),
+            ExchangeMode::All,
+            vec!["binance", "whitebird"],
+        ),
     ];
 
-    for (exchange_mode, expected_sources) in cases {
+    for (methods, exchange_mode, expected_sources) in cases {
         let mut route_query = query(true);
-        route_query.exchange_mode = exchange_mode;
+        route_query.methods = MarketSelection::from_query(methods, exchange_mode).unwrap();
         let actual_sources = matching_offers(&offers, &route_query)
             .into_iter()
             .map(|offer| offer.source)
             .collect::<Vec<_>>();
-        assert_eq!(actual_sources, expected_sources, "mode: {exchange_mode:?}");
+        assert_eq!(
+            actual_sources, expected_sources,
+            "methods: {methods:?}, mode: {exchange_mode:?}"
+        );
     }
 }
 
@@ -1107,6 +1119,7 @@ fn same_asset_on_different_networks_is_allowed_for_provider_search() {
             max_price_deviation_bps: Some(1_000),
             limit: Some(20),
             sources: None,
+            methods: None,
             exchange_mode: ExchangeMode::All,
         },
         &["USDT".into()],
@@ -1143,6 +1156,7 @@ fn crypto_to_fiat_route_preserves_the_selected_source_network() {
             max_price_deviation_bps: Some(1_000),
             limit: Some(20),
             sources: None,
+            methods: None,
             exchange_mode: ExchangeMode::All,
         },
         &["USDT".into()],
@@ -1480,6 +1494,7 @@ async fn composes_fiat_provider_route_across_intermediary_networks() {
             max_price_deviation_bps: Some(1_000),
             limit: Some(40),
             sources: None,
+            methods: None,
             exchange_mode: ExchangeMode::All,
         })
         .await
@@ -1523,6 +1538,7 @@ async fn discovers_cardano_to_amd_from_the_p2p_catalog() {
             max_price_deviation_bps: Some(1_000),
             limit: Some(20),
             sources: None,
+            methods: None,
             exchange_mode: ExchangeMode::All,
         })
         .await
@@ -1569,6 +1585,7 @@ async fn discovers_bnd_to_amd_through_a_supported_intermediary() {
             max_price_deviation_bps: Some(1_000),
             limit: Some(20),
             sources: None,
+            methods: None,
             exchange_mode: ExchangeMode::All,
         })
         .await
@@ -1629,6 +1646,7 @@ async fn keeps_independent_quotes_from_multiple_route_providers() {
             max_price_deviation_bps: None,
             limit: Some(20),
             sources: Some("near-intents,cow-swap".into()),
+            methods: None,
             exchange_mode: ExchangeMode::All,
         })
         .await
@@ -1673,6 +1691,7 @@ async fn keeps_independent_quotes_from_multiple_route_providers() {
             max_price_deviation_bps: None,
             limit: Some(20),
             sources: Some("binance".into()),
+            methods: None,
             exchange_mode: ExchangeMode::All,
         })
         .await
@@ -1723,6 +1742,7 @@ async fn route_stream_publishes_each_provider_quote_batch_as_it_finishes() {
                     max_price_deviation_bps: None,
                     limit: Some(20),
                     sources: Some("fast-swap,slow-swap".into()),
+                    methods: None,
                     exchange_mode: ExchangeMode::All,
                 },
                 search_id,
@@ -1798,6 +1818,7 @@ async fn fiat_to_crypto_stream_does_not_batch_fast_and_slow_providers() {
                     max_price_deviation_bps: None,
                     limit: Some(20),
                     sources: Some("p2p-entry,fast-swap,slow-swap".into()),
+                    methods: None,
                     exchange_mode: ExchangeMode::All,
                 },
                 search_id,
@@ -1879,6 +1900,7 @@ async fn dispatches_only_provider_supported_network_pairs() {
             max_price_deviation_bps: None,
             limit: Some(20),
             sources: Some("record-ethereum,record-tron".into()),
+            methods: None,
             exchange_mode: ExchangeMode::All,
         })
         .await
@@ -1924,6 +1946,7 @@ async fn adds_direct_fiat_quotes_in_both_amd_rub_directions() {
                 max_price_deviation_bps: None,
                 limit: Some(20),
                 sources: Some("id-pay".into()),
+                methods: None,
                 exchange_mode: ExchangeMode::All,
             })
             .await
@@ -1974,6 +1997,7 @@ async fn composes_fiat_to_crypto_route_through_provider() {
             max_price_deviation_bps: Some(1_000),
             limit: Some(40),
             sources: None,
+            methods: None,
             exchange_mode: ExchangeMode::All,
         })
         .await
@@ -2023,6 +2047,7 @@ async fn composes_small_amd_to_btc_near_route_after_filter_fallback() {
             max_price_deviation_bps: Some(1_000),
             limit: Some(40),
             sources: None,
+            methods: None,
             exchange_mode: ExchangeMode::All,
         })
         .await
@@ -2038,23 +2063,16 @@ async fn composes_small_amd_to_btc_near_route_after_filter_fallback() {
             route.route_path.clone()
         })
         .collect::<std::collections::HashSet<_>>();
-    let expected_paths = [
-        "avalanche-c",
-        "ethereum",
-        "gnosis",
-        "near",
-        "optimism",
-        "scroll",
-    ]
-    .into_iter()
-    .map(|network| {
-        vec![
-            "AMD".to_string(),
-            format!("USDT@{network}"),
-            "BTC@near".to_string(),
-        ]
-    })
-    .collect::<std::collections::HashSet<_>>();
+    let expected_paths = ["ethereum", "tron"]
+        .into_iter()
+        .map(|network| {
+            vec![
+                "AMD".to_string(),
+                format!("USDT@{network}"),
+                "BTC@near".to_string(),
+            ]
+        })
+        .collect::<std::collections::HashSet<_>>();
     assert!(
         expected_paths.is_subset(&paths),
         "missing routes: {:?}",
@@ -2095,6 +2113,7 @@ async fn composes_crypto_to_crypto_provider_routes_for_supported_pairs() {
                 max_price_deviation_bps: Some(1_000),
                 limit: Some(40),
                 sources: None,
+                methods: None,
                 exchange_mode: ExchangeMode::All,
             })
             .await
@@ -2147,6 +2166,7 @@ async fn composes_crypto_to_fiat_route_through_provider() {
             max_price_deviation_bps: Some(1_000),
             limit: Some(40),
             sources: None,
+            methods: None,
             exchange_mode: ExchangeMode::All,
         })
         .await
@@ -2365,6 +2385,7 @@ async fn route_stream_reports_each_completed_asset_batch() {
                     max_price_deviation_bps: Some(1_000),
                     limit: Some(40),
                     sources: Some("bybit".into()),
+                    methods: None,
                     exchange_mode: ExchangeMode::All,
                 },
                 search_id,
@@ -2425,6 +2446,7 @@ async fn route_stream_publishes_a_fast_provider_before_slower_providers_finish()
                     max_price_deviation_bps: Some(1_000),
                     limit: Some(40),
                     sources: None,
+                    methods: None,
                     exchange_mode: ExchangeMode::All,
                 },
                 search_id,
@@ -2484,6 +2506,7 @@ async fn route_stream_does_not_make_a_direct_provider_wait_for_local_legs() {
                     max_price_deviation_bps: Some(1_000),
                     limit: Some(40),
                     sources: None,
+                    methods: None,
                     exchange_mode: ExchangeMode::All,
                 },
                 search_id,
@@ -2552,6 +2575,7 @@ async fn unsupported_direct_provider_stops_waiting_before_slow_local_legs() {
                     max_price_deviation_bps: Some(1_000),
                     limit: Some(40),
                     sources: Some("slow-p2p,id-pay".into()),
+                    methods: None,
                     exchange_mode: ExchangeMode::All,
                 },
                 search_id,
@@ -2644,6 +2668,7 @@ async fn direct_fiat_crypto_routes_keep_real_venue_price_outliers() {
         max_price_deviation_bps: Some(1_000),
         limit: Some(40),
         sources: None,
+        methods: None,
         exchange_mode: ExchangeMode::P2p,
     };
     for (source, target, amount) in [("KZT", "USDT", 50_000.0), ("USDT", "KZT", 100.0)] {
@@ -2743,6 +2768,7 @@ async fn composes_amd_fiat_cycle_from_catalog_intermediary() {
             max_price_deviation_bps: Some(1_000),
             limit: Some(20),
             sources: Some("id-pay".into()),
+            methods: None,
             exchange_mode: ExchangeMode::Exchanger,
         })
         .await
@@ -2788,6 +2814,7 @@ async fn provider_cycle_rejects_an_amd_price_outlier_before_quoting() {
             max_price_deviation_bps: Some(1_000),
             limit: Some(40),
             sources: None,
+            methods: None,
             exchange_mode: ExchangeMode::All,
         })
         .await
@@ -2840,6 +2867,7 @@ async fn composes_an_amd_cycle_through_a_same_chain_cow_swap() {
             max_price_deviation_bps: Some(1_000),
             limit: Some(40),
             sources: Some("outlier,cow-swap".into()),
+            methods: None,
             exchange_mode: ExchangeMode::All,
         })
         .await
@@ -2893,6 +2921,7 @@ async fn composes_an_amd_cycle_through_a_cross_chain_symbiosis_swap() {
             max_price_deviation_bps: Some(1_000),
             limit: Some(40),
             sources: Some("outlier,symbiosis".into()),
+            methods: None,
             exchange_mode: ExchangeMode::All,
         })
         .await
@@ -3033,7 +3062,7 @@ fn composes_crypto_to_crypto_route_without_fiat() {
         max_price_deviation_bps: 1_000,
         limit: 20,
         sources: None,
-        exchange_mode: ExchangeMode::All,
+        methods: MarketSelection::all(),
     };
     let tickers = vec![
         CryptoTicker {
@@ -3093,6 +3122,7 @@ async fn live_amd_to_rub_route_search() {
             max_price_deviation_bps: Some(1_000),
             limit: Some(10),
             sources: None,
+            methods: None,
             exchange_mode: ExchangeMode::All,
         })
         .await
@@ -3137,6 +3167,7 @@ async fn live_bank_filtered_amd_to_rub_route_search() {
             max_price_deviation_bps: Some(1_000),
             limit: Some(10),
             sources: None,
+            methods: None,
             exchange_mode: ExchangeMode::All,
         })
         .await

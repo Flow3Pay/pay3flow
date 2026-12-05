@@ -18,7 +18,7 @@ pub(super) use response::*;
 mod model;
 pub(super) use super::r#virtual::composition::*;
 pub use model::{
-    CryptoCycleLeg, CryptoMarketPath, ExchangeMode, P2pRoute, P2pRouteSearchQuery,
+    CryptoCycleLeg, CryptoMarketPath, ExchangeMode, MarketSelection, P2pRoute, P2pRouteSearchQuery,
     P2pRouteSearchResponse, RouteAssetStatus, RouteCostKind, RouteExecutionDescriptor, RouteFee,
     RouteProfitability,
 };
@@ -30,6 +30,10 @@ pub(super) const DEFAULT_MAX_PRICE_DEVIATION_BPS: u32 = 1_000;
 pub(super) const MAX_PROVIDER_ASSETS: usize = 12;
 pub(super) const MAX_PROVIDER_NETWORK_PAIRS: usize = 32;
 pub(super) const MAX_PROVIDER_OFFERS_PER_LEG: usize = 8;
+// Provider workflows quote one asset/network pair at a time. Keep the total
+// bounded even when a liquid ticker is available on many chains.
+pub(super) const MAX_WORKFLOW_INTERMEDIARY_ASSETS: usize = 16;
+pub(super) const MAX_WORKFLOW_NETWORKS_PER_SYMBOL: usize = 2;
 pub(super) const PROVIDER_QUOTE_CACHE_TTL: Duration = Duration::from_secs(30);
 // A complete paced pass can take about 30 minutes; retain coefficients long
 // enough for the cursor to revisit the pair without forcing a live query.

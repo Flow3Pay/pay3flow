@@ -76,41 +76,45 @@ impl P2pSearchService {
         let (batch_sender, mut batches) = route_batch_channel();
         let mut producers = FuturesUnordered::<Producer<'_>>::new();
 
-        match (source_is_crypto, target_is_crypto) {
-            (false, false) => producers.push(Box::pin(fiat::produce_fiat_to_fiat(
-                self,
-                &query,
-                batch_sender.clone(),
-            ))),
-            (false, true) => {
-                producers.push(Box::pin(fiat::produce_fiat_to_crypto(
+        // P2P ads and exchange-office offers share the offer pipeline.
+        if query.includes_offers() {
+            match (source_is_crypto, target_is_crypto) {
+                (false, false) => producers.push(Box::pin(fiat::produce_fiat_to_fiat(
                     self,
                     &query,
                     batch_sender.clone(),
-                )));
-                if query.includes_exchangers() {
-                    producers.push(Box::pin(fiat_spot::produce_fiat_spot_routes(
+                ))),
+                (false, true) => {
+                    producers.push(Box::pin(fiat::produce_fiat_to_crypto(
                         self,
                         &query,
                         batch_sender.clone(),
                     )));
+                    // A spot conversion needs a P2P or exchange-office entry leg.
+                    if query.includes_spot() && query.includes_p2p() {
+                        producers.push(Box::pin(fiat_spot::produce_fiat_spot_routes(
+                            self,
+                            &query,
+                            batch_sender.clone(),
+                        )));
+                    }
                 }
-            }
-            (true, false) => producers.push(Box::pin(fiat::produce_crypto_to_fiat(
-                self,
-                &query,
-                batch_sender.clone(),
-            ))),
-            (true, true) if query.includes_exchangers() => {
-                producers.push(Box::pin(crypto::produce_market_routes(
+                (true, false) => producers.push(Box::pin(fiat::produce_crypto_to_fiat(
                     self,
                     &query,
                     batch_sender.clone(),
-                )));
+                ))),
+                (true, true) => {}
             }
-            (true, true) => {}
         }
-        if query.includes_exchangers() {
+        if query.includes_spot() && source_is_crypto && target_is_crypto {
+            producers.push(Box::pin(crypto::produce_market_routes(
+                self,
+                &query,
+                batch_sender.clone(),
+            )));
+        }
+        if query.methods.providers() {
             producers.push(Box::pin(provider::produce_workflow_routes(
                 self,
                 &query,
@@ -119,11 +123,13 @@ impl P2pSearchService {
                 batch_sender.clone(),
             )));
             if !source_is_crypto && !target_is_crypto {
-                producers.push(Box::pin(provider::produce_direct_fiat_routes(
-                    self,
-                    &query,
-                    batch_sender.clone(),
-                )));
+                if query.includes_exchangers() {
+                    producers.push(Box::pin(provider::produce_direct_fiat_routes(
+                        self,
+                        &query,
+                        batch_sender.clone(),
+                    )));
+                }
                 if query.source_currency == query.target_currency {
                     producers.push(Box::pin(provider::produce_fiat_cycle_routes(
                         self,

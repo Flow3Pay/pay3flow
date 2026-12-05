@@ -44,11 +44,16 @@ received per USD value sent. These valuations are indicative, not execution
 quotes. Every result includes resolved settlement endpoints, missing costs,
 observation time and valuation provenance.
 
-A batch schedules up to 16 concrete combinations, at most four concurrently,
-and stops new work after 30 seconds. Existing venue request serialization,
-retries and provider quote limits still apply. Catalog loading and valuation
-can precede the route batch. The endpoint never promises the global optimum:
+A batch schedules up to 16 concrete combinations, at most eight concurrently,
+and stops new work after 30 seconds. Fiat/USD valuations are loaded alongside
+the route batch and merged when they arrive, so they cannot delay the first
+results. Existing venue request serialization, retries and provider quote limits
+still apply. The endpoint never promises the global optimum:
 `routes_exhaustive=false` also reflects the existing bounded graph composers.
+
+`methods` selects market categories (`p2p`, `exchanger`, `swap`, `spot`); the
+legacy `exchange_mode` value is used when it is absent. Every accepted batch
+forwards the same selection to each inner route search.
 
 `/ws/p2p/discovery` accepts the same query as JSON. It emits `routes_updated`
 and `search_finished` with a `response`, or `search_failed` with an `error`.
