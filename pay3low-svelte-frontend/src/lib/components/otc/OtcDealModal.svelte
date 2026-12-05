@@ -193,6 +193,14 @@
     near: "NEAR",
     ton: "TON",
   };
+  function networkIconSrc(network: string): string {
+    const id = network.toLowerCase();
+    if (id === "ethereum") return "/icons/assets/eth.png";
+    if (id === "solana") return "/icons/assets/sol.webp";
+    if (id === "near") return "/icons/assets/near.webp";
+    if (id === "ton") return "/icons/assets/ton.png";
+    return `/icons/assets/${id}.png`;
+  }
   function sourceNetworkName(network: string): string {
     return sourceNetworkNames[network.toLowerCase()] || network.charAt(0).toUpperCase() + network.slice(1);
   }
@@ -732,7 +740,7 @@
       <div class="destinationRow">
         <span class="destinationIcons" aria-hidden="true">
           <img src={deal.terms.stablecoin === "USDC" ? "/icons/assets/usdc.png" : "/icons/assets/usdt.png"} alt="" width="18" height="18" />
-          <img src={`/icons/assets/${outputNetwork === "solana" ? "sol.webp" : outputNetwork === "near" ? "near.webp" : outputNetwork + ".png"}`} alt="" width="18" height="18" />
+          <img src={networkIconSrc(outputNetwork)} alt="" width="18" height="18" />
         </span>
         <button type="button" class="copyButton" aria-label={say("Copy recipient address", "Копировать адрес получателя")} on:click={() => void copyText(deal.terms.usdt_payee, "payee")}>
           {#if copied === "payee"}<span>{say("Copied", "Скопировано")}</span>{:else}<svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="7" y="7" width="9" height="10" rx="1.5" stroke="currentColor" stroke-width="1.5"/><path d="M12 7V4.5A1.5 1.5 0 0 0 10.5 3h-6A1.5 1.5 0 0 0 3 4.5v8A1.5 1.5 0 0 0 4.5 14H7" stroke="currentColor" stroke-width="1.5"/></svg>{/if}
@@ -807,7 +815,7 @@
           </button>
           <div class="networkControl">
             <button type="button" class="networkButton" aria-haspopup="dialog" aria-label={say("Select payment network", "Выбрать сеть оплаты")} disabled={busy || locked} title={selectedSourceNetwork?.name} on:click={() => openSourcePicker("detail")}>
-              <span class="networkDot" aria-hidden="true"><img alt="" width="18" height="18" src={selectedSourceNetwork ? `/icons/assets/${selectedSourceNetwork.id === "solana" ? "sol.webp" : selectedSourceNetwork.id === "near" ? "near.webp" : selectedSourceNetwork.id + ".png"}` : "/icons/assets/eth.png"} /></span>
+              <span class="networkDot" aria-hidden="true"><img alt="" width="18" height="18" src={selectedSourceNetwork ? networkIconSrc(selectedSourceNetwork.id) : "/icons/assets/eth.png"} /></span>
               <span class="networkCopy"><span class="networkName">{selectedSourceNetwork?.name || selectedSourceAsset.split("@")[1]}</span></span>
               <svg class="networkChevron" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path></svg>
             </button>
