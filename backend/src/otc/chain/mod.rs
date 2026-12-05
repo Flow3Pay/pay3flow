@@ -29,7 +29,7 @@ fn address_bytes(value: &str) -> Result<[u8; 20]> {
 /// A public RPC answering 429 or 5xx says nothing about the chain. Retrying the
 /// read is what keeps a throttled provider from being recorded as a failed
 /// settlement attempt.
-const RPC_ATTEMPTS: u32 = 3;
+const RPC_ATTEMPTS: u32 = 6;
 
 fn transient(status: reqwest::StatusCode) -> bool {
     status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error()
@@ -93,7 +93,8 @@ impl Service {
             }
             let response = request.send().await?;
             if transient(response.status()) && attempt < RPC_ATTEMPTS {
-                tokio::time::sleep(std::time::Duration::from_millis(250 * u64::from(attempt)))
+                let delay_ms = (500u64 * (1u64 << (attempt - 1).min(4))).min(8000);
+                tokio::time::sleep(std::time::Duration::from_millis(delay_ms))
                     .await;
                 continue;
             }
