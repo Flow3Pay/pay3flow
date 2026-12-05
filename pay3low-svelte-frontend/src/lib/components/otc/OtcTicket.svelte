@@ -9,7 +9,7 @@
   import type { PaymentMethod } from "$lib/payment-methods";
   import { rate, type Direction, type Trade } from "$lib/otc/service";
   import { type SaleTicketState, type Stablecoin } from "$lib/otc/public-offers";
-  import { everFromUsd, offerTotal } from "$lib/otc/offer-amount";
+  import { everFromUsd, offerEver, offerTotal } from "$lib/otc/offer-amount";
   import { formatTokenMarketValue, formatUsdAmount, formatUsdMarketValue, sanitizeDecimalInput } from "$lib/usd-amount";
   import { walletFamily } from "$lib/wallet-execution";
   import { hotkey } from "$lib/shortcuts";
@@ -140,6 +140,25 @@
     usdEntry = "";
     void tick().then(() => document.getElementById("otc-input")?.focus());
   }
+  // The two amount legs stay independent: the market insert buttons turn the
+  // readonly conversion hint of the empty leg into its actual value.
+  $: marketEverValue = sale && !sale.everAmount && !!sale.usdtAmount && sale.marketRate
+    ? offerEver(sale.usdtAmount, sale.marketRate)?.amount || ""
+    : "";
+  $: marketUsdtValue = sale && !sale.usdtAmount && !!sale.everAmount && sale.marketRate
+    ? offerTotal(sale.everAmount, sale.marketRate)?.amount || ""
+    : "";
+  function insertMarketEver() {
+    if (!marketEverValue) return;
+    touched = true;
+    usdEntry = "";
+    sale?.onEver(marketEverValue);
+  }
+  function insertMarketUsdt() {
+    if (!marketUsdtValue) return;
+    touched = true;
+    sale?.onUsdt(marketUsdtValue);
+  }
   $: maxBalance = Number(sale?.fundedBalance || 0) > 0 ? sale?.fundedBalance || "" : "";
   $: maxActive = !!maxBalance && Number(direction === "sell" ? sale?.everAmount : sale?.usdtAmount) === Number(maxBalance);
   function applyMax() {
@@ -180,7 +199,7 @@
     <div class="sideTabs" class:selling={direction === "sell"} role="group" aria-label="Trade direction"><button type="button" disabled={busy} class:active={direction === "buy"} aria-pressed={direction === "buy"} use:hotkey={{ keys: "shift+b", allowInInputs: true }} on:click={() => { onDirection("buy"); }}>{say("Buy EVER", "Купить EVER")}</button><button type="button" disabled={busy} class:active={direction === "sell"} aria-pressed={direction === "sell"} use:hotkey={{ keys: "shift+s", allowInInputs: true }} on:click={() => { onDirection("sell"); }}>{say("Sell EVER", "Продать EVER")}</button></div>
   </div>
   <div class="moneyStack">
-  <div class="moneyPanel exchangeMoneyPanel"><div class="panelTop">{@render asset(sendAsset)}</div><div class="panelCopy"><label for="otc-input">{sale ? direction === "buy" ? say(usdMode ? "Buy amount · USD" : "Buy amount · EVER", usdMode ? "Количество к покупке · USD" : "Количество к покупке · EVER") : say(usdMode ? "Sell amount · USD" : "Sell amount · EVER", usdMode ? "Количество к продаже · USD" : "Количество к продаже · EVER") : say(`You send · ${sendAsset} on ${sendAsset === "EVER" ? "Everscale" : "Ethereum"}`, `Вы отправляете · ${sendAsset} · ${sendAsset === "EVER" ? "Everscale" : "Ethereum"}`)}</label><div class="amountRow"><input id="otc-input" class="amountInput" class:shortfall={sendShort} type="text" inputmode="decimal" autocomplete="off" spellcheck="false" value={displayedSendValue} placeholder={everHint} data-testid={sale ? "otc-offer-ever" : undefined} disabled={busy} on:input={(event) => changeSend(event.currentTarget.value)} on:focus={focusSend} on:blur={blurSend} />{#if sendShort}{@render shortfallMark("EVER")}{/if}</div>{#if sale}<div class="marketMeta"><span class="marketValue" data-testid="otc-market-value" aria-label={usdMode && usdAvailable ? say("Approximate EVER amount", "Примерная сумма в EVER") : say("Approximate USD market value", "Примерная рыночная стоимость в долларах")}>{usdMode && usdAvailable ? formatTokenMarketValue(Number(sale.everAmount), "EVER") : formatUsdMarketValue(Number(usdValue))}</span><button type="button" class="usdToggle" class:usdToggleActive={usdMode} aria-pressed={usdMode} disabled={!usdAvailable || busy} title={say("Switch amount between USD and EVER", "Переключить сумму между USD и EVER")} aria-label={say("Switch amount between USD and EVER", "Переключить сумму между USD и EVER")} use:hotkey={{ keys: "shift+$", allowInInputs: true }} on:click={toggleUsd}>USD</button>{#if maxBalance}<button type="button" class="usdToggle" class:usdToggleActive={maxActive} data-testid="otc-amount-max" aria-pressed={maxActive} disabled={busy} title={maxActive ? say("Clear the amount", "Сбросить сумму") : say("Use the whole available balance", "Внести весь доступный баланс")} aria-label={maxActive ? say("Clear the amount", "Сбросить сумму") : say("Use the whole available balance", "Внести весь доступный баланс")} use:hotkey={{ keys: "shift+*", allowInInputs: true }} on:click={applyMax}>{say("Max", "Макс")}</button>{/if}</div>{/if}</div></div>
+  <div class="moneyPanel exchangeMoneyPanel"><div class="panelTop">{@render asset(sendAsset)}</div><div class="panelCopy"><label for="otc-input">{sale ? direction === "buy" ? say(usdMode ? "Buy amount · USD" : "Buy amount · EVER", usdMode ? "Количество к покупке · USD" : "Количество к покупке · EVER") : say(usdMode ? "Sell amount · USD" : "Sell amount · EVER", usdMode ? "Количество к продаже · USD" : "Количество к продаже · EVER") : say(`You send · ${sendAsset} on ${sendAsset === "EVER" ? "Everscale" : "Ethereum"}`, `Вы отправляете · ${sendAsset} · ${sendAsset === "EVER" ? "Everscale" : "Ethereum"}`)}</label><div class="amountRow"><input id="otc-input" class="amountInput" class:shortfall={sendShort} type="text" inputmode="decimal" autocomplete="off" spellcheck="false" value={displayedSendValue} placeholder={everHint} data-testid={sale ? "otc-offer-ever" : undefined} disabled={busy} on:input={(event) => changeSend(event.currentTarget.value)} on:focus={focusSend} on:blur={blurSend} />{#if sendShort}{@render shortfallMark("EVER")}{/if}</div>{#if sale}<div class="marketMeta"><span class="marketValue" data-testid="otc-market-value" aria-label={usdMode && usdAvailable ? say("Approximate EVER amount", "Примерная сумма в EVER") : say("Approximate USD market value", "Примерная рыночная стоимость в долларах")}>{usdMode && usdAvailable ? formatTokenMarketValue(Number(sale.everAmount), "EVER") : formatUsdMarketValue(Number(usdValue))}</span><button type="button" class="usdToggle marketInsert" data-testid="otc-market-insert-ever" disabled={!marketEverValue || busy} title={say("Insert EVER for the total entered below at the market price", "Подставить EVER по рыночному курсу к сумме ниже")} aria-label={say("Insert EVER at the market price", "Подставить EVER по рыночному курсу")} on:click={insertMarketEver}>≈ EVER</button><button type="button" class="usdToggle" class:usdToggleActive={usdMode} aria-pressed={usdMode} disabled={!usdAvailable || busy} title={say("Switch amount between USD and EVER", "Переключить сумму между USD и EVER")} aria-label={say("Switch amount between USD and EVER", "Переключить сумму между USD и EVER")} use:hotkey={{ keys: "shift+$", allowInInputs: true }} on:click={toggleUsd}>USD</button>{#if maxBalance}<button type="button" class="usdToggle" class:usdToggleActive={maxActive} data-testid="otc-amount-max" aria-pressed={maxActive} disabled={busy} title={maxActive ? say("Clear the amount", "Сбросить сумму") : say("Use the whole available balance", "Внести весь доступный баланс")} aria-label={maxActive ? say("Clear the amount", "Сбросить сумму") : say("Use the whole available balance", "Внести весь доступный баланс")} use:hotkey={{ keys: "shift+*", allowInInputs: true }} on:click={applyMax}>{say("Max", "Макс")}</button>{/if}</div>{/if}</div></div>
   <ExchangeFlowBridge overlay reversed={direction === "sell"} onSwap={() => { if (!busy) onDirection(direction === "buy" ? "sell" : "buy"); }} label={`${copy.buy} / ${copy.sell}`} />
   <div class="moneyPanel exchangeMoneyPanel"><div class="panelTop">{#if sale}<div class="methodControls">
     <button type="button" class="methodTrigger" data-tooltip={`${sale.stablecoin} · ${selectedStablecoinMethod?.name ?? sale.stablecoin}`} aria-haspopup="dialog" aria-label={say(`Select recipient asset: ${sale.stablecoin}`, `Выбрать актив получения: ${sale.stablecoin}`)} use:hotkey={{ keys: "shift+t", allowInInputs: true }} on:click={() => openStablecoinPicker("currency")}>
@@ -193,7 +212,7 @@
       <span class="networkCopy"><span class="networkName">{selectedStablecoinNetwork?.name ?? sale.stablecoinNetwork}</span></span>
       <svg class="networkChevron" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
     </button></div>
-  </div>{:else}{@render asset(receiveAsset)}{/if}</div><div class="panelCopy"><label for="otc-receive">{sale ? direction === "buy" ? say(`Total to pay · ${sale.stablecoin}`, `Всего к оплате · ${sale.stablecoin}`) : say(`Total to receive · ${sale.stablecoin}`, `Всего к получению · ${sale.stablecoin}`) : say(`You receive · ${receiveAsset} on ${receiveAsset === "EVER" ? "Everscale" : "Ethereum"}`, `Вы получаете · ${receiveAsset} · ${receiveAsset === "EVER" ? "Everscale" : "Ethereum"}`)}</label><div class="amountRow"><input id="otc-receive" class="amountInput amountOutput" class:shortfall={receiveShort} class:blocked={belowMinimum} readonly={!sale} value={receiveValue} data-testid={sale ? "otc-offer-usdt" : undefined} disabled={busy} inputmode="decimal" autocomplete="off" on:input={(event) => changeReceive(event.currentTarget.value)} placeholder={usdtHint} />{#if receiveShort}{@render shortfallMark(sale?.stablecoin || "USDT")}{/if}</div></div></div>
+  </div>{:else}{@render asset(receiveAsset)}{/if}</div><div class="panelCopy"><label for="otc-receive">{sale ? direction === "buy" ? say(`Total to pay · ${sale.stablecoin}`, `Всего к оплате · ${sale.stablecoin}`) : say(`Total to receive · ${sale.stablecoin}`, `Всего к получению · ${sale.stablecoin}`) : say(`You receive · ${receiveAsset} on ${receiveAsset === "EVER" ? "Everscale" : "Ethereum"}`, `Вы получаете · ${receiveAsset} · ${receiveAsset === "EVER" ? "Everscale" : "Ethereum"}`)}</label><div class="amountRow"><input id="otc-receive" class="amountInput amountOutput" class:shortfall={receiveShort} class:blocked={belowMinimum} readonly={!sale} value={receiveValue} data-testid={sale ? "otc-offer-usdt" : undefined} disabled={busy} inputmode="decimal" autocomplete="off" on:input={(event) => changeReceive(event.currentTarget.value)} placeholder={usdtHint} />{#if receiveShort}{@render shortfallMark(sale?.stablecoin || "USDT")}{/if}</div>{#if sale}<div class="marketMeta marketMetaEnd"><button type="button" class="usdToggle marketInsert" data-testid="otc-market-insert-usdt" disabled={!marketUsdtValue || busy} title={say(`Insert ${sale.stablecoin} for the EVER amount above at the market price`, `Подставить ${sale.stablecoin} по рыночному курсу к сумме EVER выше`)} aria-label={say(`Insert ${sale.stablecoin} at the market price`, `Подставить ${sale.stablecoin} по рыночному курсу`)} on:click={insertMarketUsdt}>≈ {sale.stablecoin}</button></div>{/if}</div></div>
   </div>
   <div class="priceField">
     <div class="priceHead">
@@ -252,6 +271,8 @@
   .moneyPanel .panelCopy { display: grid; flex: none; width: 100%; grid-template-rows: 34px; gap: 2px; }
   .moneyPanel .amountInput { min-height: 34px; height: 34px; padding: 0; font-size: 28px; line-height: 1.15; letter-spacing: -.04em; }
   .moneyPanel .amountRow { display: flex; min-width: 0; align-items: center; gap: 6px; }
+  .marketMetaEnd { justify-content: flex-end; }
+  .marketInsert { letter-spacing: .01em; }
   .moneyPanel .amountRow .amountInput { width: auto; flex: 1 1 auto; min-width: 0; }
   .moneyPanel .amountInput.shortfall { color: var(--color-warn); }
   .moneyPanel .amountInput.blocked { color: var(--color-danger); }

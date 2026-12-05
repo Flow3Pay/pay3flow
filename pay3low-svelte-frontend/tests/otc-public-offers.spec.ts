@@ -151,6 +151,28 @@ test("market price suggests the USDT total without rewriting it", async ({ page 
   await expect(page.getByTestId("otc-offer-price")).toHaveValue("0.2");
 });
 
+test("market insert fills the empty leg at the market price", async ({ page }) => {
+  await setup(page, { signedIn: true });
+  const ever = page.getByTestId("otc-offer-ever");
+  const usdt = page.getByTestId("otc-offer-usdt");
+  const insertEver = page.getByTestId("otc-market-insert-ever");
+  const insertUsdt = page.getByTestId("otc-market-insert-usdt");
+  await expect(insertEver).toBeDisabled();
+  await expect(insertUsdt).toBeDisabled();
+
+  await ever.fill("100000");
+  await expect(insertUsdt).toBeEnabled();
+  await insertUsdt.click();
+  await expect(usdt).toHaveValue("105.048009");
+  await expect(insertUsdt).toBeDisabled();
+
+  await ever.fill("");
+  await expect(insertEver).toBeEnabled();
+  await insertEver.click();
+  await expect(ever).toHaveValue("99999.999428832");
+  await expect(insertEver).toBeDisabled();
+});
+
 test("the searchable token picker publishes USDC only on Ethereum ERC-20 and keeps its identity through P2P", async ({ page }) => {
   const f = await setup(page, { signedIn: true });
   await fill(page);
