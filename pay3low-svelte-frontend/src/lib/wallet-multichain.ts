@@ -278,7 +278,27 @@ async function tonUi(): Promise<TonConnect> {
   if (!manifestUrl) throw new Error("PUBLIC_TONCONNECT_MANIFEST_URL is not configured");
   if (!tonUiPromise) {
     tonUiPromise = import("@tonconnect/ui").then(({ TonConnectUI }) => {
-      const ui = new TonConnectUI({ manifestUrl });
+      // Trust Wallet exposes a TON Connect JS bridge inside its in-app browser
+      // as window.trustwallet.tonconnect, but it is not in the public wallet
+      // registry. Add it explicitly when the bridge exists so Trust Wallet is
+      // selectable alongside the registry wallets.
+      const trust = record((window as Window & { trustwallet?: unknown }).trustwallet);
+      const trustTon = record(trust?.tonconnect);
+      const options: Record<string, unknown> = { manifestUrl };
+      if (trustTon) {
+        options.walletsListConfiguration = {
+          includeWallets: [{
+            name: "Trust Wallet",
+            appName: "trustwallet",
+            imageUrl: "https://pay3flow.lefine.pro/icons/assets/ton.svg",
+            aboutUrl: "https://trustwallet.com",
+            platforms: ["chrome", "brave", "edge", "ios", "android"],
+            features: [{ name: "SendTransaction", maxMessages: 4, extraCurrencySupported: false }],
+            jsBridgeKey: "trustwallet",
+          }],
+        };
+      }
+      const ui = new TonConnectUI(options as ConstructorParameters<typeof TonConnectUI>[0]);
       ui.setConnectionNetwork("-239");
       return ui as unknown as TonConnect;
     }).catch(error => {
