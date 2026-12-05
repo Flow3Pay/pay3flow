@@ -691,7 +691,7 @@
         <img src={deal.terms.stablecoin === "USDC" ? "/icons/assets/usdc.png" : "/icons/assets/usdt.png"} alt="" width="24" height="24" />
         <b>{netAmount}</b>
       </span>
-      <span class="rail" aria-hidden="true"><span></span></span>
+      <span class="rail" aria-hidden="true"><img src="/icons/assets/p2p-flow-icon.png" alt="" width="42" height="42" /></span>
       <span class="token ever" class:done={payoutDone} class:active={p2pLegActive(deal, "payout")} class:failed={p2pLegFailed(deal, "payout")}>
         <img src="/icons/assets/ever.svg" alt="" width="24" height="24" />
         <b>{deal.terms.ever_amount}</b>
@@ -908,10 +908,8 @@
   .token.done { border-color:color-mix(in srgb, var(--color-good-ink) 38%, var(--color-border)); background:var(--otc-buy-soft); }
   .token.active { border-color:var(--color-accent-strong); box-shadow:inset 0 0 0 1px var(--color-accent-strong); }
   .token.failed { border-color:var(--color-danger); }
-  .rail { position:relative; height:2px; background:var(--color-border); }
-  .rail span { position:absolute; top:50%; left:50%; width:7px; height:7px; border-radius:50%; background:var(--color-text-faint); transform:translate(-50%,-50%); }
-  .flow.active .rail span { background:var(--color-accent-strong); animation:travel 1.4s ease-in-out infinite; }
-  .flow.done .rail span { background:var(--color-good-ink); }
+  .rail { display:flex; align-items:center; justify-content:center; height:42px; background:transparent; }
+  .rail img { width:42px; height:42px; object-fit:contain; }
   .destination { display:grid; gap:5px; margin:14px 26px 0; padding:10px 12px; border:1px solid var(--color-border); border-radius:9px; background:var(--color-panel); }
   .destination span { color:var(--color-text-soft); font-size:10px; }
   .destinationRow { display:flex; align-items:center; gap:8px; }
@@ -952,5 +950,5 @@
   @keyframes travel { 0%,100% { transform:translate(-50%,-50%); } 50% { transform:translate(calc(-50% + 13px),-50%); } }
   @media (max-width:900px) { .dealDialog.chatOpen .modalPanels { grid-template-columns:minmax(0,1fr); grid-template-rows:repeat(2,minmax(0,1fr)); } }
   @media (max-width:420px) { .people, .flow, .legs, .action { padding-right:18px; padding-left:18px; } .dealHead { padding-right:18px; padding-left:18px; } .notice, .dealMeta, .dealDeadline { margin-right:18px; margin-left:18px; } }
-  @media (prefers-reduced-motion:reduce) { .flow.active .rail span, .spinner { animation:none; } }
+  @media (prefers-reduced-motion:reduce) { .spinner { animation:none; } }
 </style>
