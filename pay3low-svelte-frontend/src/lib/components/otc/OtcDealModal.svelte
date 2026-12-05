@@ -57,7 +57,7 @@
 
   const autoMarker = "pay3flow.otc.p2p.auto.";
   const dismissMarker = "pay3flow.otc.p2p.dismissed.v1.";
-  $: say = (en: string, ru: string) => $locale === "ru" ? ru : en;
+  $: say = (en: string, ru: string, hy: string = en) => $locale === "ru" ? ru : $locale === "hy" ? hy : en;
   function markerKey(current: P2pDeal, kind: P2pLeg) {
     return `${autoMarker}${current.id}:${kind}`;
   }
@@ -105,30 +105,30 @@
   $: intentQuote = deal?.attempts?.find(attempt => attempt.kind === "payment" && !!attempt.instructions.source_asset && attempt.state !== "failed") || null;
   $: directPaymentAttempt = deal?.attempts?.find(attempt => attempt.kind === "payment" && !attempt.instructions.source_asset && attempt.state !== "failed") || null;
   $: actionLabel = action === "retry"
-    ? actionKind === "payment" && deal && !p2pOpenAttempt(deal, "payment") ? say("Choose payment network", "Выбрать сеть оплаты")
-      : actionAsset ? say(`Retry ${actionAsset}`, `Повторить ${actionAsset}`) : say("Retry", "Повторить")
+    ? actionKind === "payment" && deal && !p2pOpenAttempt(deal, "payment") ? say("Choose payment network", "Выбрать сеть оплаты", "Ընտրեք վճարման ցանցը")
+      : actionAsset ? say(`Retry ${actionAsset}`, `Повторить ${actionAsset}`, `Կրկնել ${actionAsset}`) : say("Retry", "Повторить", "Կրկնել")
     : action === "send"
-      ? actionKind === "payment" && deal && !p2pOpenAttempt(deal, "payment") ? say("Choose payment network", "Выбрать сеть оплаты")
-        : directPaymentAttempt ? say("Review transfer and send", "Проверить перевод и отправить")
-          : intentQuote ? say("Review quote and send", "Проверить котировку и отправить")
-          : actionAsset ? say(`Send ${actionAsset}`, `Отправить ${actionAsset}`) : say("Send", "Отправить")
-      : say("Confirm", "Подтвердить");
+      ? actionKind === "payment" && deal && !p2pOpenAttempt(deal, "payment") ? say("Choose payment network", "Выбрать сеть оплаты", "Ընտրեք վճարման ցանցը")
+        : directPaymentAttempt ? say("Review transfer and send", "Проверить перевод и отправить", "Ստուգել փոխանցումը և ուղարկել")
+          : intentQuote ? say("Review quote and send", "Проверить котировку и отправить", "Ստուգել գնանշումը և ուղարկել")
+          : actionAsset ? say(`Send ${actionAsset}`, `Отправить ${actionAsset}`, `Ուղարկել ${actionAsset}`) : say("Send", "Отправить", "Ուղարկել")
+      : say("Confirm", "Подтвердить", "Հաստատել");
   $: legs = deal ? p2pViewerLegs(deal) : null;
   $: myLegDone = deal && deal.my_leg ? p2pLegDone(deal, deal.my_leg) : false;
   $: overdue = !!deal && deal.state === "delivery_pending" && p2pOverdue(deal);
   $: waitingForChain = !!(deal && actionKind && p2pOpenAttempt(deal, actionKind));
   $: waitingLabel = !deal ? ""
     : !deal.counterparty_confirmed
-      ? say("Waiting for the counterparty to confirm.", "Ожидаем подтверждения контрагента.")
+      ? say("Waiting for the counterparty to confirm.", "Ожидаем подтверждения контрагента.", "Սպասում ենք գործարքի մյուս կողմի հաստատմանը։")
       : tempWalletDeal && deal.state === "delivery_pending"
-        ? say("Waiting for the counterparty to deposit EVER; the service fee is withheld on the temporary wallet.", "Ожидаем, пока контрагент внесёт EVER; комиссия удержана на временном кошельке.")
+        ? say("Waiting for the counterparty to deposit EVER; the service fee is withheld on the temporary wallet.", "Ожидаем, пока контрагент внесёт EVER; комиссия удержана на временном кошельке.", "Սպասում ենք, մինչև գործարքի մյուս կողմը մուծի EVER; ծառայության միջնորդավճարը պահվում է ժամանակավոր դրամապանակում։")
       : myLegDone
-        ? say("Your leg is complete. Waiting for the counterparty.", "Ваша часть выполнена. Ожидаем контрагента.")
+        ? say("Your leg is complete. Waiting for the counterparty.", "Ваша часть выполнена. Ожидаем контрагента.", "Ձեր մասը կատարված է։ Սպասում ենք գործարքի մյուս կողմին։")
         : waitingForChain
-          ? say("Waiting for the transfer to confirm.", "Ожидаем подтверждения перевода.")
+          ? say("Waiting for the transfer to confirm.", "Ожидаем подтверждения перевода.", "Սպասում ենք փոխանցման հաստատմանը։")
           : deal.state === "delivery_pending" && !tempWalletDeal && feeStatus !== "collected"
-            ? say("Waiting for the service fee to be confirmed.", "Ожидаем подтверждения комиссии сервиса.")
-          : say("Waiting for the counterparty.", "Ожидаем контрагента.");
+            ? say("Waiting for the service fee to be confirmed.", "Ожидаем подтверждения комиссии сервиса.", "Սպասում ենք ծառայության միջնորդավճարի հաստատմանը։")
+          : say("Waiting for the counterparty.", "Ожидаем контрагента.", "Սպասում ենք գործարքի մյուս կողմին։");
   $: {
     const active = deals.filter(p2pActive);
     if (active.length !== reportedActive) {
@@ -291,7 +291,7 @@
         destinationAssets = (result.destination_assets || []).filter(asset => otcNetworkAllowed(asset.network));
         if (routePickerOpen && deal && !selectedSourceAsset) selectedSourceAsset = defaultSourceAsset(deal);
       })
-      .catch(() => { assetLoadError = say("Payment networks are temporarily unavailable.", "Сети оплаты временно недоступны."); });
+      .catch(() => { assetLoadError = say("Payment networks are temporarily unavailable.", "Сети оплаты временно недоступны.", "Վճարային ցանցերը ժամանակավորապես անհասանելի են։"); });
     const timer = setInterval(() => { if (!busy && !locked) void refresh(); }, 4500);
     return () => clearInterval(timer);
   });
@@ -361,9 +361,9 @@
   }
 
   function explain(reason: unknown) {
-    const message = reason instanceof Error ? reason.message : say("Request failed", "Запрос не выполнен");
+    const message = reason instanceof Error ? reason.message : say("Request failed", "Запрос не выполнен", "Հարցումը ձախողվեց");
     if (/user rejected|user denied|rejected by user|denied by user|request rejected|user canceled|user cancelled|action_rejected|отклон/i.test(message)) {
-      return say("You declined the transfer in your wallet.", "Вы отклонили перевод в кошельке.");
+      return say("You declined the transfer in your wallet.", "Вы отклонили перевод в кошельке.", "Դուք մերժեցիք փոխանցումը ձեր դրամապանակում։");
     }
     return message;
   }
@@ -685,14 +685,14 @@
   bind:this={dialog}
   class="dealDialog"
   class:chatOpen
-  aria-label={say("P2P deal", "Сделка P2P")}
+  aria-label={say("P2P deal", "Сделка P2P", "P2P գործարք")}
   data-testid="otc-p2p-modal"
   on:cancel|preventDefault={dismiss}
   on:click={(event) => { if (event.target === dialog) dismiss(); }}
 >
   {#if deal}
     <div class="modalPanels">
-    <section class="dealPanel" aria-label={say("Deal details", "Детали сделки")}>
+    <section class="dealPanel" aria-label={say("Deal details", "Детали сделки", "Գործարքի մանրամասներ")}>
     <div class="dealHead">
       <div class="dealAmount">
         <strong>{deal.terms.ever_amount}</strong><small>EVER</small>
@@ -701,28 +701,28 @@
       </div>
       <div class="dealActions">
       {#if session}
-        <button type="button" class="chatButton" aria-label={chatOpen ? say("Close deal chat", "Закрыть чат сделки") : say("Open deal chat", "Открыть чат сделки")} on:click={toggleChat} data-testid="otc-p2p-open-chat">
+        <button type="button" class="chatButton" aria-label={chatOpen ? say("Close deal chat", "Закрыть чат сделки", "Փակել գործարքի չաթը") : say("Open deal chat", "Открыть чат сделки", "Բացել գործարքի չաթը")} on:click={toggleChat} data-testid="otc-p2p-open-chat">
           <svg width="17" height="17" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M4 4.5h12a1.5 1.5 0 0 1 1.5 1.5v7a1.5 1.5 0 0 1-1.5 1.5H9l-4.5 2v-2H4A1.5 1.5 0 0 1 2.5 13V6A1.5 1.5 0 0 1 4 4.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M6 8h8M6 11h5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
           {#if unreadChatCount > 0}
-            <span class="chatBadge" aria-label={say(`${unreadChatCount} unread messages`, `${unreadChatCount} непрочитанных сообщений`)}>{unreadChatCount > 9 ? "9+" : unreadChatCount}</span>
+            <span class="chatBadge" aria-label={say(`${unreadChatCount} unread messages`, `${unreadChatCount} непрочитанных сообщений`, `${unreadChatCount} չկարդացված հաղորդագրություն`)}>{unreadChatCount > 9 ? "9+" : unreadChatCount}</span>
           {/if}
         </button>
       {/if}
-      <button type="button" class="closeButton" aria-label={say("Close window", "Закрыть окно")} on:click={dismiss}>
+      <button type="button" class="closeButton" aria-label={say("Close window", "Закрыть окно", "Փակել պատուհանը")} on:click={dismiss}>
         <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
       </button>
       </div>
     </div>
 
     <div class="dealMeta" data-testid="otc-p2p-deal-id">
-      <span class="dealId"><small>{say("Deal ID", "ID сделки")}</small><code>{deal.id}</code></span>
-      <button type="button" class="copyButton" aria-label={say("Copy deal ID", "Копировать ID сделки")} on:click={() => void copyText(deal.id, "id")}>
-        {#if copied === "id"}<span>{say("Copied", "Скопировано")}</span>{:else}<svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="7" y="7" width="9" height="10" rx="1.5" stroke="currentColor" stroke-width="1.5"/><path d="M12 7V4.5A1.5 1.5 0 0 0 10.5 3h-6A1.5 1.5 0 0 0 3 4.5v8A1.5 1.5 0 0 0 4.5 14H7" stroke="currentColor" stroke-width="1.5"/></svg>{/if}
+      <span class="dealId"><small>{say("Deal ID", "ID сделки", "Գործարքի ID")}</small><code>{deal.id}</code></span>
+      <button type="button" class="copyButton" aria-label={say("Copy deal ID", "Копировать ID сделки", "Պատճենել գործարքի ID-ն")} on:click={() => void copyText(deal.id, "id")}>
+        {#if copied === "id"}<span>{say("Copied", "Скопировано", "Պատճենվեց")}</span>{:else}<svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="7" y="7" width="9" height="10" rx="1.5" stroke="currentColor" stroke-width="1.5"/><path d="M12 7V4.5A1.5 1.5 0 0 0 10.5 3h-6A1.5 1.5 0 0 0 3 4.5v8A1.5 1.5 0 0 0 4.5 14H7" stroke="currentColor" stroke-width="1.5"/></svg>{/if}
       </button>
     </div>
     {#if deal.expires_at && p2pActive(deal)}
       <p class="dealDeadline" data-testid="otc-p2p-deadline">
-        {say("Open for 24 hours, closes", "Открыта 24 часа, закроется")} {new Date(deal.expires_at).toLocaleString($locale === "ru" ? "ru-RU" : "en-US", { hour12: false })}
+        {say("Open for 24 hours, closes", "Открыта 24 часа, закроется", "Բաց է 24 ժամ, կփակվի")} {new Date(deal.expires_at).toLocaleString($locale === "ru" ? "ru-RU" : "en-US", { hour12: false })}
       </p>
     {/if}
 
@@ -734,7 +734,7 @@
             <span class="confirmed" aria-hidden="true"><svg width="11" height="11" viewBox="0 0 20 20" fill="none"><path d="m5 10 3.2 3.2L15 6.5" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
           {/if}
         </span>
-        <span class="personLabel" title={selfSendsUsdt ? selfEver : counterpartyEver}>{selfSendsUsdt ? say("You", "Вы") : p2pShortAddress(counterpartyEver)}</span>
+        <span class="personLabel" title={selfSendsUsdt ? selfEver : counterpartyEver}>{selfSendsUsdt ? say("You", "Вы", "Դուք") : p2pShortAddress(counterpartyEver)}</span>
       </div>
       <div class="person other" class:pending={selfSendsUsdt ? !deal.counterparty_confirmed : !deal.my_confirmed}>
         <span class="avatarFrame">
@@ -743,7 +743,7 @@
             <span class="confirmed" aria-hidden="true"><svg width="11" height="11" viewBox="0 0 20 20" fill="none"><path d="m5 10 3.2 3.2L15 6.5" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
           {/if}
         </span>
-        <span class="personLabel" title={selfSendsUsdt ? counterpartyEver : selfEver}>{selfSendsUsdt ? p2pShortAddress(counterpartyEver) : say("You", "Вы")}</span>
+        <span class="personLabel" title={selfSendsUsdt ? counterpartyEver : selfEver}>{selfSendsUsdt ? p2pShortAddress(counterpartyEver) : say("You", "Вы", "Դուք")}</span>
       </div>
     </div>
 
@@ -759,14 +759,14 @@
       </span>
     </div>
     <div class="destination" data-testid="otc-stablecoin-destination">
-      <span>{say(`${deal.terms.stablecoin || "USDT"} recipient, ${outputNetwork}`, `Получатель ${deal.terms.stablecoin || "USDT"}, ${outputNetwork}`)}</span>
+      <span>{say(`${deal.terms.stablecoin || "USDT"} recipient, ${outputNetwork}`, `Получатель ${deal.terms.stablecoin || "USDT"}, ${outputNetwork}`, `${deal.terms.stablecoin || "USDT"} ստացող, ${outputNetwork}`)}</span>
       <div class="destinationRow">
         <span class="destinationIcons" aria-hidden="true">
           <img src={deal.terms.stablecoin === "USDC" ? "/icons/assets/usdc.png" : "/icons/assets/usdt.png"} alt="" width="18" height="18" />
           <img src={networkIconSrc(outputNetwork)} alt="" width="18" height="18" />
         </span>
-        <button type="button" class="copyButton" aria-label={say("Copy recipient address", "Копировать адрес получателя")} on:click={() => void copyText(deal.terms.usdt_payee, "payee")}>
-          {#if copied === "payee"}<span>{say("Copied", "Скопировано")}</span>{:else}<svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="7" y="7" width="9" height="10" rx="1.5" stroke="currentColor" stroke-width="1.5"/><path d="M12 7V4.5A1.5 1.5 0 0 0 10.5 3h-6A1.5 1.5 0 0 0 3 4.5v8A1.5 1.5 0 0 0 4.5 14H7" stroke="currentColor" stroke-width="1.5"/></svg>{/if}
+        <button type="button" class="copyButton" aria-label={say("Copy recipient address", "Копировать адрес получателя", "Պատճենել ստացողի հասցեն")} on:click={() => void copyText(deal.terms.usdt_payee, "payee")}>
+          {#if copied === "payee"}<span>{say("Copied", "Скопировано", "Պատճենվեց")}</span>{:else}<svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="7" y="7" width="9" height="10" rx="1.5" stroke="currentColor" stroke-width="1.5"/><path d="M12 7V4.5A1.5 1.5 0 0 0 10.5 3h-6A1.5 1.5 0 0 0 3 4.5v8A1.5 1.5 0 0 0 4.5 14H7" stroke="currentColor" stroke-width="1.5"/></svg>{/if}
         </button>
       </div>
     </div>
@@ -774,11 +774,11 @@
     {#if legs}
       <div class="legs" data-testid="otc-p2p-legs">
         <span class="leg" class:done={myLegDone}>
-          <small>{myLegDone ? say("You sent", "Вы отправили") : say("You send", "Вы отправляете")}</small>
+          <small>{myLegDone ? say("You sent", "Вы отправили", "Դուք ուղարկեցիք") : say("You send", "Вы отправляете", "Դուք ուղարկում եք")}</small>
           <b>{legs.send.amount} {legs.send.asset}</b>
         </span>
         <span class="leg">
-          <small>{say("You receive", "Вы получаете")}</small>
+          <small>{say("You receive", "Вы получаете", "Դուք ստանում եք")}</small>
           <b>{legs.receive.amount} {legs.receive.asset}</b>
         </span>
       </div>
@@ -786,58 +786,58 @@
 
     {#if deal.fee_accrued}
       <section class="feeBox" data-testid="otc-p2p-fee">
-        <strong>{say(`Seller receives ${netAmount} ${deal.terms.stablecoin || "USDT"}; service fee ${feeAmount} USDT`, `Продавец получает ${netAmount} ${deal.terms.stablecoin || "USDT"}; комиссия сервиса ${feeAmount} USDT`)}</strong>
+        <strong>{say(`Seller receives ${netAmount} ${deal.terms.stablecoin || "USDT"}; service fee ${feeAmount} USDT`, `Продавец получает ${netAmount} ${deal.terms.stablecoin || "USDT"}; комиссия сервиса ${feeAmount} USDT`, `Վաճառողը ստանում է ${netAmount} ${deal.terms.stablecoin || "USDT"}; ծառայության միջնորդավճար ${feeAmount} USDT`)}</strong>
         {#if feeStatus === "collected"}
-          <small>{say(`Payment confirmed on ${outputNetwork}.`, `Платёж подтверждён в сети ${outputNetwork}.`)}</small>
+          <small>{say(`Payment confirmed on ${outputNetwork}.`, `Платёж подтверждён в сети ${outputNetwork}.`, `Վճարումը հաստատվեց ${outputNetwork} ցանցում։`)}</small>
         {:else if isFeePayer && feeAttempt?.state === "prepared"}
           {#if feeAttempt.instructions.source_asset}
             <small>{feeAttempt.instructions.source_amount} {feeAttempt.instructions.source_asset} → {feeAttempt.instructions.minimum_output} {feeAttempt.instructions.destination_asset}</small>
             {#if feeAttempt.instructions.expected_fee}
-              <small>{say("Route fee", "Комиссия маршрута")}: {feeAttempt.instructions.expected_fee.amount} {feeAttempt.instructions.expected_fee.asset}</small>
+              <small>{say("Route fee", "Комиссия маршрута", "Երթուղու միջնորդավճար")}: {feeAttempt.instructions.expected_fee.amount} {feeAttempt.instructions.expected_fee.asset}</small>
             {/if}
             {#if feeAttempt.instructions.quote_expires_at}
-              <small>{say("Quote expires", "Котировка действует до")}: {new Date(feeAttempt.instructions.quote_expires_at).toLocaleString($locale === "ru" ? "ru-RU" : "en-US", { hour12: false })}</small>
+              <small>{say("Quote expires", "Котировка действует до", "Գնանշումն ավարտվում է")}: {new Date(feeAttempt.instructions.quote_expires_at).toLocaleString($locale === "ru" ? "ru-RU" : "en-US", { hour12: false })}</small>
             {/if}
           {:else}
             <small>{`USDT, ${outputNetwork}`}</small>
           {/if}
-          <small>{feeAttempt.instructions.source_asset ? say("Route deposit address", "Адрес депозита маршрута") : say("Fee recipient", "Получатель комиссии")}</small>
+          <small>{feeAttempt.instructions.source_asset ? say("Route deposit address", "Адрес депозита маршрута", "Երթուղու դեպոզիտի հասցե") : say("Fee recipient", "Получатель комиссии", "Միջնորդավճարի ստացող")}</small>
           <code>{feeAttempt.instructions.leg.recipient}</code>
           <button type="button" class="confirmButton" disabled={busy || locked} on:click={() => void sendFee()}>
-            {say(`Send ${feeAmount} USDT`, `Отправить ${feeAmount} USDT`)}
+            {say(`Send ${feeAmount} USDT`, `Отправить ${feeAmount} USDT`, `Ուղարկել ${feeAmount} USDT`)}
           </button>
         {:else if tempWalletDeal}
-          <small>{say("The service fee is withheld on the temporary wallet and will be settled automatically.", "Комиссия удержана на временном кошельке и будет списана автоматически.")}</small>
+          <small>{say("The service fee is withheld on the temporary wallet and will be settled automatically.", "Комиссия удержана на временном кошельке и будет списана автоматически.", "Ծառայության միջնորդավճարը պահվում է ժամանակավոր դրամապանակում և կմարվի ավտոմատ։")}</small>
         {:else if canPrepareFee}
-          <small>{say(`Paid to the configured ${outputNetwork} address by the agreed fee payer.`, `Комиссия переводится на настроенный адрес в сети ${outputNetwork} согласованным плательщиком.`)}</small>
+          <small>{say(`Paid to the configured ${outputNetwork} address by the agreed fee payer.`, `Комиссия переводится на настроенный адрес в сети ${outputNetwork} согласованным плательщиком.`, `Կոնֆիգուրացված ${outputNetwork} հասցեին վճարվեց համաձայնեցված վճարողի կողմից։`)}</small>
           <button type="button" class="confirmButton" disabled={busy || locked} on:click={() => void prepareFee()}>
             {#if busy}<span class="spinner" aria-hidden="true"></span>{/if}
-            {say("Prepare fee transfer", "Подготовить перевод комиссии")}
+            {say("Prepare fee transfer", "Подготовить перевод комиссии", "Նախապատրաստել միջնորդավճարի փոխանցումը")}
           </button>
         {:else if feeStatus === "pending"}
-          <small>{say("Waiting for the fee transfer to confirm.", "Ожидаем подтверждения перевода комиссии.")}</small>
+          <small>{say("Waiting for the fee transfer to confirm.", "Ожидаем подтверждения перевода комиссии.", "Սպասում ենք միջնորդավճարի փոխանցման հաստատմանը։")}</small>
         {:else}
-          <small>{say("The agreed fee is paid separately by the designated payer.", "Согласованная комиссия оплачивается отдельно назначенным плательщиком.")}</small>
+          <small>{say("The agreed fee is paid separately by the designated payer.", "Согласованная комиссия оплачивается отдельно назначенным плательщиком.", "Համաձայնեցված միջնորդավճարը վճարվում է առանձին՝ նշանակված վճարողի կողմից։")}</small>
         {/if}
       </section>
     {/if}
 
     {#if overdue}
-      <p class="notice" role="status">{say("The nominal delivery window has passed. You can still complete this transfer.", "Номинальный срок доставки прошёл. Вы всё ещё можете выполнить этот перевод.")}</p>
+      <p class="notice" role="status">{say("The nominal delivery window has passed. You can still complete this transfer.", "Номинальный срок доставки прошёл. Вы всё ещё можете выполнить этот перевод.", "Անվանական առաքման ժամկետն անցել է։ Դուք դեռ կարող եք կատարել այս փոխանցումը։")}</p>
     {/if}
 
     {#if error}<p class="error" role="alert">{error}</p>{/if}
 
     {#if routePickerOpen && actionKind === "payment"}
-      <section class="routePicker" aria-label={say("Choose payment network", "Выбрать сеть оплаты")} data-testid="otc-payment-network-picker">
+      <section class="routePicker" aria-label={say("Choose payment network", "Выбрать сеть оплаты", "Ընտրեք վճարման ցանցը")} data-testid="otc-payment-network-picker">
         <div class="methodControls">
-          <button type="button" class="methodTrigger" aria-haspopup="dialog" aria-label={say("Select payment asset", "Выбрать актив оплаты")} disabled={busy || locked} on:click={() => openSourcePicker("currency")}>
+          <button type="button" class="methodTrigger" aria-haspopup="dialog" aria-label={say("Select payment asset", "Выбрать актив оплаты", "Ընտրեք վճարման ակտիվը")} disabled={busy || locked} on:click={() => openSourcePicker("currency")}>
             <span class="methodAvatar" aria-hidden="true"><img alt="" width="24" height="24" src={selectedSourceMethod?.iconUrl || "/icons/assets/usdt.png"} /></span>
             <span class="methodText methodTextAsset"><strong>{selectedSourceMethod?.currency || selectedSourceSymbol}</strong></span>
             <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path></svg>
           </button>
           <div class="networkControl">
-            <button type="button" class="networkButton" aria-haspopup="dialog" aria-label={say("Select payment network", "Выбрать сеть оплаты")} disabled={busy || locked} title={selectedSourceNetwork?.name} on:click={() => openSourcePicker("detail")}>
+            <button type="button" class="networkButton" aria-haspopup="dialog" aria-label={say("Select payment network", "Выбрать сеть оплаты", "Ընտրեք վճարման ցանցը")} disabled={busy || locked} title={selectedSourceNetwork?.name} on:click={() => openSourcePicker("detail")}>
               <span class="networkDot" aria-hidden="true"><img alt="" width="18" height="18" src={selectedSourceNetwork ? networkIconSrc(selectedSourceNetwork.id) : "/icons/assets/eth.png"} /></span>
               <span class="networkCopy"><span class="networkName">{selectedSourceNetwork?.name || selectedSourceAsset.split("@")[1]}</span></span>
               <svg class="networkChevron" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path></svg>
@@ -845,58 +845,58 @@
           </div>
         </div>
         {#if selectedSource && selectedSource.asset !== outputAsset}
-          <p class="routeNote">{say(`The quote delivers ${netAmount} ${deal?.terms.stablecoin || "USDT"} to the seller; ${feeAmount} USDT is routed separately to the service-fee address on ${outputNetwork}.`, `Котировка доставит продавцу ${netAmount} ${deal?.terms.stablecoin || "USDT"}; ${feeAmount} USDT отдельно переводится на адрес комиссии в сети ${outputNetwork}.`)}</p>
+          <p class="routeNote">{say(`The quote delivers ${netAmount} ${deal?.terms.stablecoin || "USDT"} to the seller; ${feeAmount} USDT is routed separately to the service-fee address on ${outputNetwork}.`, `Котировка доставит продавцу ${netAmount} ${deal?.terms.stablecoin || "USDT"}; ${feeAmount} USDT отдельно переводится на адрес комиссии в сети ${outputNetwork}.`, `Գնանշումը վաճառողին է հասցնում ${netAmount} ${deal?.terms.stablecoin || "USDT"}; ${feeAmount} USDT առանձին ուղարկվում է ծառայության միջնորդավճարի հասցեին ${outputNetwork} ցանցում։`)}</p>
         {:else if !selectedSource}
-          <p class="routeNote">{assetLoadError || say("No compatible production payment networks are available.", "Нет доступных production-сетей для оплаты.")}</p>
+          <p class="routeNote">{assetLoadError || say("No compatible production payment networks are available.", "Нет доступных production-сетей для оплаты.", "Համատեղելի production վճարային ցանցեր չկան։")}</p>
         {/if}
         <div class="routeActions">
           <button type="button" class="confirmButton" disabled={busy || locked || !selectedSource || (selectedSource.asset === outputAsset && !directPaymentAvailable)} on:click={() => void preparePayment()}>
             {#if busy}<span class="spinner" aria-hidden="true"></span>{/if}
-            <span>{selectedSource?.asset === outputAsset && directPaymentAvailable ? say("Send directly", "Отправить напрямую") : say("Get payment quote", "Получить котировку")}</span>
+            <span>{selectedSource?.asset === outputAsset && directPaymentAvailable ? say("Send directly", "Отправить напрямую", "Ուղարկել ուղիղ") : say("Get payment quote", "Получить котировку", "Ստանալ վճարման գնանշում")}</span>
           </button>
-          <button type="button" class="quitButton" disabled={busy} on:click={() => { routePickerOpen = false; }}>{say("Back", "Назад")}</button>
+          <button type="button" class="quitButton" disabled={busy} on:click={() => { routePickerOpen = false; }}>{say("Back", "Назад", "Հետ")}</button>
         </div>
       </section>
       {#if sourcePickerOpen}
-        <PaymentMethodPicker open={sourcePickerOpen} title={say("Choose payment asset and network", "Выберите актив и сеть оплаты")} role="sender" networks={sourceNetworks} paymentMethods={sourceMethods} selected={selectedSourceMethod} selectedNetwork={selectedSourceNetwork} initialStage={sourcePickerStage} initialCurrency={selectedSourceSymbol} onClose={() => { sourcePickerOpen = false; }} onSelect={selectSourceAsset} />
+        <PaymentMethodPicker open={sourcePickerOpen} title={say("Choose payment asset and network", "Выберите актив и сеть оплаты", "Ընտրեք վճարման ակտիվը և ցանցը")} role="sender" networks={sourceNetworks} paymentMethods={sourceMethods} selected={selectedSourceMethod} selectedNetwork={selectedSourceNetwork} initialStage={sourcePickerStage} initialCurrency={selectedSourceSymbol} onClose={() => { sourcePickerOpen = false; }} onSelect={selectSourceAsset} />
       {/if}
     {/if}
 
     {#if intentQuote && actionKind === "payment"}
-      <section class="routeQuote" aria-label={say("Payment quote", "Котировка оплаты")} data-testid="otc-payment-quote">
-        <strong>{say("Payment route", "Маршрут оплаты")}</strong>
+      <section class="routeQuote" aria-label={say("Payment quote", "Котировка оплаты", "Վճարման գնանշում")} data-testid="otc-payment-quote">
+        <strong>{say("Payment route", "Маршрут оплаты", "Վճարման երթուղի")}</strong>
         <p>{intentQuote.instructions.source_amount} {intentQuote.instructions.source_asset} → {intentQuote.instructions.minimum_output} {intentQuote.instructions.destination_asset}</p>
-        <small>{say("Quoted output", "Расчётное получение")}: {intentQuote.instructions.expected_output} {intentQuote.instructions.destination_asset}</small>
+        <small>{say("Quoted output", "Расчётное получение", "Գնանշված ստացում")}: {intentQuote.instructions.expected_output} {intentQuote.instructions.destination_asset}</small>
         {#if intentQuote.instructions.expected_fee}
-          <small>{say("Route fee", "Комиссия маршрута")}: {intentQuote.instructions.expected_fee.amount} {intentQuote.instructions.expected_fee.asset}</small>
+          <small>{say("Route fee", "Комиссия маршрута", "Երթուղու միջնորդավճար")}: {intentQuote.instructions.expected_fee.amount} {intentQuote.instructions.expected_fee.asset}</small>
         {/if}
         {#if intentQuote.instructions.slippage_bps !== undefined}
-          <small>{say("Maximum slippage", "Максимальное проскальзывание")}: {(intentQuote.instructions.slippage_bps / 100).toFixed(2)}%</small>
+          <small>{say("Maximum slippage", "Максимальное проскальзывание", "Առավելագույն սահք")}: {(intentQuote.instructions.slippage_bps / 100).toFixed(2)}%</small>
         {/if}
-        <small>{say("Quote expires", "Котировка действует до")}: {new Date(intentQuote.instructions.quote_expires_at || "").toLocaleString($locale === "ru" ? "ru-RU" : "en-US", { hour12: false })}</small>
+        <small>{say("Quote expires", "Котировка действует до", "Գնանշումն ավարտվում է")}: {new Date(intentQuote.instructions.quote_expires_at || "").toLocaleString($locale === "ru" ? "ru-RU" : "en-US", { hour12: false })}</small>
         {#if intentQuote.instructions.deposit_memo}
-          <small>{say("Required payment memo", "Обязательное сообщение платежа")}: <code>{intentQuote.instructions.deposit_memo}</code></small>
+          <small>{say("Required payment memo", "Обязательное сообщение платежа", "Պարտադիր վճարային հաղորդագրություն")}: <code>{intentQuote.instructions.deposit_memo}</code></small>
         {/if}
-        <small class="depositAddress">{say("Deposit address", "Адрес депозита")}: <code>{intentQuote.instructions.deposit_address}</code></small>
+        <small class="depositAddress">{say("Deposit address", "Адрес депозита", "Դեպոզիտի հասցե")}: <code>{intentQuote.instructions.deposit_address}</code></small>
         {#if intentQuote.instructions.fee_preflight}
-          <strong>{say("Service-fee route estimate", "Расчёт маршрута комиссии")}</strong>
+          <strong>{say("Service-fee route estimate", "Расчёт маршрута комиссии", "Ծառայության միջնորդավճարի երթուղու գնահատում")}</strong>
           <p>{intentQuote.instructions.fee_preflight.source_amount} {intentQuote.instructions.fee_preflight.source_asset} → {intentQuote.instructions.fee_preflight.expected_output} {intentQuote.instructions.fee_preflight.destination_asset}</p>
           {#if intentQuote.instructions.fee_preflight.expected_fee}
-            <small>{say("Additional route fee estimate", "Оценка дополнительной комиссии маршрута")}: {intentQuote.instructions.fee_preflight.expected_fee.amount} {intentQuote.instructions.fee_preflight.expected_fee.asset}</small>
+            <small>{say("Additional route fee estimate", "Оценка дополнительной комиссии маршрута", "Երթուղու լրացուցիչ միջնորդավճարի գնահատում")}: {intentQuote.instructions.fee_preflight.expected_fee.amount} {intentQuote.instructions.fee_preflight.expected_fee.asset}</small>
           {/if}
         {/if}
       </section>
     {/if}
     {#if directPaymentAttempt && actionKind === "payment"}
-      <section class="routeQuote" aria-label={say("Direct payment review", "Проверка прямого платежа")} data-testid="otc-direct-payment-review">
-        <strong>{say("Direct payment", "Прямой платёж")}</strong>
+      <section class="routeQuote" aria-label={say("Direct payment review", "Проверка прямого платежа", "Ուղիղ վճարման ստուգում")} data-testid="otc-direct-payment-review">
+        <strong>{say("Direct payment", "Прямой платёж", "Ուղիղ վճարում")}</strong>
                  <p>{deal.terms.usdt_amount} {deal.terms.stablecoin || "USDT"}, {outputNetwork}</p>
-        <small>{say("Seller receives", "Продавец получает")}: <code>{directPaymentAttempt.instructions.leg.recipient}</code></small>
+        <small>{say("Seller receives", "Продавец получает", "Վաճառողը ստանում է")}: <code>{directPaymentAttempt.instructions.leg.recipient}</code></small>
         {#if directPaymentAttempt.instructions.fee_preflight}
-          <strong>{say("Service-fee route estimate", "Расчёт маршрута комиссии")}</strong>
+          <strong>{say("Service-fee route estimate", "Расчёт маршрута комиссии", "Ծառայության միջնորդավճարի երթուղու գնահատում")}</strong>
           <p>{directPaymentAttempt.instructions.fee_preflight.source_amount} {directPaymentAttempt.instructions.fee_preflight.source_asset} → {directPaymentAttempt.instructions.fee_preflight.expected_output} {directPaymentAttempt.instructions.fee_preflight.destination_asset}</p>
           {#if directPaymentAttempt.instructions.fee_preflight.expected_fee}
-            <small>{say("Additional route fee estimate", "Оценка дополнительной комиссии маршрута")}: {directPaymentAttempt.instructions.fee_preflight.expected_fee.amount} {directPaymentAttempt.instructions.fee_preflight.expected_fee.asset}</small>
+            <small>{say("Additional route fee estimate", "Оценка дополнительной комиссии маршрута", "Երթուղու լրացուցիչ միջնորդավճարի գնահատում")}: {directPaymentAttempt.instructions.fee_preflight.expected_fee.amount} {directPaymentAttempt.instructions.fee_preflight.expected_fee.asset}</small>
           {/if}
         {/if}
       </section>
@@ -912,9 +912,9 @@
         <p class="waitingAction">{waitingLabel}</p>
       {/if}
       {#if canCancel}
-        <button type="button" class="quitButton" disabled={busy || locked} data-testid="otc-p2p-cancel" on:click={cancelDeal}>{say("Cancel deal", "Отменить сделку")}</button>
+        <button type="button" class="quitButton" disabled={busy || locked} data-testid="otc-p2p-cancel" on:click={cancelDeal}>{say("Cancel deal", "Отменить сделку", "Չեղարկել գործարքը")}</button>
       {:else}
-        <button type="button" class="quitButton" disabled={busy || locked} data-testid="otc-p2p-close" on:click={() => void closeDeal()}>{say("Close deal", "Закрыть сделку")}</button>
+        <button type="button" class="quitButton" disabled={busy || locked} data-testid="otc-p2p-close" on:click={() => void closeDeal()}>{say("Close deal", "Закрыть сделку", "Փակել գործարքը")}</button>
       {/if}
     </div>
     </section>

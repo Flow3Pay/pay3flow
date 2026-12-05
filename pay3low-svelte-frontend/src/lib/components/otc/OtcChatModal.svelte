@@ -27,7 +27,7 @@
   let rateLimitTimer: ReturnType<typeof setInterval> | undefined;
   let viewport: HTMLDivElement;
 
-  $: say = (en: string, ru: string) => $locale === "ru" ? ru : en;
+  $: say = (en: string, ru: string, hy: string = en) => $locale === "ru" ? ru : $locale === "hy" ? hy : en;
   $: selfAvatar = deal?.my_avatar || (deal?.my_ever ? identiconDataUri(deal.my_ever) : "");
   $: otherAvatar = deal?.counterparty_avatar || (deal?.counterparty_ever ? identiconDataUri(deal.counterparty_ever) : "");
 
@@ -92,7 +92,7 @@
     try {
       client = new WebSocket(wsUrl("/ws/otc/chat"));
     } catch {
-      error = say("Chat connection failed.", "Не удалось подключиться к чату.");
+      error = say("Chat connection failed.", "Не удалось подключиться к чату.", "Չհաջողվեց միանալ չաթին։");
       return;
     }
     socket = client;
@@ -106,7 +106,7 @@
       try {
         payload = JSON.parse(String(event.data));
       } catch {
-        error = say("Received an invalid chat response.", "Получен некорректный ответ чата.");
+        error = say("Received an invalid chat response.", "Получен некорректный ответ чата.", "Ստացվել է չաթի անվավեր պատասխան։");
         return;
       }
       if (payload.type === "history") {
@@ -121,13 +121,13 @@
         }
       } else if (payload.type === "error") {
         if (payload.code === "rate_limited") {
-          error = say("Too many messages. Please wait 20 seconds.", "Слишком много сообщений. Подождите 20 секунд.");
+          error = say("Too many messages. Please wait 20 seconds.", "Слишком много сообщений. Подождите 20 секунд.", "Չափազանց շատ հաղորդագրություններ։ Սպասեք 20 վայրկյան։");
           rateLimitUntil = Date.now() + 20000;
           startRateLimitCountdown();
         } else {
           error = payload.code === "trade_not_found"
-            ? say("This chat is not available for your account.", "Этот чат недоступен для вашего аккаунта.")
-            : say("Chat is temporarily unavailable.", "Чат временно недоступен.");
+            ? say("This chat is not available for your account.", "Этот чат недоступен для вашего аккаунта.", "Այս չաթը ձեր հաշվի համար անհասանելի է։")
+            : say("Chat is temporarily unavailable.", "Чат временно недоступен.", "Չաթը ժամանակավորապես անհասանելի է։");
         }
         if (payload.code === "trade_not_found" || payload.code === "unauthorized") mayReconnect = false;
       }
@@ -138,7 +138,7 @@
       if (mayReconnect && visible) reconnectTimer = setTimeout(connect, 1200);
     };
     client.onerror = () => {
-      if (attempt === connection) error = say("Reconnecting to chat…", "Переподключаемся к чату…");
+      if (attempt === connection) error = say("Reconnecting to chat…", "Переподключаемся к чату…", "Վերամիանում ենք չաթին…");
     };
   }
 
@@ -174,33 +174,33 @@
 <section
   class="chatPanel"
   class:visible
-  aria-label={say("P2P chat", "P2P-чат")}
+  aria-label={say("P2P chat", "P2P-чат", "P2P չաթ")}
   data-testid="otc-p2p-chat-modal"
 >
   {#if visible && deal && session}
     <header class="chatHead">
       <div class="chatTitle">
-        <strong>{say("Deal chat", "Чат сделки")}</strong>
+        <strong>{say("Deal chat", "Чат сделки", "Գործարքի չաթ")}</strong>
         <small>{p2pShortAddress(deal.counterparty_ever || "")}</small>
       </div>
     </header>
     <div class="chatMessages" bind:this={viewport} aria-live="polite" data-testid="otc-p2p-chat-messages">
       {#if !messages.length && connected}
-        <p class="chatEmpty">{say("Start the conversation", "Начните переписку")}</p>
+        <p class="chatEmpty">{say("Start the conversation", "Начните переписку", "Սկսեք զրույցը")}</p>
       {/if}
       {#each messages as message (message.id)}
         {@const own = message.sender === session.actor}
         <div class="messageRow" class:own>
           <img class="messageAvatar" src={own ? selfAvatar : otherAvatar} alt="" />
           <div class="messageBubble">
-            <small>{own ? say("You", "Вы") : p2pShortAddress(deal.counterparty_ever || "")}</small>
+            <small>{own ? say("You", "Вы", "Դուք") : p2pShortAddress(deal.counterparty_ever || "")}</small>
             <p use:scramble>{message.content}</p>
             <time>{new Date(message.created_at).toLocaleTimeString($locale === "ru" ? "ru-RU" : "en-US", { hour: "2-digit", minute: "2-digit", hour12: false })}</time>
           </div>
         </div>
       {/each}
       {#if !connected && !error}
-        <p class="chatEmpty">{say("Connecting…", "Подключаемся…")}</p>
+        <p class="chatEmpty">{say("Connecting…", "Подключаемся…", "Միանում ենք…")}</p>
       {/if}
       {#if error}<p class="chatError" role="status">{error}</p>{/if}
     </div>
@@ -209,13 +209,13 @@
         bind:value={content}
         maxlength="2000"
         rows="1"
-        aria-label={say("Message", "Сообщение")}
-        placeholder={rateLimitRemaining > 0 ? say(`Wait ${rateLimitRemaining}s`, `Подождите ${rateLimitRemaining} с`) : say("Write a message…", "Написать сообщение…")}
+        aria-label={say("Message", "Сообщение", "Հաղորդագրություն")}
+        placeholder={rateLimitRemaining > 0 ? say(`Wait ${rateLimitRemaining}s`, `Подождите ${rateLimitRemaining} с`, `Սպասեք ${rateLimitRemaining} վրկ`) : say("Write a message…", "Написать сообщение…", "Գրեք հաղորդագրություն…")}
         disabled={!connected || rateLimitRemaining > 0}
         on:keydown={submitOnEnter}
         data-testid="otc-p2p-chat-input"
       ></textarea>
-      <button type="submit" class="chatSend" disabled={!connected || !content.trim() || rateLimitRemaining > 0} aria-label={say("Send message", "Отправить сообщение")}>
+      <button type="submit" class="chatSend" disabled={!connected || !content.trim() || rateLimitRemaining > 0} aria-label={say("Send message", "Отправить сообщение", "Ուղարկել հաղորդագրություն")}>
         <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M10 15V5M5.5 9.5 10 5l4.5 4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
       </button>
     </form>
