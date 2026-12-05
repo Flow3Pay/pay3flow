@@ -7,6 +7,7 @@
   import type { Session } from "$lib/otc/service";
 
   export let onClose: () => void = () => {};
+  export let onIncomingMessage: ((message: { id: string; sender: string }) => void) | undefined = undefined;
 
   type ChatMessage = { sequence: number; id: string; sender: string; content: string; created_at: string };
   let visible = false;
@@ -86,6 +87,7 @@
         if (!messages.some(message => message.id === payload.message!.id)) {
           messages = [...messages, payload.message];
           await scrollToLatest();
+          if (payload.message.sender !== session?.actor) onIncomingMessage?.(payload.message);
         }
       } else if (payload.type === "error") {
         error = payload.code === "trade_not_found"

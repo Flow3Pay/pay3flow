@@ -26,6 +26,7 @@
   let dialog: HTMLDialogElement | undefined;
   let chatModal: { openChat(current: P2pDeal, owner: Session): Promise<void>; closeChat(): void } | undefined;
   let chatOpen = false;
+  let unreadChatCount = 0;
   let sourcePickerOpen = false;
   let sourcePickerStage: "currency" | "detail" = "currency";
   let deals: P2pDeal[] = [];
@@ -233,12 +234,31 @@
     sourcePickerOpen = false;
   }
 
+  function playChatSound() {
+    try {
+      const audio = new Audio("/sounds/chat-notification.mp3");
+      void audio.play();
+    } catch {
+      // Ignore autoplay restrictions.
+    }
+  }
+
+  function handleIncomingChatMessage() {
+    if (chatOpen) {
+      unreadChatCount = 0;
+      return;
+    }
+    unreadChatCount += 1;
+    playChatSound();
+  }
+
   function toggleChat() {
     if (!deal || !session) return;
     if (chatOpen) {
       chatModal?.closeChat();
       return;
     }
+    unreadChatCount = 0;
     chatOpen = true;
     void chatModal?.openChat(deal, session);
   }
@@ -857,11 +877,14 @@
       {#if session}
         <button type="button" class="chatButton" aria-label={chatOpen ? say("Close deal chat", "Закрыть чат сделки") : say("Open deal chat", "Открыть чат сделки")} on:click={toggleChat} data-testid="otc-p2p-open-chat">
           <svg width="17" height="17" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M4 4.5h12a1.5 1.5 0 0 1 1.5 1.5v7a1.5 1.5 0 0 1-1.5 1.5H9l-4.5 2v-2H4A1.5 1.5 0 0 1 2.5 13V6A1.5 1.5 0 0 1 4 4.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M6 8h8M6 11h5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          {#if unreadChatCount > 0}
+            <span class="chatBadge" aria-label={say(`${unreadChatCount} unread messages`, `${unreadChatCount} непрочитанных сообщений`)}>{unreadChatCount > 9 ? "9+" : unreadChatCount}</span>
+          {/if}
         </button>
       {/if}
     </div>
     </section>
-    <OtcChatModal bind:this={chatModal} onClose={() => { chatOpen = false; }} />
+    <OtcChatModal bind:this={chatModal} onClose={() => { chatOpen = false; }} onIncomingMessage={handleIncomingChatMessage} />
     </div>
   {/if}
 </dialog>
@@ -881,7 +904,8 @@
   .dealAmount small { color:var(--color-text-faint); font-family:var(--font-sans,inherit); font-size:9px; font-weight:650; }
   .dealAmount span { color:var(--color-text-faint); font-size:11px; }
   .closeButton { display:grid; width:34px; height:34px; flex:0 0 auto; place-items:center; border:1px solid var(--color-border); border-radius:9px; color:var(--color-text-soft); }
-  .chatButton { display:grid; width:34px; height:34px; flex:0 0 auto; place-items:center; border:1px solid var(--color-border); border-radius:9px; color:var(--color-text-soft); }
+  .chatButton { position:relative; display:grid; width:34px; height:34px; flex:0 0 auto; place-items:center; border:1px solid var(--color-border); border-radius:9px; color:var(--color-text-soft); }
+  .chatBadge { position:absolute; top:-6px; right:-6px; min-width:16px; height:16px; padding:0 4px; border-radius:999px; background:var(--color-danger,#d64545); color:#fff; font-size:10px; font-weight:700; line-height:16px; text-align:center; box-shadow:0 2px 6px #0004; }
   .chatButton:hover { border-color:var(--color-border-strong); color:var(--color-text); }
   .chatButton:focus-visible { outline:var(--focus-ring-width) solid var(--color-focus); outline-offset:2px; }
   .dealMeta { display:flex; align-items:center; gap:8px; margin:10px 26px 0; }
