@@ -9,7 +9,7 @@ type AddressLike = { toBase58(): string };
 interface SolanaProvider {
   publicKey?: AddressLike | null;
   isConnected?: boolean;
-  connect(): Promise<{ publicKey?: AddressLike }>;
+  connect(options?: { onlyIfTrusted?: boolean }): Promise<{ publicKey?: AddressLike }>;
   disconnect?(): Promise<void>;
   signTransaction(transaction: unknown): Promise<{ serialize(): Uint8Array }>;
   on?(event: string, listener: (...args: unknown[]) => void): void;
@@ -121,7 +121,11 @@ function rpcUrl(value: string | undefined, network: string): string {
 }
 
 function legacySolanaProvider(): SolanaProvider | null {
-  const provider = (window as Window & { solana?: unknown }).solana;
+  // Trust Wallet exposes Solana under its own namespace inside the in-app
+  // browser. Check it before the generic `window.solana` slot so a Trust
+  // Wallet session is not mistaken for a missing wallet.
+  const trust = record((window as Window & { trustwallet?: unknown }).trustwallet);
+  const provider = trust?.solana ?? (window as Window & { solana?: unknown }).solana;
   const candidate = record(provider);
   if (!candidate || typeof candidate.connect !== "function" || typeof candidate.signTransaction !== "function") return null;
   return provider as SolanaProvider;
@@ -132,6 +136,29 @@ async function solanaStandardWallets(): Promise<StandardWallet[]> {
   return (getWallets().get() as unknown as StandardWallet[]).filter(wallet =>
     wallet.chains.includes("solana:mainnet")
     && typeof record(wallet.features["standard:connect"])?.connect === "function");
+}
+
+/**
+ * Some in-wallet browsers expose a Wallet Standard object on a wallet-specific
+ * namespace without registering it with `@wallet-standard/app`. Trust Wallet
+ * uses `window.trustwallet` for its injected providers, so include compatible
+ * objects there in addition to the standard registry.
+ */
+function injectedStandardWallet(chain: string): StandardWallet | null {
+  const trust = record((window as Window & { trustwallet?: unknown }).trustwallet);
+  const candidates = [
+    trust?.sui,
+    trust?.wallet,
+    (window as Window & { sui?: unknown }).sui,
+    (window as Window & { suiWallet?: unknown }).suiWallet,
+  ];
+  for (const candidate of candidates) {
+    const wallet = record(candidate);
+    if (!wallet || !Array.isArray(wallet.chains) || !wallet.chains.includes(chain)) continue;
+    if (!Array.isArray(wallet.accounts) || !record(wallet.features)) continue;
+    return wallet as unknown as StandardWallet;
+  }
+  return null;
 }
 
 function standardWalletId(wallet: StandardWallet, index: number): string {
@@ -158,9 +185,12 @@ export async function extraWalletChoices(network: string): Promise<ExtraWalletCh
   }
   if (network === "sui") {
     const { getWallets } = await import("@wallet-standard/app");
-    return getWallets().get()
+    const wallets = getWallets().get()
       .filter(wallet => wallet.chains.includes("sui:mainnet"))
-      .map((wallet, index) => ({ id: standardWalletId(wallet as unknown as StandardWallet, index), name: wallet.name }));
+      .map(wallet => wallet as unknown as StandardWallet);
+    const injected = injectedStandardWallet("sui:mainnet");
+    if (injected && !wallets.some(wallet => wallet.name === injected.name)) wallets.push(injected);
+    return wallets.map((wallet, index) => ({ id: standardWalletId(wallet, index), name: wallet.name }));
   }
   return [];
 }
@@ -230,11 +260,15 @@ async function connectSolanaStandard(connectorId?: string): Promise<ExtraWallet>
 
 
 function aptosProvider(): AptosProvider {
-  const provider = (window as Window & { aptos?: unknown }).aptos;
+  // Trust Wallet exposes Aptos under its own namespace in the in-app browser
+  // while also mirroring it on `window.aptos` in most builds. Prefer the
+  // explicit namespace so a Trust Wallet session is not missed.
+  const trust = record((window as Window & { trustwallet?: unknown }).trustwallet);
+  const provider = (trust?.aptos as unknown) ?? (window as Window & { aptos?: unknown }).aptos;
   const candidate = record(provider);
   if (!candidate || typeof candidate.connect !== "function" || typeof candidate.account !== "function"
     || typeof candidate.signAndSubmitTransaction !== "function") {
-    throw new Error("Install an Aptos browser wallet such as Petra");
+    throw new Error("Install an Aptos browser wallet such as Petra or Trust Wallet");
   }
   return provider as AptosProvider;
 }
@@ -266,9 +300,13 @@ function normalizedTonAddress(address: string): string {
 
 async function connectSui(connectorId?: string): Promise<ExtraWallet> {
   const { getWallets } = await import("@wallet-standard/app");
-  const wallets = getWallets().get().filter(wallet => wallet.chains.includes("sui:mainnet"));
-  if (!wallets.length) throw new Error("Install a Sui wallet such as Slush, then retry");
-  const indexed = wallets.map((wallet, index) => ({ wallet: wallet as unknown as SuiWallet, index }));
+  const wallets = getWallets().get()
+    .filter(wallet => wallet.chains.includes("sui:mainnet"))
+    .map(wallet => wallet as unknown as SuiWallet);
+  const injected = injectedStandardWallet("sui:mainnet");
+  if (injected && !wallets.some(wallet => wallet.name === injected.name)) wallets.push(injected as unknown as SuiWallet);
+  if (!wallets.length) throw new Error("Install a Sui wallet such as Slush or Trust Wallet, then retry");
+  const indexed = wallets.map((wallet, index) => ({ wallet, index }));
   const selected = selectWalletConnector(indexed.map(({ wallet, index }) => ({
     id: standardWalletId(wallet, index),
     name: wallet.name,
@@ -381,7 +419,15 @@ export async function restoreExtraWallet(family: ExtraWallet["family"]): Promise
       // Some injected providers keep `publicKey` populated while reporting
       // `isConnected` false (or never update the flag). Treat the exposed
       // account as the source of truth instead of dropping the connection.
-      const address = provider.publicKey?.toBase58();
+      let address = provider.publicKey?.toBase58();
+      if (!address) {
+        // Phantom-style providers expose an eager reconnect that restores a
+        // previously authorized account without showing a prompt.
+        try {
+          const result = await provider.connect({ onlyIfTrusted: true });
+          address = result.publicKey?.toBase58() ?? provider.publicKey?.toBase58();
+        } catch { /* Not previously authorized: ask explicitly on click. */ }
+      }
       return address ? { family, address, provider } : null;
     }
     const wallets = await solanaStandardWallets();
@@ -391,7 +437,16 @@ export async function restoreExtraWallet(family: ExtraWallet["family"]): Promise
     // Wallet Standard accounts do not always advertise `chains`; the wallet
     // itself was already filtered to Solana mainnet, so fall back to its first
     // account instead of treating a missing per-account chain as a disconnect.
-    const account = solanaAccount(wallet.accounts, wallet);
+    let account = solanaAccount(wallet.accounts, wallet);
+    const connect = record(wallet.features["standard:connect"])?.connect;
+    if (!account?.address && typeof connect === "function") {
+      // Wallet Standard supports a silent reconnect for a previously approved
+      // account; without it a page reload would drop the Solana session.
+      try {
+        const result = await (connect as (input?: { silent?: boolean }) => Promise<{ accounts?: StandardAccount[] }>)({ silent: true });
+        account = solanaAccount(result.accounts, wallet) ?? account;
+      } catch { /* Not previously authorized: ask explicitly on click. */ }
+    }
     return account?.address ? { family, address: account.address, provider: standardSolanaProvider(wallet, account) } : null;
   }
   if (family === "sui") {
