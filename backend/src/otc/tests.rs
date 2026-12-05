@@ -424,6 +424,7 @@ pub(super) async fn fixture() -> (Service, tokio::task::JoinHandle<()>, String) 
         jwt: crate::core::jwt::Jwt::new("fixture-jwt"),
         http: reqwest::Client::new(),
         near_intents: None,
+        telegram: None,
         chat_rate: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
     };
     let client = service.pool.get().await.unwrap();
@@ -1143,6 +1144,7 @@ async fn p2p_fixture() -> (Service, tokio::task::JoinHandle<()>, String, String)
         jwt: crate::core::jwt::Jwt::new("fixture-jwt"),
         http: reqwest::Client::new(),
         near_intents: None,
+        telegram: None,
         chat_rate: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
     };
     let owner = format!("{base}/actors/customer");

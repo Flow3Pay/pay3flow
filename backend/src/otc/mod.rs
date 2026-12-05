@@ -59,6 +59,7 @@ pub struct Service {
     pub(crate) jwt: Jwt,
     pub(crate) http: reqwest::Client,
     pub(crate) near_intents: Option<NearIntentsProvider>,
+    pub(crate) telegram: Option<crate::tg::bot::BotNotifier>,
     pub(crate) chat_rate: Arc<
         std::sync::Mutex<
             std::collections::HashMap<
@@ -93,6 +94,7 @@ impl Service {
             secrets_key: Arc::from(secrets_key),
             jwt: Jwt::new(&format!("otc:{jwt_secret}")),
             near_intents: None,
+            telegram: None,
             chat_rate: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             http: reqwest::Client::builder()
                 .timeout(std::time::Duration::from_secs(15))
@@ -102,6 +104,10 @@ impl Service {
     }
     pub fn with_near_intents(mut self, provider: NearIntentsProvider) -> Self {
         self.near_intents = Some(provider);
+        self
+    }
+    pub fn with_telegram(mut self, notifier: Option<crate::tg::bot::BotNotifier>) -> Self {
+        self.telegram = notifier;
         self
     }
     pub(crate) async fn ready(&self) -> Result<()> {

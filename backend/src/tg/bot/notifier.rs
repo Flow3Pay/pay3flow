@@ -47,4 +47,33 @@ impl BotNotifier {
             .await?;
         Ok(())
     }
+
+    pub async fn notify_new_otc_offer(
+        &self,
+        offer_id: Uuid,
+        seller_address: &str,
+        direction: &str,
+        ever_amount: &str,
+        stablecoin: &str,
+        stablecoin_amount: &str,
+    ) -> Result<()> {
+        let action = if direction.eq_ignore_ascii_case("buy") {
+            "покупает"
+        } else {
+            "продаёт"
+        };
+        let message = format!(
+            "Новый OTC-ордер\nID: {offer_id}\n{action} EVER: {ever_amount} EVER\nЗа: {stablecoin_amount} {stablecoin}\nПродавец: {seller_address}"
+        );
+        let avatar = identicon_svg(seller_address);
+
+        self.bot
+            .send_document(
+                self.chat_id,
+                InputFile::memory(avatar.into_bytes()).file_name("avatar.svg"),
+            )
+            .caption(message)
+            .await?;
+        Ok(())
+    }
 }

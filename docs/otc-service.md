@@ -41,7 +41,9 @@ The disabled button explains the missing or invalid field. The review shows the
 exact canonical amounts and addresses before publication, explicitly marked as
 not yet published. The Publish button performs the write. The returned open
 offer immediately populates the book and chart, even if the subsequent refresh
-fails. Public and private refreshes update independently. A retry returning an
+fails. Publication also schedules a non-blocking Telegram notification with the
+offer id, author avatar, direction, EVER amount and stablecoin total; a failed
+notification never blocks or rolls back publication. Public and private refreshes update independently. A retry returning an
 already cancelled or expired offer is shown as closed, never reported as a new
 publication; another explicit review uses a new idempotency key.
 

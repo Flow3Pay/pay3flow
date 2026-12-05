@@ -349,8 +349,48 @@ impl Service {
         let row =
             repo::public_offers::insert_offer(&tx, &Uuid::new_v4(), actor, &seller, &terms, key)
                 .await?;
+        let notify_id = row.0;
+        let notify_seller = row.1.clone();
+        let notify_body = row.2.clone();
         let result = offer(row);
         tx.commit().await?;
+        if let Some(bot) = self.telegram.clone() {
+            let direction = notify_body
+                .get("direction")
+                .and_then(Value::as_str)
+                .unwrap_or("sell")
+                .to_string();
+            let ever_amount = notify_body
+                .get("ever_amount")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let stablecoin = notify_body
+                .get("stablecoin")
+                .and_then(Value::as_str)
+                .unwrap_or("USDT")
+                .to_string();
+            let stablecoin_amount = notify_body
+                .get("usdt_amount")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            tokio::spawn(async move {
+                if let Err(error) = bot
+                    .notify_new_otc_offer(
+                        notify_id,
+                        &notify_seller,
+                        &direction,
+                        &ever_amount,
+                        &stablecoin,
+                        &stablecoin_amount,
+                    )
+                    .await
+                {
+                    tracing::warn!(%error, "Telegram OTC offer notification failed");
+                }
+            });
+        }
         Ok(result)
     }
     pub(crate) async fn cancel_public_offer(&self, actor: &str, id: Uuid) -> Result<Value> {
