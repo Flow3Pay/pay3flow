@@ -27,7 +27,7 @@ test("switching SWAP and OTC never repeats the startup animation", async ({ page
   await expect(page.locator('.introOverlay[data-startup-mode="swap"]')).toBeVisible();
   await expect(page.locator(".introOverlay")).toHaveCount(0, { timeout: 6000 });
   for (let cycle = 0; cycle < 2; cycle++) {
-    await page.getByRole("link", { name: "OTC", exact: true }).click();
+    await page.getByRole("link", { name: "OTC EVER", exact: true }).click();
     await expect(page.getByTestId("otc-workspace")).toBeVisible();
     await expect(page.locator(".introOverlay")).toHaveCount(0);
     await page.getByRole("link", { name: "SWAP", exact: true }).click();
@@ -65,7 +65,7 @@ test("changing modes during the startup cancels it and cleans up the page", asyn
   await prepare(page);
   await page.goto("/");
   await expect(page.locator(".introOverlay")).toBeVisible();
-  await page.getByRole("link", { name: "OTC", exact: true }).click();
+  await page.getByRole("link", { name: "OTC EVER", exact: true }).click();
   await expect(page.getByTestId("otc-workspace")).toBeVisible();
   await expect(page.locator(".introOverlay")).toHaveCount(0);
   await expect(page.locator("html")).not.toHaveClass(/introPlaying/);

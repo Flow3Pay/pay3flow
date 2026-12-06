@@ -296,7 +296,7 @@ test("navigation translates Trends while keeping SWAP and OTC labels", async ({ 
   await page.getByRole("option", { name: "Русский", exact: true }).click();
   await expect(page.locator('nav.productNav a[href="/trends"]')).toHaveText("Тренды");
   await expect(page.locator('nav.productNav a').nth(0)).toHaveText("SWAP");
-  await expect(page.locator('nav.productNav a').nth(1)).toHaveText("OTC");
+  await expect(page.locator('nav.productNav a').nth(1)).toHaveText("OTC EVER");
   const brick = page.locator(".brick").first();
   await brick.evaluate((node) => (node as HTMLElement).focus({ preventScroll: true }));
   const details = page.locator(".trendDetails");

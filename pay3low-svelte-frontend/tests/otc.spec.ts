@@ -160,7 +160,7 @@ test("navigation and public sharing retain the terminal without exposing private
   await expect(page.getByRole("dialog", { name: "Share OTC", exact: true })).toBeVisible(); await page.keyboard.press("Escape");
   await page.screenshot({ path: testInfo.outputPath("real-otc-terminal-simulation.png"), fullPage: true });
   await page.getByRole("link", { name: "SWAP", exact: true }).click(); await expect(page.getByTestId("otc-workspace")).toHaveCount(0);
-  await page.getByRole("link", { name: "OTC", exact: true }).click(); await expect(page.getByRole("heading", { name: "Buy EVER · quoted" })).toBeVisible();
+  await page.getByRole("link", { name: "OTC EVER", exact: true }).click(); await expect(page.getByRole("heading", { name: "Buy EVER · quoted" })).toBeVisible();
   expect(errors).toEqual([]);
 });
 

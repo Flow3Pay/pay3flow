@@ -3292,7 +3292,7 @@ test("icon tooltips work on hover and keyboard focus without clipping", async ({
   const button = page.getByRole("button", { name: "Route refresh settings" });
   const tooltip = page.locator("#icon-control-tooltip");
   // A short label that repeats its accessible name shows only the shortcut hint.
-  const navOtc = page.getByRole("link", { name: "OTC", exact: true });
+  const navOtc = page.getByRole("link", { name: "OTC EVER", exact: true });
   await navOtc.hover();
   await expect(tooltip).toHaveText("Alt+2");
   const navBox = await navOtc.boundingBox();
