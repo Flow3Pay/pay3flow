@@ -948,30 +948,39 @@ export interface OtcTransferCall {
 }
 
 export async function executeOtcTransfer(call: OtcTransferCall, wallet: ConnectedWallet): Promise<string> {
-  if (!call.amount || !/^\d+$/.test(call.amount) || !call.to) throw new Error("The transfer instructions are incomplete");
-  const amount = BigInt(call.amount);
-  if (amount <= 0n) throw new Error("The transfer amount must be positive");
-  if (call.family === "tron") {
-    if (wallet.family !== "tron") throw new Error("Select a TRON wallet for this transfer.");
-    if (!call.contract) throw new Error("The TRC-20 contract is missing");
-    return executeTronTransfer(wallet, call.contract, call.to, amount, call.fee_limit);
+  try {
+    if (!call.amount || !/^\d+$/.test(call.amount) || !call.to) throw new Error("The transfer instructions are incomplete");
+    const amount = BigInt(call.amount);
+    if (amount <= 0n) throw new Error("The transfer amount must be positive");
+    if (call.family === "tron") {
+      if (wallet.family !== "tron") throw new Error("Select a TRON wallet for this transfer.");
+      if (!call.contract) throw new Error("The TRC-20 contract is missing");
+      return executeTronTransfer(wallet, call.contract, call.to, amount, call.fee_limit);
+    }
+    if (call.family === "solana") {
+      if (wallet.family !== "solana") throw new Error("Select a Solana wallet for this transfer.");
+      if (!call.mint) throw new Error("The SPL token mint is missing");
+      return executeSolanaTransfer(wallet, call.mint, call.to, amount, call.decimals ?? 6);
+    }
+    if (call.family === "ton") {
+      if (wallet.family !== "ton") throw new Error("Select a TON wallet for this transfer.");
+      if (!call.jetton) throw new Error("The jetton master is missing");
+      return executeTonTransfer(wallet, call.jetton, call.to, amount, call.decimals ?? 6);
+    }
+    if (call.family === "near") {
+      if (wallet.family !== "near") throw new Error("Select a NEAR wallet for this transfer.");
+      if (!call.contract) throw new Error("The NEP-141 token contract is missing");
+      return executeNearTransfer(asNear(wallet), call.contract, call.to, amount);
+    }
+    throw new Error("Unsupported wallet transfer.");
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const network = call.family === "tron" ? "TRON" : call.family === "solana" ? "Solana" : call.family === "ton" ? "TON" : call.family === "near" ? "NEAR" : call.family.toUpperCase();
+    if (/insufficient|balance|simulation failed|revert/i.test(message)) {
+      throw new Error(`Недостаточно USDT в сети ${network} для отправки этой суммы`);
+    }
+    throw error;
   }
-  if (call.family === "solana") {
-    if (wallet.family !== "solana") throw new Error("Select a Solana wallet for this transfer.");
-    if (!call.mint) throw new Error("The SPL token mint is missing");
-    return executeSolanaTransfer(wallet, call.mint, call.to, amount, call.decimals ?? 6);
-  }
-  if (call.family === "ton") {
-    if (wallet.family !== "ton") throw new Error("Select a TON wallet for this transfer.");
-    if (!call.jetton) throw new Error("The jetton master is missing");
-    return executeTonTransfer(wallet, call.jetton, call.to, amount, call.decimals ?? 6);
-  }
-  if (call.family === "near") {
-    if (wallet.family !== "near") throw new Error("Select a NEAR wallet for this transfer.");
-    if (!call.contract) throw new Error("The NEP-141 token contract is missing");
-    return executeNearTransfer(asNear(wallet), call.contract, call.to, amount);
-  }
-  throw new Error("Unsupported wallet transfer.");
 }
 
 /** A NEP-141 `ft_transfer` from the payer to the deal handoff address. */
