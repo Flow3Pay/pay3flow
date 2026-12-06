@@ -118,8 +118,24 @@ export function md5Hex(input: string): string {
   return Array.from(md5Bytes(input), byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
-export function identiconSvg(address: string): string {
-  const digest = md5Bytes(address.trim().toLowerCase());
+export interface IdenticonOptions {
+  /** Extra entropy for a regenerated variant. Omitted means the address-only image. */
+  seed?: string;
+  /** CSS hex colour (#rgb or #rrggbb) for the cells. Omitted means the deterministic hue. */
+  color?: string;
+}
+
+function parseHexColor(value: string): [number, number, number] | null {
+  const match = value.trim().match(/^#?([0-9a-f]{3}|[0-9a-f]{6})$/i);
+  if (!match) return null;
+  const hex = match[1].length === 3 ? [...match[1]].map(digit => digit + digit).join("") : match[1];
+  return [0, 2, 4].map(index => parseInt(hex.slice(index, index + 2), 16)) as [number, number, number];
+}
+
+export function identiconSvg(address: string, options: IdenticonOptions = {}): string {
+  const normalized = address.trim().toLowerCase();
+  const seed = options.seed?.trim();
+  const digest = md5Bytes(seed ? `${normalized}#${seed}` : normalized);
   const nibbles = new Uint8Array(32);
   digest.forEach((byte, index) => {
     nibbles[index * 2] = byte >> 4;
@@ -138,7 +154,7 @@ export function identiconSvg(address: string): string {
   const hue = (bits(nibbles, 100, 12) / 4095) * 360;
   const saturation = 42 + (bits(nibbles, 112, 8) / 255) * 22;
   const lightness = 43 + (bits(nibbles, 120, 8) / 255) * 17;
-  const [red, green, blue] = hsl(hue, saturation, lightness);
+  const [red, green, blue] = (options.color ? parseHexColor(options.color) : null) ?? hsl(hue, saturation, lightness);
   const cell = (SIZE - PADDING * 2) / GRID;
   let cells = "";
   for (let row = 0; row < GRID; row += 1) {
@@ -150,6 +166,18 @@ export function identiconSvg(address: string): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${SIZE}" height="${SIZE}" viewBox="0 0 ${SIZE} ${SIZE}" shape-rendering="crispEdges"><g fill="rgb(${red},${green},${blue})">${cells}</g></svg>`;
 }
 
-export function identiconDataUri(address: string): string {
-  return `data:image/svg+xml,${encodeURIComponent(identiconSvg(address))}`;
+function base64(value: string): string {
+  const bytes = new TextEncoder().encode(value);
+  let binary = "";
+  // Chunk the spread so a long SVG never overflows the call stack.
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+  }
+  return btoa(binary);
+}
+
+export function identiconDataUri(address: string, options: IdenticonOptions = {}): string {
+  // Base64 matches the backend's stored form byte for byte, so a custom avatar
+  // generated here passes server validation unchanged.
+  return `data:image/svg+xml;base64,${base64(identiconSvg(address, options))}`;
 }

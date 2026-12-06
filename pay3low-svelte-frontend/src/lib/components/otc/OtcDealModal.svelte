@@ -6,6 +6,7 @@
   import type { RouteExecution } from "$lib/exchange";
   import { identiconDataUri } from "$lib/otc/identicon";
   import { getAnonymousUserId } from "$lib/anonymous-user";
+  import { avatarRevision, loadCurrentAvatar, readOtcSession } from "$lib/avatar-profile";
   import { lockPageScroll } from "$lib/page-scroll-lock";
   import OtcChatModal from "./OtcChatModal.svelte";
   import PaymentMethodPicker from "../PaymentMethodPicker.svelte";
@@ -55,9 +56,11 @@
   let routePickerOpen = false;
   let assetLoadError = "";
   let copied = "";
-  // The trader's own picture is minted once on the first visit to the app, so
-  // connecting or adding wallets never changes it.
-  const browserAvatar = (() => { const id = typeof window !== "undefined" ? getAnonymousUserId() : null; return id ? identiconDataUri(id) : ""; })();
+  // The studio selection is local-first, with the session copy as a fallback
+  // for devices that have not opened the avatar studio yet.
+  const anonId = (() => { const id = typeof window !== "undefined" ? getAnonymousUserId() : null; return id || ""; })();
+  const browserAvatar = anonId ? identiconDataUri(anonId) : "";
+  let selfAvatar = "";
 
   const autoMarker = "pay3flow.otc.p2p.auto.";
   const dismissMarker = "pay3flow.otc.p2p.dismissed.v1.";
@@ -145,7 +148,17 @@
   $: selfWallet = session?.wallets.find(wallet => wallet.chain === "everscale") || null;
   $: selfEver = deal?.my_ever || selfWallet?.address || "";
   $: counterpartyEver = deal?.counterparty_ever || "";
-  $: selfAvatar = browserAvatar || deal?.my_avatar || selfWallet?.avatar || (selfEver ? identiconDataUri(selfEver) : "");
+  $: {
+    $avatarRevision;
+    const storedWallet = readOtcSession()?.wallets.find(wallet => wallet.chain === "everscale") ?? null;
+    selfAvatar = (selfEver ? loadCurrentAvatar(selfEver) : "")
+      || (anonId ? loadCurrentAvatar(anonId) : "")
+      || deal?.my_avatar
+      || selfWallet?.avatar
+      || storedWallet?.avatar
+      || browserAvatar
+      || (selfEver ? identiconDataUri(selfEver) : "");
+  }
   $: counterpartyAvatar = deal?.counterparty_avatar || (counterpartyEver ? identiconDataUri(counterpartyEver) : "");
   $: selfSendsUsdt = deal?.my_leg === "payment";
   $: paymentDone = deal ? p2pLegDone(deal, "payment") : false;

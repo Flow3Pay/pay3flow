@@ -156,6 +156,10 @@ export async function bindWallet(token: string, chain: LoginChain, progress: (me
   progress("Verifying wallet…");
   return request<{ address: string }>("/wallet/proof", token, proof);
 }
+/** Persist a studio image for all wallets verified on this OTC account. */
+export async function setAvatar(token: string, avatar: string) {
+  return request<{ avatar: string; wallets: VerifiedWallet[] }>("/avatar", token, { avatar });
+}
 /** Called once after a durable handoff; an exception leaves the attempt unknown. */
 export async function sendAttempt(token: string, attempt: Attempt): Promise<void> {
   if (attempt.instructions.source_asset) {

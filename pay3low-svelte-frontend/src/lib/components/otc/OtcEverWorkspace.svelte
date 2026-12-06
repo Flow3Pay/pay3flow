@@ -218,6 +218,7 @@
     bound = current.wallets.map(wallet => `${wallet.chain}: ${wallet.address}`);
     sessionStorage.setItem(sessionKey, JSON.stringify(current));
     sessionStorage.removeItem("pay3flow.otc.wallets");
+    window.dispatchEvent(new CustomEvent("pay3flow:otc-session", { detail: current }));
   }
   async function connectAccount(chain: "ethereum" | "everscale") {
     const version = ++accountVersion;
@@ -287,6 +288,7 @@
     if (closeDialog) closeWalletDialog();
     selectionVersion++; accountVersion++; session = null; selected = null; attempts = []; trades = []; rfqs = []; receipts = []; updates = []; bound = []; dashboard = null; transferReview = null; rfqKey = ""; handoff = null; bookingUnknown = "";
     for (const key of [sessionKey, "pay3flow.otc.selected", "pay3flow.otc.wallets"]) sessionStorage.removeItem(key);
+    window.dispatchEvent(new CustomEvent("pay3flow:otc-session", { detail: null }));
   }
   async function disconnect() {
     if (accountLocked || offersBusy) return;
@@ -345,8 +347,15 @@
     const timer = setInterval(async () => { if (stopped || busy || polling) return; polling = true; try { await refresh(); } finally { polling = false; } }, 5000);
     const balanceTimer = setInterval(() => { if (!stopped && session && !busy) void refreshBalances(); }, 20_000);
     const clock = setInterval(() => now = Date.now(), 1000);
+    const avatarSession = (event: Event) => {
+      const next = (event as CustomEvent<Session>).detail;
+      if (!next?.token || session?.token !== next.token) return;
+      session = next;
+      bound = next.wallets.map(wallet => `${wallet.chain}: ${wallet.address}`);
+    };
     window.addEventListener("hashchange", restoreDirection); window.addEventListener("popstate", restoreDirection);
-    return () => { closeWalletDialog(); otcWalletDialog.set(null); stopped = true; mounted = false; accountVersion++; clearInterval(timer); clearInterval(balanceTimer); clearInterval(clock); media.removeEventListener("change", motionChanged); viewport.removeEventListener("change", viewportChanged); window.removeEventListener("hashchange", restoreDirection); window.removeEventListener("popstate", restoreDirection); };
+    window.addEventListener("pay3flow:otc-session", avatarSession);
+    return () => { closeWalletDialog(); otcWalletDialog.set(null); stopped = true; mounted = false; accountVersion++; clearInterval(timer); clearInterval(balanceTimer); clearInterval(clock); media.removeEventListener("change", motionChanged); viewport.removeEventListener("change", viewportChanged); window.removeEventListener("hashchange", restoreDirection); window.removeEventListener("popstate", restoreDirection); window.removeEventListener("pay3flow:otc-session", avatarSession); };
   });
 </script>
 <OtcOffers enabled={!!config?.public_offers_available} {direction} {session} {busy} bind:posting={offersBusy} onConnect={() => run(() => session ? verify("everscale") : connectAccount("everscale"))} onPublished={() => { tab = "trades"; }} let:ticket let:offers let:mine let:history={offerHistory} let:offerError let:onCancel>

@@ -5,6 +5,7 @@
   import { p2pShortAddress, type P2pDeal } from "$lib/otc/p2p";
   import { identiconDataUri } from "$lib/otc/identicon";
   import { getAnonymousUserId } from "$lib/anonymous-user";
+  import { avatarRevision, loadCurrentAvatar, readOtcSession } from "$lib/avatar-profile";
   import { scrambleText } from "$lib/scramble-on-load";
   import type { Session } from "$lib/otc/service";
 
@@ -29,10 +30,22 @@
   let viewport: HTMLDivElement;
 
   $: say = (en: string, ru: string, hy: string = en) => $locale === "ru" ? ru : $locale === "hy" ? hy : en;
-  // The trader's own picture is minted on the first visit to the app and is
-  // never re-derived from a connected wallet.
-  const browserAvatar = (() => { const id = typeof window !== "undefined" ? getAnonymousUserId() : null; return id ? identiconDataUri(id) : ""; })();
-  $: selfAvatar = browserAvatar || (deal?.my_ever ? identiconDataUri(deal.my_ever) : "");
+  // The studio paints the local copy instantly; the deal response carries the
+  // same image once the server save completes.
+  const anonId = (() => { const id = typeof window !== "undefined" ? getAnonymousUserId() : null; return id || ""; })();
+  const browserAvatar = anonId ? identiconDataUri(anonId) : "";
+  let selfAvatar = "";
+  $: {
+    $avatarRevision;
+    const sessionWallet = readOtcSession()?.wallets.find(wallet => wallet.chain === "everscale") ?? null;
+    const ever = deal?.my_ever || sessionWallet?.address || "";
+    selfAvatar = (ever ? loadCurrentAvatar(ever) : "")
+      || (anonId ? loadCurrentAvatar(anonId) : "")
+      || sessionWallet?.avatar
+      || deal?.my_avatar
+      || browserAvatar
+      || (ever ? identiconDataUri(ever) : "");
+  }
   $: otherAvatar = deal?.counterparty_avatar || (deal?.counterparty_ever ? identiconDataUri(deal.counterparty_ever) : "");
 
   function scramble(node: HTMLElement) {

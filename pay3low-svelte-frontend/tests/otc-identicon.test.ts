@@ -21,7 +21,19 @@ test("identicon is deterministic, case-insensitive and transparent", () => {
 
 test("identicon data URI can be used directly as an image source", () => {
   const uri = identiconDataUri("0:abc");
-  assert.ok(uri.startsWith("data:image/svg+xml,"));
-  assert.ok(uri.includes("%3Csvg"));
-  assert.ok(!uri.includes("%23f0f0f0"));
+  assert.ok(uri.startsWith("data:image/svg+xml;base64,"));
+  const svg = atob(uri.slice("data:image/svg+xml;base64,".length));
+  assert.ok(svg.startsWith("<svg xmlns="));
+  assert.doesNotMatch(svg, /fill="#f0f0f0"/);
+});
+
+test("avatar variants use a seed and palette colour without changing the default image", () => {
+  const address = "0:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+  assert.equal(identiconSvg(address), identiconSvg(address, {}));
+  const red = identiconSvg(address, { seed: "variant-1", color: "#d43d35" });
+  assert.notEqual(red, identiconSvg(address));
+  assert.equal(red, identiconSvg(address, { seed: "variant-1", color: "#d43d35" }));
+  assert.match(red, /fill="rgb\(212,61,53\)"/);
+  assert.notEqual(red, identiconSvg(address, { seed: "variant-2", color: "#d43d35" }));
+  assert.notEqual(red, identiconSvg(address, { seed: "variant-1", color: "#2f7de1" }));
 });

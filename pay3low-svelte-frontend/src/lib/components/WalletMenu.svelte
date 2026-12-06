@@ -8,12 +8,13 @@
   import { hotkey } from "$lib/shortcuts";
   import { assetIcon } from "$lib/icons";
   import { wallets, connectWallet, disconnectFamily, restoreWallets } from "$lib/wallet-session";
-  import { identiconDataUri } from "$lib/otc/identicon";
+  import { avatarRevision, resolveAvatarTarget, type AvatarTarget } from "$lib/avatar-profile";
   import { getAnonymousUserId } from "$lib/anonymous-user";
 import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesAppKitEvm, walletFamily, type EvmWalletChoice, type WalletFamily } from "$lib/wallet-execution";
   import { mobileWalletLinks, type MobileWalletLink } from "$lib/mobile-wallet-links";
   import { walletDialogMode, otcWalletDialog, otcWalletAutoNetwork, venueWalletMenu, openWalletDialog, closeWalletDialog } from "$lib/wallet-dialog";
   import PickerOptionCard from "./PickerOptionCard.svelte";
+  import AvatarStudio from "./AvatarStudio.svelte";
 
   const choices: { family: WalletFamily; network: string; label: string; icon: string; keywords: string }[] = [
     { family: "evm", network: "ethereum", label: "Ethereum", icon: "/icons/assets/eth.png", keywords: "ETH EVM эфир этериум" },
@@ -53,6 +54,8 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
   let providerHandoff = false;
   let activeChain: "ethereum" | "everscale" | null = null;
   let anonymousUserId = "";
+  let avatarTarget: AvatarTarget | null = null;
+  let avatarStudioOpen = false;
   let mobile = false;
   let appLinks: MobileWalletLink[] = [];
   let evmChoices: EvmWalletChoice[] = [];
@@ -67,7 +70,8 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
   let dragStartY = 0;
   let dragDistance = 0;
   $: count = $venueWalletMenu?.count ?? Object.keys($wallets).length;
-  $: avatar = anonymousUserId ? identiconDataUri(anonymousUserId) : "";
+  $: if (anonymousUserId) { $avatarRevision; avatarTarget = resolveAvatarTarget(anonymousUserId); }
+  $: avatar = avatarTarget?.avatar ?? "";
   $: terms = query.normalize("NFKC").toLowerCase().trim().split(/\s+/).filter(Boolean);
   $: visibleChoices = choices.filter(choice => {
     if ($walletDialogMode === "otc" && choice.network === "tron") return false;
@@ -77,6 +81,12 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
   $: copy = (key: string, params: Record<string, string | number> = {}) => t(key, params, $locale);
   onMount(() => {
     anonymousUserId = getAnonymousUserId() ?? "";
+    const refreshAvatar = () => { if (anonymousUserId) avatarTarget = resolveAvatarTarget(anonymousUserId); };
+    const refreshStoredAvatar = (event: StorageEvent) => {
+      if (!event.key || event.key.startsWith("pay3flow.avatar.history.v1:") || event.key === "pay3flow.otc.session.v1") refreshAvatar();
+    };
+    window.addEventListener("pay3flow:otc-session", refreshAvatar);
+    window.addEventListener("storage", refreshStoredAvatar);
     mobile = matchMedia("(max-width: 980px)").matches
       && (navigator.maxTouchPoints > 0 || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent));
     if (mobile) appLinks = mobileWalletLinks(window.location.href);
@@ -96,8 +106,24 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
       media.removeEventListener("change", updateMotion);
       window.removeEventListener("pagehide", resetWalletDialog);
       document.removeEventListener("visibilitychange", resetOnReturn);
+      window.removeEventListener("pay3flow:otc-session", refreshAvatar);
+      window.removeEventListener("storage", refreshStoredAvatar);
     };
   });
+
+  function openAvatarStudio() {
+    if (!avatarTarget?.avatar) return;
+    avatarStudioOpen = true;
+  }
+
+  function closeAvatarStudio() {
+    avatarStudioOpen = false;
+    if (anonymousUserId) avatarTarget = resolveAvatarTarget(anonymousUserId);
+  }
+
+  function handleAvatarSaved() {
+    if (anonymousUserId) avatarTarget = resolveAvatarTarget(anonymousUserId);
+  }
 
   function portal(node: HTMLDivElement) {
     const previousFocus = document.activeElement as HTMLElement | null;
@@ -226,12 +252,28 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
 
 <svelte:window on:keydown={keydown} />
 <div class="walletMenu">
-  <button class="walletToggle" type="button" bind:this={toggle} disabled={$venueWalletMenu?.disabled ?? false} aria-label={count ? copy("Wallets ({count})", { count }) : copy("Connect wallet")} aria-haspopup="dialog" aria-expanded={$venueWalletMenu ? undefined : open} aria-controls={$venueWalletMenu ? undefined : "wallet-connections"} use:hotkey={{ keys: "alt+w", allowInInputs: true, global: true, run: () => open ? closeWalletDialog() : toggle?.click() }} on:click={() => { error = ""; query = ""; if ($venueWalletMenu) $venueWalletMenu.onOpen(); else openWalletDialog($otcWalletDialog ? "otc" : "wallets"); }}>
-    {#if avatar}<img class="walletAvatar" src={avatar} width="20" height="20" alt="" aria-hidden="true" />{/if}
-    <img class="walletIcon" src="/icons/ui/wallet-connect.svg" width="18" height="18" alt="" aria-hidden="true" />
-    <span>{count ? copy("Wallets ({count})", { count }) : copy("Connect wallet")}</span>
-  </button>
+  <div class="walletControls">
+    {#if avatar}
+      <button class="avatarButton" type="button" aria-label={copy("Open avatar studio")} title={copy("Open avatar studio")} on:click={openAvatarStudio}>
+        <img class="walletAvatar" src={avatar} width="22" height="22" alt="" aria-hidden="true" />
+        <span class="avatarDot" class:verified={avatarTarget?.verified} aria-hidden="true"></span>
+      </button>
+    {/if}
+    <button class="walletToggle" type="button" bind:this={toggle} disabled={$venueWalletMenu?.disabled ?? false} aria-label={count ? copy("Wallets ({count})", { count }) : copy("Connect wallet")} aria-haspopup="dialog" aria-expanded={$venueWalletMenu ? undefined : open} aria-controls={$venueWalletMenu ? undefined : "wallet-connections"} use:hotkey={{ keys: "alt+w", allowInInputs: true, global: true, run: () => open ? closeWalletDialog() : toggle?.click() }} on:click={() => { error = ""; query = ""; if ($venueWalletMenu) $venueWalletMenu.onOpen(); else openWalletDialog($otcWalletDialog ? "otc" : "wallets"); }}>
+      <img class="walletIcon" src="/icons/ui/wallet-connect.svg" width="18" height="18" alt="" aria-hidden="true" />
+      <span>{count ? copy("Wallets ({count})", { count }) : copy("Connect wallet")}</span>
+    </button>
+  </div>
 </div>
+{#if avatarStudioOpen && avatarTarget}
+  <AvatarStudio
+    identity={avatarTarget.identity}
+    initialAvatar={avatarTarget.avatar}
+    token={avatarTarget.token}
+    onClose={closeAvatarStudio}
+    onSaved={handleAvatarSaved}
+  />
+{/if}
 {#if open}
   <div class="walletBackdrop" class:handoff aria-hidden={handoff ? "true" : undefined} use:portal transition:fade={{ duration: motionDuration }} role="presentation" on:mousedown={(event) => { if (event.target === event.currentTarget) closeWalletDialog(); }}>
     <div class="walletConnections" class:dragging id="wallet-connections" bind:this={dialog} role="dialog" aria-modal="true" aria-labelledby="wallet-connections-title" transition:fly={{ y: 8, duration: motionDuration }}>
@@ -339,6 +381,13 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
 
 <style>
   .walletMenu { position: relative; }
+  .walletControls { display: flex; min-height: 36px; align-items: stretch; overflow: hidden; border: 1px solid var(--color-border); border-radius: 9px; background: var(--color-panel); }
+  .walletControls > button { border: 0; border-radius: 0; background: transparent; }
+  .walletControls > button:hover { background: var(--color-accent-soft); }
+  .avatarButton { position: relative; display: grid; width: 38px; min-height: 36px; flex: 0 0 38px; place-items: center; padding: 0; border-right: 1px solid var(--color-border) !important; cursor: pointer; }
+  .walletAvatar { width: 22px; height: 22px; border-radius: 7px; object-fit: cover; }
+  .avatarDot { position: absolute; right: 7px; bottom: 7px; width: 6px; height: 6px; border: 1px solid var(--color-panel); border-radius: 50%; background: var(--color-text-faint); }
+  .avatarDot.verified { background: var(--color-good); }
   .connectionState { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 0 12px 8px; color: var(--color-text-soft); font-size: 12px; }
   .cardAction { display: grid; width: 30px; height: 30px; flex: 0 0 auto; place-items: center; border: 1px solid var(--color-border); border-radius: 7px; background: var(--color-paper); color: var(--color-text-soft); transition: color .13s ease, border-color .13s ease; }
   .cardAction:hover:not(:disabled) { border-color: var(--color-border-strong); color: var(--color-text); }
@@ -349,7 +398,6 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
   button:disabled { opacity: .6; cursor: not-allowed; }
   .walletToggle { display: flex; align-items: center; gap: 7px; padding: 0 10px; white-space: nowrap; font-size: 12px; font-weight: 750; }
   .walletToggle .walletIcon { width: 18px; height: 18px; flex: 0 0 auto; object-fit: contain; filter: brightness(0); }
-  .walletToggle .walletAvatar { width: 20px; height: 20px; flex: 0 0 auto; border-radius: 6px; object-fit: cover; }
   :global(html[data-theme="dark"]) .walletToggle .walletIcon { filter: brightness(0) invert(1); }
   .walletBackdrop { position: fixed; inset: 0; z-index: 2000; display: grid; place-items: center; padding: 24px; background: #11172255; backdrop-filter: blur(5px); touch-action: none; }
   .walletBackdrop.handoff { visibility: hidden; pointer-events: none; }
@@ -392,8 +440,12 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
   .sheetHandle { display: none; }
   @media (max-width: 640px), (pointer: coarse) { button { min-height: 44px; } }
   @media (max-width: 640px) {
+    .walletControls { min-height: 44px; }
     .walletToggle span { display: none; }
     .walletToggle { width: auto; min-width: 44px; justify-content: center; padding: 0 8px; }
+    .avatarButton { width: 44px; flex-basis: 44px; }
+    .walletAvatar { width: 24px; height: 24px; }
+    .avatarDot { right: 9px; bottom: 9px; }
   }
   @media (max-width: 700px) {
     .walletBackdrop { align-items: end; padding: 0; }
