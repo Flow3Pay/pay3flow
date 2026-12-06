@@ -2824,8 +2824,9 @@ impl TokenChain {
     /// Native gas a deal wallet needs before it can sign its own payout.
     fn gas_reserve(self) -> u128 {
         match self {
-            // Lowered gas reserve (~0.0005 SOL) to avoid blocking deals.
-            Self::Solana => 500_000,
+            // Rent-exempt minimum for a basic Solana account is ~0.00089 SOL;
+            // 0.0005 SOL cannot fund a new wallet.
+            Self::Solana => 1_000_000,
             // Lowered gas reserve (~0.0001 NEAR).
             Self::Near => 100_000_000_000_000_000_000,
             // Lowered gas reserve (~0.0005 TON).
