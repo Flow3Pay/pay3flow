@@ -14,8 +14,8 @@
   import type { PaymentMethod } from "$lib/payment-methods";
   import {
     otcNetworkAllowed, p2pAction, p2pActive, p2pBothConfirmed, p2pCompatibleSources, p2pDefaultSourceAsset, p2pDirectAssetMatch, p2pDirectDirectionAllowed, p2pKind, p2pLegActive, p2pLegAsset, p2pLegDone,
-    p2pFeeStatus, p2pFormatUnits, p2pLegFailed, p2pOpenAttempt, p2pOverdue, p2pShortAddress,
-    type P2pDeal, type P2pLeg,
+    p2pFeeStatus, p2pFormatUnits, p2pLegFailed, p2pOpenAttempt, p2pOverdue, p2pShortAddress, p2pStatus,
+    type P2pDeal, type P2pLeg, type P2pStatus,
   } from "$lib/otc/p2p";
 
   export let config: Config | null = null;
@@ -56,6 +56,11 @@
   let routePickerOpen = false;
   let assetLoadError = "";
   let copied = "";
+  // The deal dialog polls every POLL_MS; a filling ring shows that the status
+  // is live and resets on each refresh, mirroring the swap auto-refresh ring.
+  const POLL_MS = 4500;
+  let pollClock = Date.now();
+  let lastPollAt = Date.now();
   // The studio selection is local-first, with the session copy as a fallback
   // for devices that have not opened the avatar studio yet.
   const anonId = (() => { const id = typeof window !== "undefined" ? getAnonymousUserId() : null; return id || ""; })();
@@ -118,21 +123,31 @@
         : intentQuote ? say("Review quote and send", "Проверить котировку и отправить", "Ստուգել գնանշումը և ուղարկել")
           : actionAsset ? say(`Send ${actionAsset}`, `Отправить ${actionAsset}`, `Ուղարկել ${actionAsset}`) : say("Send", "Отправить", "Ուղարկել")
       : say("Confirm", "Подтвердить", "Հաստատել");
-  $: myLegDone = deal && deal.my_leg ? p2pLegDone(deal, deal.my_leg) : false;
   $: overdue = !!deal && deal.state === "delivery_pending" && p2pOverdue(deal);
-  $: waitingForChain = !!(deal && actionKind && p2pOpenAttempt(deal, actionKind));
-  $: waitingLabel = !deal ? ""
-    : !deal.counterparty_confirmed
-      ? say("Waiting for the counterparty to confirm.", "Ожидаем подтверждения контрагента.", "Սպասում ենք գործարքի մյուս կողմի հաստատմանը։")
-      : tempWalletDeal && deal.state === "delivery_pending"
-        ? say("Waiting for the counterparty to deposit EVER; the service fee is withheld on the temporary wallet.", "Ожидаем, пока контрагент внесёт EVER; комиссия удержана на временном кошельке.", "Սպասում ենք, մինչև գործարքի մյուս կողմը մուծի EVER; ծառայության միջնորդավճարը պահվում է ժամանակավոր դրամապանակում։")
-      : myLegDone
-        ? say("Your leg is complete. Waiting for the counterparty.", "Ваша часть выполнена. Ожидаем контрагента.", "Ձեր մասը կատարված է։ Սպասում ենք գործարքի մյուս կողմին։")
-        : waitingForChain
-          ? say("Waiting for the transfer to confirm.", "Ожидаем подтверждения перевода.", "Սպասում ենք փոխանցման հաստատմանը։")
-          : deal.state === "delivery_pending" && !tempWalletDeal && feeStatus !== "collected"
-            ? say("Waiting for the service fee to be confirmed.", "Ожидаем подтверждения комиссии сервиса.", "Սպասում ենք ծառայության միջնորդավճարի հաստատմանը։")
-          : say("Waiting for the counterparty.", "Ожидаем контрагента.", "Սպասում ենք գործարքի մյուս կողմին։");
+  $: statusMessage = (state: P2pStatus): { title: string; detail: string } => {
+    const coin = deal?.terms.stablecoin || "USDT";
+    const asset = state.leg === "payout" ? "EVER" : coin;
+    const chain = state.leg === "payout" ? "Everscale" : outputNetwork;
+    switch (state.key) {
+      case "completed": return { title: say("Deal completed", "Сделка завершена", "Գործարքը ավարտված է"), detail: say("Both legs are verified.", "Обе части подтверждены.", "Երկու մասերն էլ հաստատված են։") };
+      case "cancelled": return { title: say("Deal cancelled", "Сделка отменена", "Գործարքը չեղարկված է"), detail: say("The deal was cancelled before the transfer.", "Сделка отменена до перевода.", "Գործարքը չեղարկվել է փոխանցումից առաջ։") };
+      case "expired": return { title: say("Deal expired", "Сделка истекла", "Գործարքի ժամկետը լրացել է"), detail: say("The deal window closed before the transfer.", "Срок сделки истёк до перевода.", "Գործարքի ժամկետը լրացել է փոխանցումից առաջ։") };
+      case "rejected": return { title: say("Deal rejected", "Сделка отклонена", "Գործարքը մերժված է"), detail: say("This deal was not accepted.", "Эта сделка не была принята.", "Այս գործարքը չի ընդունվել։") };
+      case "confirm_self": return { title: say("Confirm the deal", "Подтвердите сделку", "Հաստատեք գործարքը"), detail: say("Review the terms and confirm to reserve this deal.", "Проверьте условия и подтвердите, чтобы зарезервировать сделку.", "Ստուգեք պայմանները և հաստատեք՝ գործարքը ամրագրելու համար։") };
+      case "confirm_counterparty": return { title: say("Waiting for confirmation", "Ожидаем подтверждения", "Սպասում ենք հաստատմանը"), detail: say("The counterparty has not confirmed the deal yet.", "Контрагент ещё не подтвердил сделку.", "Գործարքի մյուս կողմը դեռ չի հաստատել գործարքը։") };
+      case "fee_send": return { title: say("Transfer the service fee", "Переведите комиссию сервиса", "Փոխանցեք ծառայության միջնորդավճարը"), detail: say("The EVER payout starts after the fee is sent.", "Выплата EVER начнётся после отправки комиссии.", "EVER-ի վճարումը կսկսվի միջնորդավճարը ուղարկելուց հետո։") };
+      case "fee_prepare": return { title: say("Confirm the fee in your wallet", "Подтвердите комиссию в кошельке", "Հաստատեք միջնորդավճարը դրամապանակում"), detail: say("Sign the service-fee transfer in your wallet.", "Подпишите перевод комиссии в кошельке.", "Ստորագրեք միջնորդավճարի փոխանցումը դրամապանակում։") };
+      case "fee_submitted": return { title: say("Service fee sent", "Комиссия отправлена", "Միջնորդավճարն ուղարկված է"), detail: say("Waiting for the first confirmation.", "Ожидаем первого подтверждения.", "Սպասում ենք առաջին հաստատմանը։") };
+      case "fee_confirming": return { title: say("Confirming the service fee", "Подтверждаем комиссию", "Հաստատում ենք միջնորդավճարը"), detail: say("The fee transfer was detected; waiting for finality.", "Перевод комиссии обнаружен; ожидаем финализации.", "Միջնորդավճարի փոխանցումը հայտնաբերված է. սպասում ենք վերջնական հաստատմանը։") };
+      case "fee_failed": return { title: say("Service fee failed", "Комиссия не отправлена", "Միջնորդավճարը ձախողվեց"), detail: say("Retry the fee transfer from the fee section.", "Повторите перевод комиссии в блоке комиссии.", "Կրկնեք միջնորդավճարի փոխանցումը միջնորդավճարի բաժնից։") };
+      case "fee_wait": return { title: say("Waiting for the service fee", "Ожидаем комиссию сервиса", "Սպասում ենք ծառայության միջնորդավճարին"), detail: say("The EVER payout starts after the fee is confirmed.", "Выплата EVER начнётся после подтверждения комиссии.", "EVER-ի վճարումը կսկսվի միջնորդավճարի հաստատումից հետո։") };
+    }
+    return statusMessageForLeg(state.key, asset, chain);
+  };
+  $: status = deal ? p2pStatus(deal, session?.actor) : null;
+  $: statusView = status ? statusMessage(status) : null;
+  $: statusLive = !!status && (status.tone === "waiting" || status.tone === "progress");
+  $: statusProgress = Math.min(100, Math.max(0, ((pollClock - lastPollAt) / POLL_MS) * 100));
   $: {
     const active = deals.filter(p2pActive);
     if (active.length !== reportedActive) {
@@ -306,8 +321,9 @@
         if (routePickerOpen && deal && !selectedSourceAsset) selectedSourceAsset = defaultSourceAsset(deal);
       })
       .catch(() => { assetLoadError = say("Payment networks are temporarily unavailable.", "Сети оплаты временно недоступны.", "Վճարային ցանցերը ժամանակավորապես անհասանելի են։"); });
-    const timer = setInterval(() => { if (!busy && !locked) void refresh(); }, 4500);
-    return () => clearInterval(timer);
+    const timer = setInterval(() => { if (!busy && !locked) void refresh(); }, POLL_MS);
+    const clockTimer = setInterval(() => { pollClock = Date.now(); }, 250);
+    return () => { clearInterval(timer); clearInterval(clockTimer); };
   });
 
   async function present() {
@@ -374,6 +390,26 @@
     });
   }
 
+  /** Leg messages keyed by suffix: send, prepare, submitted, confirming, … */
+  function statusMessageForLeg(key: string, asset: string, chain: string): { title: string; detail: string } {
+    const phase = key.slice(key.indexOf("_") + 1);
+    switch (phase) {
+      case "send": return { title: say(`Send ${asset}`, `Отправьте ${asset}`, `Ուղարկեք ${asset}`), detail: say("Prepare the transfer to continue the deal.", "Подготовьте перевод, чтобы продолжить сделку.", "Պատրաստեք փոխանցումը՝ գործարքը շարունակելու համար։") };
+      case "prepare": return { title: say("Confirm in your wallet", "Подтвердите в кошельке", "Հաստատեք ձեր դրամապանակում"), detail: say(`Sign the ${asset} transfer in your wallet.`, `Подпишите перевод ${asset} в кошельке.`, `Ստորագրեք ${asset}-ի փոխանցումը ձեր դրամապանակում։`) };
+      case "submitted": return { title: say(`${asset} transfer sent`, `Перевод ${asset} отправлен`, `${asset}-ի փոխանցումն ուղարկվեց`), detail: say(`Waiting for the first confirmation on ${chain}.`, `Ожидаем первого подтверждения в сети ${chain}.`, `Սպասում ենք առաջին հաստատմանը ${chain} ցանցում։`) };
+      case "confirming": return { title: say(`Confirming ${asset} on-chain`, `Подтверждаем ${asset} в блокчейне`, `Հաստատում ենք ${asset}-ը բլոկչեյնում`), detail: say(`The transfer was detected; waiting for finality on ${chain}.`, `Перевод обнаружен; ожидаем финализации в сети ${chain}.`, `Փոխանցումը հայտնաբերված է. սպասում ենք վերջնական հաստատմանը ${chain} ցանցում։`) };
+      case "failed": return { title: say(`${asset} transfer failed`, `Перевод ${asset} не выполнен`, `${asset}-ի փոխանցումը ձախողվեց`), detail: say("The transfer could not be verified. Retry it from your wallet.", "Не удалось подтвердить перевод. Повторите его из кошелька.", "Չհաջողվեց հաստատել փոխանցումը։ Կրկնեք այն ձեր դրամապանակից։") };
+      case "wait": return { title: say(`Waiting for ${asset}`, `Ожидаем ${asset}`, `Սպասում ենք ${asset}-ի`), detail: say("The counterparty has not sent the transfer yet.", "Контрагент ещё не отправил перевод.", "Գործարքի մյուս կողմը դեռ չի ուղարկել փոխանցումը։") };
+      case "preparing": return { title: say("Counterparty is preparing the transfer", "Контрагент готовит перевод", "Մյուս կողմը պատրաստում է փոխանցումը"), detail: say("The transfer is being signed in the counterparty's wallet.", "Перевод подписывается в кошельке контрагента.", "Փոխանցումը ստորագրվում է մյուս կողմի դրամապանակում։") };
+      case "broadcast": return { title: say(`Counterparty sent ${asset}`, `Контрагент отправил ${asset}`, `Մյուս կողմն ուղարկել է ${asset}`), detail: say(`Waiting for the first confirmation on ${chain}.`, `Ожидаем первого подтверждения в сети ${chain}.`, `Սպասում ենք առաջին հաստատմանը ${chain} ցանցում։`) };
+      case "finalizing": return { title: say(`Confirming ${asset} on-chain`, `Подтверждаем ${asset} в блокчейне`, `Հաստատում ենք ${asset}-ը բլոկչեյնում`), detail: say(`The counterparty's transfer was detected; waiting for finality on ${chain}.`, `Перевод контрагента обнаружен; ожидаем финализации в сети ${chain}.`, `Մյուս կողմի փոխանցումը հայտնաբերված է. սպասում ենք վերջնական հաստատմանը ${chain} ցանցում։`) };
+      case "failed_other": return { title: say("Counterparty transfer failed", "Перевод контрагента не выполнен", "Մյուս կողմի փոխանցումը ձախողվեց"), detail: say("The counterparty needs to retry the transfer.", "Контрагенту нужно повторить перевод.", "Մյուս կողմը պետք է կրկնի փոխանցումը։") };
+      case "delivered": return { title: say("Deal complete", "Сделка выполнена", "Գործարքը կատարված է"), detail: say("Both legs are verified.", "Обе части подтверждены.", "Երկու մասերն էլ հաստատված են։") };
+      case "forwarding": return { title: say("EVER delivered", "EVER доставлен", "EVER-ը հասցված է"), detail: say("The temporary wallet is forwarding the payout.", "Временный кошелёк пересылает выплату.", "Ժամանակավոր դրամապանակը փոխանցում է վճարումը։") };
+      default: return { title: say("Deal in progress", "Сделка в процессе", "Գործարքն ընթացքի մեջ է"), detail: "" };
+    }
+  }
+
   function explain(reason: unknown) {
     const message = reason instanceof Error ? reason.message : say("Request failed", "Запрос не выполнен", "Հարցումը ձախողվեց");
     if (/user rejected|user denied|rejected by user|denied by user|request rejected|user canceled|user cancelled|action_rejected|отклон/i.test(message)) {
@@ -405,6 +441,7 @@
 
   export async function refresh() {
     if (!config?.p2p_available || !session || busy) return;
+    lastPollAt = Date.now();
     const owner = session;
     const current = ++revision;
     try {
@@ -708,6 +745,7 @@
     <div class="modalPanels">
     <section class="dealPanel" aria-label={say("Deal details", "Детали сделки", "Գործարքի մանրամասներ")}>
     <div class="dealHead">
+      <h2 class="dealTitle">{say("Order request", "Заявка на сделку", "Գործարքի հայտ")}</h2>
       <div class="dealActions">
       {#if session}
         <button type="button" class="chatButton" aria-label={chatOpen ? say("Close deal chat", "Закрыть чат сделки", "Փակել գործարքի չաթը") : say("Open deal chat", "Открыть чат сделки", "Բացել գործարքի չաթը")} on:click={toggleChat} data-testid="otc-p2p-open-chat">
@@ -889,8 +927,15 @@
           {#if busy}<span class="spinner" aria-hidden="true"></span>{/if}
           <span>{actionLabel}</span>
         </button>
-      {:else}
-        <p class="waitingAction">{waitingLabel}</p>
+      {:else if statusView}
+        <p class="waitingAction" role="status">
+          {#if statusLive}
+            <span class="statusRing" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 18 18"><circle class="statusRingTrack" cx="9" cy="9" r="7" pathLength="100" /><circle class="statusRingFill" cx="9" cy="9" r="7" pathLength="100" style:stroke-dashoffset={`${100 - statusProgress}`} /></svg>
+            </span>
+          {/if}
+          <span class="statusText"><strong>{statusView.title}</strong>{#if statusView.detail}<small>{statusView.detail}</small>{/if}</span>
+        </p>
       {/if}
       {#if canCancel}
         <button type="button" class="quitButton" disabled={busy || locked} data-testid="otc-p2p-cancel" on:click={cancelDeal}>{say("Cancel deal", "Отменить сделку", "Չեղարկել գործարքը")}</button>
@@ -913,7 +958,8 @@
   .dealPanel { min-width:0; height:100%; max-height:inherit; overflow-y:auto; display:flex; flex-direction:column; }
   .dealPanel > * { flex:0 0 auto; }
   .dealDialog.chatOpen .dealPanel { border:1px solid var(--color-border-strong); border-radius:18px; background:var(--color-paper); }
-     .dealHead { display:flex; align-items:center; justify-content:flex-end; gap:12px; padding:18px 20px 0; }
+     .dealHead { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:18px 20px 0; }
+   .dealTitle { min-width:0; margin:0; color:var(--color-text); font-size:13px; font-weight:700; letter-spacing:-.2px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
    .dealActions { display:flex; align-items:center; gap:8px; flex:0 0 auto; }
   .closeButton { display:grid; width:34px; height:34px; flex:0 0 auto; place-items:center; border:1px solid var(--color-border); border-radius:9px; color:var(--color-text-soft); }
   .chatButton { position:relative; display:grid; width:34px; height:34px; flex:0 0 auto; place-items:center; border:1px solid var(--color-border); border-radius:9px; color:var(--color-text-soft); }
@@ -989,7 +1035,16 @@
   .confirmButton { display:flex; width:100%; min-height:46px; align-items:center; justify-content:center; gap:8px; border:1px solid var(--color-accent-strong); border-radius:11px; background:var(--color-accent); color:#152016; font-size:13px; font-weight:750; }
   .confirmButton:disabled { opacity:.45; cursor:default; }
   .confirmButton:focus-visible { outline:var(--focus-ring-width) solid var(--color-focus); outline-offset:2px; }
-  .waitingAction { display:flex; min-height:46px; align-items:center; justify-content:center; margin:0; color:var(--color-text-soft); font-size:12px; line-height:1.45; text-align:center; }
+  .waitingAction { display:flex; min-height:46px; align-items:center; justify-content:center; gap:9px; margin:0; color:var(--color-text-soft); font-size:12px; line-height:1.45; text-align:left; }
+  .statusText { display:grid; min-width:0; gap:2px; }
+  .statusText strong { color:var(--color-text); font-size:12px; font-weight:700; }
+  .statusText small { color:var(--color-text-faint); font-size:11px; }
+  .statusRing { display:inline-flex; width:16px; height:16px; flex:0 0 auto; }
+  .statusRing svg { overflow:visible; }
+  .statusRingTrack, .statusRingFill { fill:none; stroke-width:2; }
+  .statusRingTrack { stroke:var(--color-border-strong); }
+  .statusRingFill { stroke:var(--color-good); stroke-dasharray:100; transform:rotate(-90deg); transform-origin:center; transition:stroke-dashoffset .3s ease; }
+  @media (prefers-reduced-motion:reduce) { .statusRingFill { transition:none; } }
   .quitButton { display:flex; width:100%; min-height:40px; align-items:center; justify-content:center; margin-top:10px; border:1px solid var(--color-border-strong); border-radius:11px; background:transparent; color:var(--color-text-soft); font-size:12px; font-weight:650; }
   .quitButton:hover:not(:disabled) { border-color:var(--color-danger); color:var(--color-danger); }
   .quitButton:disabled { opacity:.45; cursor:default; }

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   p2pAction, p2pActive, p2pBothConfirmed, p2pCompatibleSources, p2pDefaultSourceAsset, p2pDirectAssetMatch, p2pDirectDirectionAllowed, p2pKind, p2pLegActive, p2pLegAsset, p2pLegDone,
-  p2pFeeStatus, p2pFormatUnits, p2pLegFailed, p2pOpenAttempt, p2pOverdue, p2pShortAddress, p2pViewerLegs,
+  p2pFeeStatus, p2pFormatUnits, p2pLegFailed, p2pOpenAttempt, p2pOverdue, p2pShortAddress, p2pStatus, p2pViewerLegs,
   type P2pDeal,
 } from "../src/lib/otc/p2p.ts";
 
@@ -184,6 +184,56 @@ test("an unresolved attempt blocks another signature and a failed one retries", 
   });
   assert.equal(p2pLegDone(verifiedPayout, "payout"), true);
   assert.equal(p2pAction(verifiedPayout), null);
+});
+
+test("the deal status follows the open leg through signature, broadcast and finality", () => {
+  const both = { my_confirmed: true, counterparty_confirmed: true };
+  // The viewer pays: the status names the viewer's own handoff progress.
+  assert.equal(p2pStatus(deal(both)).key, "payment_send");
+  assert.equal(p2pStatus(deal({ ...both, attempts: [attempt("prepared")] })).key, "payment_prepare");
+  assert.equal(p2pStatus(deal({ ...both, attempts: [attempt("submitted")] })).key, "payment_submitted");
+  assert.equal(p2pStatus(deal({ ...both, attempts: [attempt("confirming")] })).key, "payment_confirming");
+  assert.equal(p2pStatus(deal({ ...both, attempts: [attempt("failed")] })).key, "payment_failed");
+  // The counterparty pays. A broadcast or detected transfer is progress, not
+  // "waiting for the counterparty".
+  const payee = { ...both, my_leg: "payout" as const };
+  assert.equal(p2pStatus(deal(payee)).key, "payment_wait");
+  assert.equal(p2pStatus(deal({ ...payee, attempts: [attempt("prepared")] })).key, "payment_preparing");
+  assert.equal(p2pStatus(deal({ ...payee, attempts: [attempt("submitted")] })).key, "payment_broadcast");
+  assert.equal(p2pStatus(deal({ ...payee, attempts: [attempt("confirming")] })).key, "payment_finalizing");
+  assert.equal(p2pStatus(deal({ ...payee, attempts: [attempt("failed")] })).key, "payment_failed_other");
+});
+
+test("the payout leg reports delivery finality and temp-wallet forwarding", () => {
+  const paid = { my_confirmed: true, counterparty_confirmed: true, state: "delivery_pending" };
+  assert.equal(p2pStatus(deal({ ...paid, my_leg: "payout" })).key, "payout_send");
+  assert.equal(p2pStatus(deal({ ...paid, my_leg: "payout", attempts: [attempt("submitted", "payout")] })).key, "payout_submitted");
+  assert.equal(p2pStatus(deal({ ...paid, my_leg: "payout", attempts: [attempt("confirming", "payout")] })).key, "payout_confirming");
+  assert.equal(p2pStatus(deal({ ...paid, my_leg: "payment", attempts: [attempt("submitted", "payout")] })).key, "payout_broadcast");
+  assert.equal(p2pStatus(deal({ ...paid, my_leg: "payment", attempts: [attempt("confirming", "payout")] })).key, "payout_finalizing");
+  assert.equal(p2pStatus(deal({ ...paid, my_leg: "payment", attempts: [attempt("verified", "payout")] })).key, "payout_delivered");
+  // A payout routed through a deal temp wallet is verified but the deal keeps
+  // settling while the worker forwards it.
+  const temp = deal({
+    ...paid, my_leg: "payment", attempts: [attempt("verified", "payout")],
+    temp_wallets: [{ role: "ever", chain: "everscale", status: "active" }],
+  });
+  assert.equal(p2pStatus(temp).key, "payout_forwarding");
+});
+
+test("confirmation, fee, and terminal phases have their own statuses", () => {
+  assert.equal(p2pStatus(deal()).key, "confirm_self");
+  assert.equal(p2pStatus(deal({ my_confirmed: true })).key, "confirm_counterparty");
+  const both = { my_confirmed: true, counterparty_confirmed: true, state: "delivery_pending" };
+  const fee = deal({
+    ...both, my_leg: "payout", fee_accrued: true,
+    terms: { ...deal().terms, fee_payer_actor: "actor-1" },
+  });
+  assert.equal(p2pStatus(fee, "actor-1").key, "fee_send");
+  assert.equal(p2pStatus(fee, "actor-2").key, "fee_wait");
+  assert.equal(p2pStatus({ ...fee, attempts: [attempt("confirming", "fee")] }, "actor-1").key, "fee_confirming");
+  assert.equal(p2pStatus(deal({ state: "completed" })).key, "completed");
+  assert.equal(p2pStatus(deal({ state: "expired" })).tone, "closed");
 });
 
 test("terminal deals do not render as active", () => {

@@ -284,6 +284,99 @@ export function p2pFeeStatus(deal: P2pDeal): "not_due" | "accrued" | "pending" |
   return "accrued";
 }
 
+export type P2pStatusTone = "action" | "waiting" | "progress" | "done" | "closed" | "error";
+
+export interface P2pStatus {
+  /** Granular phase key; the modal maps it to a localized label. */
+  key: string;
+  tone: P2pStatusTone;
+  leg: P2pLeg | "fee" | null;
+}
+
+function p2pTempWalletDeal(deal: P2pDeal): boolean {
+  return !!(deal.temp_wallets?.length || deal.terms?.temp_wallet || deal.terms?.temp_wallets?.length);
+}
+
+/**
+ * Describe one leg from the viewer's point of view. An attempt that the
+ * counterparty already broadcast or that is only waiting for block finality
+ * must read as progress, not as "waiting for the counterparty".
+ */
+function p2pLegStatus(deal: P2pDeal, kind: P2pLeg): P2pStatus {
+  const mine = deal.my_leg === kind;
+  const open = p2pOpenAttempt(deal, kind);
+  const failed = p2pFailedAttempt(deal, kind);
+  if (p2pLegDone(deal, kind)) {
+    // A payout routed through a deal temp wallet is verified on-chain but the
+    // deal stays open while the worker forwards the EVER to the payee.
+    const forwarding = kind === "payout"
+      && deal.state !== "completed"
+      && p2pTempWalletDeal(deal);
+    return {
+      key: forwarding ? `${kind}_forwarding` : `${kind}_delivered`,
+      tone: forwarding ? "progress" : "done",
+      leg: kind,
+    };
+  }
+  if (mine) {
+    if (!open) {
+      return failed
+        ? { key: `${kind}_failed`, tone: "error", leg: kind }
+        : { key: `${kind}_send`, tone: "action", leg: kind };
+    }
+    if (open.state === "prepared") return { key: `${kind}_prepare`, tone: "action", leg: kind };
+    if (open.state === "submitted") return { key: `${kind}_submitted`, tone: "progress", leg: kind };
+    return { key: `${kind}_confirming`, tone: "progress", leg: kind };
+  }
+  if (!open) {
+    return failed
+      ? { key: `${kind}_failed_other`, tone: "error", leg: kind }
+      : { key: `${kind}_wait`, tone: "waiting", leg: kind };
+  }
+  if (open.state === "prepared") return { key: `${kind}_preparing`, tone: "waiting", leg: kind };
+  if (open.state === "submitted") return { key: `${kind}_broadcast`, tone: "progress", leg: kind };
+  return { key: `${kind}_finalizing`, tone: "progress", leg: kind };
+}
+
+/**
+ * Resolve the finest status the deal data supports. The backend only stores
+ * `payment_pending`/`delivery_pending`, but each leg's attempt carries the
+ * handoff progress: `prepared` (wallet signing), `submitted` (broadcast) and
+ * `confirming` (detected on-chain, waiting for finality).
+ */
+export function p2pStatus(deal: P2pDeal, viewerActor?: string): P2pStatus {
+  switch (deal.state) {
+    case "completed":
+      return { key: "completed", tone: "done", leg: null };
+    case "cancelled":
+    case "expired":
+    case "rejected":
+      return { key: deal.state, tone: "closed", leg: null };
+  }
+  if (!deal.my_confirmed) return { key: "confirm_self", tone: "action", leg: null };
+  if (!deal.counterparty_confirmed) return { key: "confirm_counterparty", tone: "waiting", leg: null };
+  if (deal.state === "payment_pending") return p2pLegStatus(deal, "payment");
+  if (deal.state === "delivery_pending") {
+    // A direct payout waits for the separately collected fee; a temp-wallet
+    // deal withholds the fee and must not wait for it here.
+    const fee = p2pFeeStatus(deal);
+    if (!p2pTempWalletDeal(deal) && (fee === "accrued" || fee === "pending")) {
+      const feeAttempts = (deal.attempts || []).filter(attempt => attempt.kind === "fee");
+      const feeAttempt = feeAttempts[feeAttempts.length - 1];
+      if (deal.terms.fee_payer_actor && deal.terms.fee_payer_actor === viewerActor) {
+        if (!feeAttempt) return { key: "fee_send", tone: "action", leg: "fee" };
+        if (feeAttempt.state === "prepared") return { key: "fee_prepare", tone: "action", leg: "fee" };
+        if (feeAttempt.state === "submitted") return { key: "fee_submitted", tone: "progress", leg: "fee" };
+        if (feeAttempt.state === "failed") return { key: "fee_failed", tone: "error", leg: "fee" };
+        return { key: "fee_confirming", tone: "progress", leg: "fee" };
+      }
+      return { key: "fee_wait", tone: "waiting", leg: "fee" };
+    }
+    return p2pLegStatus(deal, "payout");
+  }
+  return { key: "unknown", tone: "waiting", leg: null };
+}
+
 export function p2pFormatUnits(units: string, precision = 6): string {
   if (!/^\d+$/.test(units) || !Number.isInteger(precision) || precision < 0) return "";
   const digits = units.padStart(precision + 1, "0");
