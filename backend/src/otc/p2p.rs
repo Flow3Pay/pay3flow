@@ -1150,7 +1150,7 @@ impl Service {
                     _ => {
                         return Err(Error::Conflict(
                             "direct settlement is not configured for this network".into(),
-                        ))
+                        ));
                     }
                 }
             }
@@ -1725,7 +1725,7 @@ impl Service {
                 None => {
                     return Err(Error::Conflict(
                         "there is no outstanding service fee for this deal".into(),
-                    ))
+                    ));
                 }
             };
         if fee_payer != actor || fee_asset != "USDT" || fee_precision != 6 {
@@ -2118,7 +2118,11 @@ impl Service {
                         .await
                         .unwrap_or(None)
                 } else if chain == "solana" {
-                    let eps = self.cfg.p2p_chain_endpoints(&chain).unwrap_or_default().to_vec();
+                    let eps = self
+                        .cfg
+                        .p2p_chain_endpoints(&chain)
+                        .unwrap_or_default()
+                        .to_vec();
                     self.locate_solana(&leg, &instructions, &eps)
                         .await
                         .unwrap_or(None)

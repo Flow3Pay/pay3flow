@@ -2854,11 +2854,14 @@ fn base58_32(value: &str) -> Result<[u8; 32]> {
 
 /// The stablecoin contract the temporary wallet was funded with.
 fn token_contract(body: &Value) -> Result<&str> {
-    body["usdt_contract"]
+    // The custody wallet transacts in the token it actually holds. For
+    // cross-network deals `usdt_contract` names the final stablecoin, not the
+    // source mint, so the temporary wallet's own token must win.
+    body["temp_wallet"]["token"]
         .as_str()
+        .or_else(|| body["usdt_contract"].as_str())
         .or_else(|| body["output_contract"].as_str())
         .or_else(|| body["stablecoin_contract"].as_str())
-        .or_else(|| body["temp_wallet"]["token"].as_str())
         .ok_or_else(|| invalid("temporary wallet token is missing"))
 }
 

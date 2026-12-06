@@ -12,10 +12,10 @@ use super::{
     number,
 };
 use chrono::{TimeZone, Utc};
-use spl_associated_token_account::solana_program::pubkey::Pubkey;
-use spl_associated_token_account::get_associated_token_address;
-use std::str::FromStr;
 use serde_json::{json, Value};
+use spl_associated_token_account::get_associated_token_address;
+use spl_associated_token_account::solana_program::pubkey::Pubkey;
+use std::str::FromStr;
 
 pub(crate) fn reference_valid(reference: &str) -> bool {
     bs58::decode(reference)
