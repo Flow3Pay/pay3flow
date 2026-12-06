@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { onMount, tick } from "svelte";
+  import { onDestroy, onMount, tick } from "svelte";
+  import { scrambleText } from "$lib/scramble-on-load";
   import { locale } from "$lib/i18n";
   import { otcP2pNetwork, request, sendAttempt, walletNetwork, type Attempt, type Config, type Session } from "$lib/otc/service";
   import { connectWallet } from "$lib/wallet-session";
@@ -56,11 +57,16 @@
   let routePickerOpen = false;
   let assetLoadError = "";
   let copied = "";
-  // The deal dialog polls every POLL_MS; a filling ring shows that the status
-  // is live and resets on each refresh, mirroring the swap auto-refresh ring.
+  // The deal dialog polls every POLL_MS and spins a status ring while it waits.
   const POLL_MS = 4500;
-  let pollClock = Date.now();
-  let lastPollAt = Date.now();
+  // A status change fills the ring first and swaps the copy one beat later, so
+  // the new line is noticed instead of appearing mid-refresh.
+  const STATUS_SWAP_MS = 1000;
+  let statusFill = false;
+  let statusShown: { title: string; detail: string } | null = null;
+  let statusKey = "";
+  let statusTimer: ReturnType<typeof setTimeout> | undefined;
+  let statusResetTimer: ReturnType<typeof setTimeout> | undefined;
   // The studio selection is local-first, with the session copy as a fallback
   // for devices that have not opened the avatar studio yet.
   const anonId = (() => { const id = typeof window !== "undefined" ? getAnonymousUserId() : null; return id || ""; })();
@@ -147,7 +153,35 @@
   $: status = deal ? p2pStatus(deal, session?.actor) : null;
   $: statusView = status ? statusMessage(status) : null;
   $: statusLive = !!status && (status.tone === "waiting" || status.tone === "progress");
-  $: statusProgress = Math.min(100, Math.max(0, ((pollClock - lastPollAt) / POLL_MS) * 100));
+  $: showStatus(statusView);
+
+  function showStatus(next: { title: string; detail: string } | null) {
+    const key = next ? `${next.title}\u0000${next.detail}` : "";
+    if (key === statusKey) return;
+    const first = !statusKey;
+    statusKey = key;
+    if (statusTimer) { clearTimeout(statusTimer); statusTimer = undefined; }
+    if (statusResetTimer) { clearTimeout(statusResetTimer); statusResetTimer = undefined; }
+    if (!next || first) {
+      statusShown = next;
+      statusFill = false;
+      return;
+    }
+    statusFill = true;
+    statusTimer = setTimeout(() => {
+      statusTimer = undefined;
+      statusShown = next;
+      // Dropping the class is instant, so the ring restarts as a spinning arc.
+      statusResetTimer = setTimeout(() => { statusResetTimer = undefined; statusFill = false; }, 60);
+    }, STATUS_SWAP_MS);
+  }
+
+  /** Re-decodes the copy of a freshly mounted status line, like the rest of the UI. */
+  function scramble(node: HTMLElement) {
+    let cancel = () => {};
+    const frame = window.requestAnimationFrame(() => { cancel = scrambleText(node); });
+    return { destroy() { window.cancelAnimationFrame(frame); cancel(); } };
+  }
   $: {
     const active = deals.filter(p2pActive);
     if (active.length !== reportedActive) {
@@ -322,8 +356,12 @@
       })
       .catch(() => { assetLoadError = say("Payment networks are temporarily unavailable.", "Сети оплаты временно недоступны.", "Վճարային ցանցերը ժամանակավորապես անհասանելի են։"); });
     const timer = setInterval(() => { if (!busy && !locked) void refresh(); }, POLL_MS);
-    const clockTimer = setInterval(() => { pollClock = Date.now(); }, 250);
-    return () => { clearInterval(timer); clearInterval(clockTimer); };
+    return () => { clearInterval(timer); };
+  });
+
+  onDestroy(() => {
+    if (statusTimer) clearTimeout(statusTimer);
+    if (statusResetTimer) clearTimeout(statusResetTimer);
   });
 
   async function present() {
@@ -442,7 +480,6 @@
 
   export async function refresh() {
     if (!config?.p2p_available || !session || busy) return;
-    lastPollAt = Date.now();
     const owner = session;
     const current = ++revision;
     try {
@@ -928,14 +965,17 @@
           {#if busy}<span class="spinner" aria-hidden="true"></span>{/if}
           <span>{actionLabel}</span>
         </button>
-      {:else if statusView}
+      {:else if statusShown}
         <p class="waitingAction" role="status">
-          {#if statusLive}
-            <span class="statusRing" aria-hidden="true">
-              <svg width="16" height="16" viewBox="0 0 18 18"><circle class="statusRingTrack" cx="9" cy="9" r="7" pathLength="100" /><circle class="statusRingFill" cx="9" cy="9" r="7" pathLength="100" style:stroke-dashoffset={`${100 - statusProgress}`} /></svg>
+          {#if statusLive || statusFill}
+            <span class="statusRing" class:fill={statusFill} aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 18 18"><circle class="statusRingTrack" cx="9" cy="9" r="7" pathLength="100" /><circle class="statusRingFill" cx="9" cy="9" r="7" pathLength="100" /></svg>
             </span>
           {/if}
-          <span class="statusText"><strong>{statusView.title}</strong>{#if statusView.detail}<small>{statusView.detail}</small>{/if}</span>
+          <span class="statusText">
+            {#key statusShown.title}<strong use:scramble>{statusShown.title}</strong>{/key}
+            {#if statusShown.detail}{#key statusShown.detail}<small use:scramble>{statusShown.detail}</small>{/key}{/if}
+          </span>
         </p>
       {/if}
       {#if canCancel}
@@ -1044,8 +1084,10 @@
   .statusRing svg { overflow:visible; }
   .statusRingTrack, .statusRingFill { fill:none; stroke-width:2; }
   .statusRingTrack { stroke:var(--color-border-strong); }
-  .statusRingFill { stroke:var(--color-good); stroke-dasharray:100; transform:rotate(-90deg); transform-origin:center; transition:stroke-dashoffset .3s ease; }
-  @media (prefers-reduced-motion:reduce) { .statusRingFill { transition:none; } }
+  .statusRingFill { stroke:var(--color-good); stroke-dasharray:18 82; transform:rotate(-90deg); transform-origin:center; animation:ringSpin 1s linear infinite; }
+  .statusRing.fill .statusRingFill { stroke-dasharray:100 0; animation-play-state:paused; transition:stroke-dasharray .45s ease; }
+  @keyframes ringSpin { from { transform:rotate(-90deg); } to { transform:rotate(270deg); } }
+  @media (prefers-reduced-motion:reduce) { .statusRingFill { animation:none; } .statusRing.fill .statusRingFill { transition:none; } }
   .quitButton { display:flex; width:100%; min-height:40px; align-items:center; justify-content:center; margin-top:10px; border:1px solid var(--color-border-strong); border-radius:11px; background:transparent; color:var(--color-text-soft); font-size:12px; font-weight:650; }
   .quitButton:hover:not(:disabled) { border-color:var(--color-danger); color:var(--color-danger); }
   .quitButton:disabled { opacity:.45; cursor:default; }
