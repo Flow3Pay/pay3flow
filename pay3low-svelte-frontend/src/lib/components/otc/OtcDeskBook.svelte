@@ -399,7 +399,7 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
   .obAvatar { width:18px; height:18px; flex:0 0 auto; border-radius:5px; object-fit:cover; }
   .obOwner code { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:700; letter-spacing:-.02em; }
   .obPrice { min-width:0; overflow:hidden; text-overflow:ellipsis; font-weight:650; color:var(--color-good-ink); }
-  .obTable[data-side="bids"] .obPrice { color:var(--color-danger); }
+  .obTable[data-side="asks"] .obPrice { color:var(--color-danger); }
   .obPrice i, .obTotal i { margin-left:.22em; font-style:normal; color:var(--color-text); opacity:.62; }
   .obPrice b { font-weight:650; }
   .obAmount,.obTotal { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
