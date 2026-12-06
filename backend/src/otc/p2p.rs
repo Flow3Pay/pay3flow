@@ -1123,6 +1123,19 @@ impl Service {
             (_, None) => {
                 let token = if let Some((_, contract)) = &fee_token {
                     contract.as_str()
+                } else if kind == "payment" {
+                    // A direct payment to a temporary wallet moves the token the
+                    // wallet actually receives on the payer's chain, which is not
+                    // necessarily the deal's settlement stablecoin contract.
+                    body.get("temp_wallet")
+                        .and_then(|wallet| wallet.get("token"))
+                        .and_then(Value::as_str)
+                        .or_else(|| {
+                            body.get("stablecoin_contract")
+                                .or_else(|| body.get("usdt_contract"))
+                                .and_then(Value::as_str)
+                        })
+                        .ok_or_else(|| invalid("deal token is missing"))?
                 } else {
                     body.get("stablecoin_contract")
                         .or_else(|| body.get("usdt_contract"))
