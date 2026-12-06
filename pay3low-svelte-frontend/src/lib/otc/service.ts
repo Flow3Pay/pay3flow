@@ -199,7 +199,13 @@ export async function sendAttempt(token: string, attempt: Attempt): Promise<void
     const { sendTransaction } = await import("@wagmi/core");
     const nonce = BigInt(call.nonce!);
     if (nonce > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error("Wallet nonce cannot be represented safely.");
-    reference = await sendTransaction(wallet.config as Parameters<typeof sendTransaction>[0], { chainId: net.chainId, account: wallet.address, to: call.to as `0x${string}`, data: call.data as `0x${string}`, value: 0n, nonce: Number(nonce) });
+    try {
+      reference = await sendTransaction(wallet.config as Parameters<typeof sendTransaction>[0], { chainId: net.chainId, account: wallet.address, to: call.to as `0x${string}`, data: call.data as `0x${string}`, value: 0n, nonce: Number(nonce) });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (/insufficient|balance|revert/i.test(message)) throw new Error("Недостаточно USDT в сети EVM для отправки этой суммы");
+      throw error;
+    }
   } else if (call.family === "everscale") {
     if (wallet.family !== "everscale") throw new Error("Select an EVER Wallet for this transfer.");
     const state = await wallet.provider.request({ method: "getProviderState" });

@@ -685,6 +685,13 @@ export async function executeSolanaTransfer(
   const destination = new PublicKey(recipient);
   const sourceAta = await spl.getAssociatedTokenAddress(mint, owner);
   const destinationAta = await spl.getAssociatedTokenAddress(mint, destination, true);
+  try {
+    const sourceAccount = await spl.getAccount(connection, sourceAta);
+    if (sourceAccount.amount < amount) throw new Error("Недостаточно USDT в сети Solana для отправки этой суммы");
+  } catch (error) {
+    if (error instanceof spl.TokenAccountNotFoundError) throw new Error("Недостаточно USDT в сети Solana для отправки этой суммы");
+    throw error;
+  }
   const transaction = new Transaction();
   transaction.add(spl.createAssociatedTokenAccountIdempotentInstruction(owner, destinationAta, destination, mint));
   transaction.add(spl.createTransferCheckedInstruction(sourceAta, mint, destinationAta, owner, amount, requiredDecimals(decimals)));
@@ -781,6 +788,7 @@ export async function executeTonTransfer(
 ) {
   const jetton = await tonJettonBalance(wallet.address, token);
   if (!jetton.walletAddress) throw new Error("TON jetton wallet is not available for this token");
+  if (jetton.amount < amount) throw new Error("Недостаточно USDT в сети TON для отправки этой суммы");
   const { Address, Cell, beginCell } = await import("@ton/core");
   const user = Address.parse(wallet.address);
   const body = beginCell()
