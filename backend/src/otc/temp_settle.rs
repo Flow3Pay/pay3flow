@@ -2047,6 +2047,31 @@ impl Service {
                 })?
             }
         };
+        if chain == TokenChain::Ton {
+            match self.broadcast_token(chain, rpcs, &signed).await {
+                Ok(()) => return Ok(()),
+                Err(error) if error.to_string().contains("exitcode=33") => {
+                    // Some TON wallets expose the last accepted seqno instead of
+                    // the next expected one; retry with the incremented value.
+                    let seqno = self
+                        .ton_seqno(rpcs, &treasury.address)
+                        .await?
+                        .saturating_add(1);
+                    let retry =
+                        material.sign_ton_transfer(&super::temp_wallet::ton::TonTransfer {
+                            to: address.to_string(),
+                            amount: u64::try_from(amount)
+                                .map_err(|_| invalid("TON gas amount is out of range"))?,
+                            jetton_wallet: None,
+                            seqno,
+                            now: unix_now(),
+                            comment: None,
+                        })?;
+                    return self.broadcast_token(chain, rpcs, &retry).await;
+                }
+                Err(error) => return Err(error),
+            }
+        }
         self.broadcast_token(chain, rpcs, &signed).await
     }
 
