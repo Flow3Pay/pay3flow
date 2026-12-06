@@ -862,7 +862,13 @@ impl Service {
         let output_chain = row.body["stablecoin_network"]
             .as_str()
             .ok_or_else(|| invalid("deal output network is missing"))?;
-        let token = token_contract(&row.body)?.to_string();
+        // The output payout spends the stablecoin that Intents delivered on
+        // the destination chain, not the source mint.
+        let token = row.body["stablecoin_contract"]
+            .as_str()
+            .or_else(|| row.body["usdt_contract"].as_str())
+            .ok_or_else(|| invalid("deal output token is missing"))?
+            .to_string();
         // Non-EVM destinations are settled by the destination temp wallet's own
         // signed token transfer. EVM destinations keep the existing EVM path.
         if let Some(chain) = TokenChain::parse(output_chain) {
