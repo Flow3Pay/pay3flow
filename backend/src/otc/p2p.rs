@@ -11,6 +11,7 @@ use crate::route_engine::{Amount, Asset, NearQuoteRequest};
 use chrono::{DateTime, Duration, Utc};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use tokio_postgres::Row;
 use uuid::Uuid;
 
@@ -255,7 +256,7 @@ impl Service {
                     "acceptance key reused for another offer".into(),
                 ));
             }
-            let result = deal(&row, actor);
+            let result = deal_view(&tx, &row, actor).await?;
             tx.commit().await?;
             return Ok(result);
         }
@@ -630,7 +631,7 @@ impl Service {
         }
         tracing::info!(trade=%id, offer=%offer_id, taker=actor, "otc.p2p.accepted");
         let row = repo::p2p::trade_by_id(&tx, &id).await?;
-        let result = deal(&row, actor);
+        let result = deal_view(&tx, &row, actor).await?;
         tx.commit().await?;
         Ok(result)
     }
@@ -645,7 +646,7 @@ impl Service {
         let mut deals = Vec::with_capacity(rows.len());
         for row in &rows {
             let id: Uuid = row.get("id");
-            let mut deal = deal(row, actor);
+            let mut deal = deal_view(&client, row, actor).await?;
             deal["attempts"] = json!(attempts
                 .iter()
                 .filter(|(trade, _)| *trade == id)
@@ -664,7 +665,7 @@ impl Service {
             .await?
             .ok_or(Error::NotFound)?;
         let attempts = self.p2p_attempts(&[id]).await?;
-        let mut deal = deal(&row, actor);
+        let mut deal = deal_view(&client, &row, actor).await?;
         deal["fee_collected"] = json!(repo::p2p::fee_collected(&client, &id)
             .await
             .unwrap_or(false));
@@ -698,12 +699,12 @@ impl Service {
             } else {
                 repo::p2p::confirm_by_taker(&tx, &id).await?
             };
-            let deal = deal(&row, actor);
+            let deal = deal_view(&tx, &row, actor).await?;
             tx.commit().await?;
             tracing::info!(trade=%id, actor, "otc.p2p.confirmed");
             Ok(deal)
         } else {
-            let deal = deal(&row, actor);
+            let deal = deal_view(&tx, &row, actor).await?;
             tx.commit().await?;
             Ok(deal)
         }
@@ -886,7 +887,7 @@ impl Service {
             let row = repo::p2p::trade_by_actor(&tx, &id, actor)
                 .await?
                 .ok_or(Error::NotFound)?;
-            let mut result = deal(&row, actor);
+            let mut result = deal_view(&tx, &row, actor).await?;
             result["attempt"] = json!({
                 "id": existing_id,
                 "state": existing_state,
@@ -1263,7 +1264,7 @@ impl Service {
         .await?;
         tracing::info!(trade=%id, attempt=%attempt, kind, actor, "otc.p2p.handoff");
         let row = repo::p2p::trade_by_id(&tx, &id).await?;
-        let mut result = deal(&row, actor);
+        let mut result = deal_view(&tx, &row, actor).await?;
         result["attempt"] =
             json!({"id": attempt, "state": "prepared", "instructions": instructions});
         tx.commit().await?;
@@ -1342,7 +1343,7 @@ impl Service {
         if let Some((existing_id, existing_state, existing_instructions)) =
             repo::p2p::payment_attempt_by_key(&tx, &id, key).await?
         {
-            let mut result = deal(&row, actor);
+            let mut result = deal_view(&tx, &row, actor).await?;
             result["attempt"] = json!({
                 "id": existing_id,
                 "state": existing_state,
@@ -1646,7 +1647,7 @@ impl Service {
         repo::p2p::insert_near_payment_attempt(&tx, &attempt, &id, actor, &instructions, key)
             .await?;
         let trade = repo::p2p::trade_by_id(&tx, &id).await?;
-        let mut result = deal(&trade, actor);
+        let mut result = deal_view(&tx, &trade, actor).await?;
         result["attempt"] =
             json!({"id": attempt, "state": "prepared", "instructions": instructions});
         tx.commit().await?;
@@ -1682,7 +1683,7 @@ impl Service {
         if let Some((existing_id, existing_state, existing_instructions)) =
             repo::p2p::fee_attempt_by_key(&tx, &id, key).await?
         {
-            let mut result = deal(&row, actor);
+            let mut result = deal_view(&tx, &row, actor).await?;
             result["attempt"] = json!({
                 "id": existing_id,
                 "state": existing_state,
@@ -1857,7 +1858,7 @@ impl Service {
             "submit_path": format!("/p2p/attempts/{attempt}/reference"),
         });
         repo::p2p::insert_near_fee_attempt(&tx, &attempt, &id, actor, &instructions, key).await?;
-        let mut result = deal(&row, actor);
+        let mut result = deal_view(&tx, &row, actor).await?;
         result["attempt"] =
             json!({"id": attempt, "state": "prepared", "instructions": instructions});
         tx.commit().await?;
@@ -1969,7 +1970,7 @@ impl Service {
         repo::p2p::cancel_trade(&tx, &id).await?;
         repo::p2p::reopen_offer(&tx, &offer_id).await?;
         let row = repo::p2p::trade_by_id(&tx, &id).await?;
-        let result = deal(&row, actor);
+        let result = deal_view(&tx, &row, actor).await?;
         tracing::info!(trade=%id, actor, "otc.p2p.cancelled");
         tx.commit().await?;
         Ok(result)
@@ -2969,7 +2970,22 @@ mod route_status_tests {
     }
 }
 
-fn deal(row: &Row, actor: &str) -> Value {
+async fn deal_view(
+    client: &impl deadpool_postgres::GenericClient,
+    row: &Row,
+    actor: &str,
+) -> Result<Value> {
+    let body: Value = row.get("body");
+    let addresses = ["ever_payer", "ever_payee"]
+        .iter()
+        .filter_map(|key| body.get(*key).and_then(Value::as_str))
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let avatars = repo::avatar::avatars_for(client, "everscale", &addresses).await?;
+    Ok(deal(row, actor, &avatars))
+}
+
+fn deal(row: &Row, actor: &str, avatars: &HashMap<String, String>) -> Value {
     let body: Value = row.get("body");
     let state: String = row.get("state");
     let created_at: DateTime<Utc> = row.get("created_at");
@@ -3004,8 +3020,14 @@ fn deal(row: &Row, actor: &str) -> Value {
     } else {
         (taker_confirmed, owner_confirmed)
     };
-    let my_avatar = super::avatar::identicon(&my_ever);
-    let counterparty_avatar = super::avatar::identicon(&counterparty_ever);
+    let my_avatar = avatars
+        .get(&my_ever)
+        .cloned()
+        .unwrap_or_else(|| super::avatar::identicon(&my_ever));
+    let counterparty_avatar = avatars
+        .get(&counterparty_ever)
+        .cloned()
+        .unwrap_or_else(|| super::avatar::identicon(&counterparty_ever));
     let counterparty = if is_owner { taker_actor } else { owner_actor };
     let fee_policy = body
         .get("fee_policy")

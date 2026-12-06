@@ -5,15 +5,21 @@
 //! next to the avatar for future wallet-level identity checks, not mixed into
 //! the picture: a seller address in the orderbook must always render the same
 //! image as that wallet in the menu.
-use super::{error::Result, repo};
+use super::{
+    error::{invalid, Result},
+    repo, Service,
+};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use deadpool_postgres::GenericClient;
 use md5::{Digest, Md5};
+use serde_json::{json, Value};
 use std::fmt::Write as _;
 
 const GRID: usize = 5;
 const SIZE: usize = 420;
 const PADDING: usize = 42;
+const MAX_AVATAR_BYTES: usize = 24 * 1024;
+const AVATAR_PREFIX: &str = "data:image/svg+xml;base64,";
 
 /// Stable SVG data URI for a wallet address.
 pub(crate) fn identicon(address: &str) -> String {
@@ -85,6 +91,79 @@ pub(crate) async fn record(
     Ok(())
 }
 
+/// The studio sends the SVG it already rendered so every client shows exactly
+/// the same image. Accept only our small, self-contained SVG shape.
+fn validate_avatar(value: &str) -> Result<()> {
+    if value.len() > MAX_AVATAR_BYTES * 2 {
+        return Err(invalid("avatar image is too large"));
+    }
+    let encoded = value
+        .strip_prefix(AVATAR_PREFIX)
+        .ok_or_else(|| invalid("avatar must be an SVG data URI"))?;
+    let decoded = STANDARD
+        .decode(encoded)
+        .map_err(|_| invalid("avatar is not valid base64"))?;
+    if decoded.len() > MAX_AVATAR_BYTES {
+        return Err(invalid("avatar image is too large"));
+    }
+    let svg = std::str::from_utf8(&decoded).map_err(|_| invalid("avatar is not valid UTF-8"))?;
+    let trimmed = svg.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if !lower.starts_with("<svg")
+        || !lower.ends_with("</svg>")
+        || [
+            "<script",
+            "<foreignobject",
+            "<image",
+            "<use",
+            "javascript:",
+            " href=",
+            " xlink:href=",
+        ]
+        .iter()
+        .any(|forbidden| lower.contains(forbidden))
+        || has_event_handler(&lower)
+    {
+        return Err(invalid("avatar SVG contains unsupported content"));
+    }
+    Ok(())
+}
+
+/// Reject any `on<name>=` attribute, not only the common three, so future
+/// browsers cannot turn a stored profile image into an active document.
+fn has_event_handler(svg: &str) -> bool {
+    svg.match_indices("on").any(|(index, _)| {
+        let rest = &svg[index + 2..];
+        let name_len = rest.bytes().take_while(u8::is_ascii_alphabetic).count();
+        name_len >= 2 && rest[name_len..].trim_start().starts_with('=')
+    })
+}
+
+impl Service {
+    /// Store one studio image for every wallet attached to the session actor.
+    pub(crate) async fn set_avatar(&self, actor: &str, avatar: &str) -> Result<Value> {
+        validate_avatar(avatar)?;
+        let mut client = self.pool.get().await?;
+        let tx = client.transaction().await?;
+        let wallets = repo::avatar::actor_wallets(&tx, actor).await?;
+        if wallets.is_empty() {
+            return Err(invalid("Verify a wallet before changing its avatar."));
+        }
+        for (chain, address) in &wallets {
+            repo::avatar::set_avatar(&tx, chain, address, avatar).await?;
+        }
+        tx.commit().await?;
+        Ok(json!({
+            "avatar": avatar,
+            "wallets": wallets.into_iter().map(|(chain, address)| json!({
+                "chain": chain,
+                "address": address,
+                "avatar": avatar,
+            })).collect::<Vec<_>>(),
+        }))
+    }
+}
+
 fn bits(nibbles: &[u8], start: usize, length: usize) -> u32 {
     let mut value = 0;
     for index in start..start + length {
@@ -129,5 +208,20 @@ mod tests {
             identicon("0:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
         );
         assert!(avatar.starts_with("data:image/svg+xml;base64,"));
+    }
+
+    #[test]
+    fn custom_avatar_validation_accepts_generated_svg_only() {
+        let avatar =
+            identicon("0:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+        assert!(validate_avatar(&avatar).is_ok());
+        assert!(validate_avatar("https://example.com/a.png").is_err());
+        let injected = format!(
+            "{}",
+            avatar.replace("</g>", "</g><script>alert(1)</script>")
+        );
+        assert!(validate_avatar(&injected).is_err());
+        let foreign = format!("{}", avatar.replace("<g ", "<g onload=\"x\" "));
+        assert!(validate_avatar(&foreign).is_err());
     }
 }

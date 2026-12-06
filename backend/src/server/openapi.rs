@@ -35,6 +35,7 @@ fn api_document(b2b_enabled: bool) -> Value {
             { "name": "Catalogs", "description": "Public banks, networks, providers and exchange-pair catalogs." },
             { "name": "HEX", "description": "Read-only GNK/USDT market, account and simulation data. Wallets publish trading intents directly." },
             { "name": "Routing", "description": "P2P search, route execution and route reputation." },
+            { "name": "OTC", "description": "Wallet sessions, profile avatars, public advertisements and peer-to-peer settlements." },
             { "name": "B2B", "description": "Crypto routing for businesses: executable quotes, transfers, hosted checkout pages, webhooks and a fee ledger. V1 authenticates with the user bearer token; merchant API keys arrive in phase 1.1." },
             { "name": "Administration", "description": "Protected operational controls. These endpoints require the configured admin bearer token." },
             { "name": "WebSockets", "description": "Real-time rates, payment events and route updates." },
@@ -968,6 +969,15 @@ const OPERATIONS: &[Operation] = &[
         false,
     ),
     (
+        "/api/otc/avatar",
+        "post",
+        "Save OTC avatar",
+        "Store the browser-rendered SVG identicon for every wallet attached to the OTC session. Requires the OTC bearer token. The image is size-limited, validated as self-contained SVG, and then returned with public offers, deals and the session so counterparties see the same avatar.",
+        "OTC",
+        true,
+        true,
+    ),
+    (
         "/api/p2p/search",
         "get",
         "Search P2P offers",
@@ -1531,6 +1541,11 @@ fn array_schema(name: &str) -> Value {
 }
 
 fn request_schema(path: &str, method: &str) -> Value {
+    if path == "/api/otc/avatar" && method == "post" {
+        return json!({"type":"object", "additionalProperties":false, "required":["avatar"], "properties":{
+            "avatar":{"type":"string", "maxLength":32800, "description":"Self-contained SVG data URI. The decoded image may not exceed 24 KiB and must not contain scripts, foreign objects, embedded images, use elements, event handlers or external references.", "example":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjwvc3ZnPg=="}
+        }});
+    }
     if path == "/api/hex/quote" && method == "post" {
         return json!({"type":"object", "additionalProperties":false, "required":["side","order_type","amount"], "properties":{
             "side":{"type":"string","enum":["buy","sell"]},

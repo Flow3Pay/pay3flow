@@ -110,6 +110,7 @@ GET  /api/otc/listings
 POST /api/otc/session/challenge
 POST /api/otc/session/proof
 GET  /api/otc/session
+POST /api/otc/avatar
 POST /api/otc/session/revoke
 POST /api/otc/wallet/challenge
 POST /api/otc/wallet/proof

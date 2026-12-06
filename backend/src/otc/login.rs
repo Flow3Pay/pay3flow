@@ -276,6 +276,7 @@ impl Service {
         let (expires_at, login_chain, login_address) = repo::login::session_info(&client, &id)
             .await?
             .ok_or(Error::Unauthorized)?;
+        let avatars = repo::avatar::actor_avatars(&client, &actor).await?;
         let wallets: Vec<Value> = repo::login::verified_wallets(
             &client,
             &actor,
@@ -284,7 +285,10 @@ impl Service {
         .await?
         .into_iter()
         .map(|(chain, address, verified_at)| {
-            let avatar = super::avatar::identicon(&address);
+            let avatar = avatars
+                .get(&(chain.clone(), address.clone()))
+                .cloned()
+                .unwrap_or_else(|| super::avatar::identicon(&address));
             json!({"chain":chain,"address":address,"verified_at":verified_at,"avatar":avatar})
         })
         .collect();

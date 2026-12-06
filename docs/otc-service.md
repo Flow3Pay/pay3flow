@@ -70,6 +70,28 @@ key restores the original advertisement. A different body or seller wallet
 conflicts. `/offers/:id/cancel` authorizes the owner and remains available when
 posting is disabled. The browser saves the exact draft and key before posting.
 
+### Profile avatars
+
+The wallet menu opens an avatar studio without leaving the page. It shows the
+current image in a frame, 15 solid-colour swatches plus an automatic palette,
+a regenerate action and back/forward arrows over the variants generated in
+this browser. Variant history is stored only in local storage under
+`pay3flow.avatar.history.v1:<identity>` (at most 20 entries); it is not sent to
+the server. Selecting a swatch recolours the current pattern, while regenerating
+starts a new seeded variant from the grid entropy.
+
+Closing the studio saves the selected image. When a verified OTC session is
+present, the browser also calls `POST /api/otc/avatar` with
+`{ "avatar": "data:image/svg+xml;base64,…" }`. The backend accepts only
+self-contained SVG data URIs up to 24 KiB decoded (no scripts, foreign objects,
+embedded images, `use`, event handlers or external references) and stores the
+image for every wallet attached to the session actor. Public offers, P2P deals
+and the session response then return the stored image, falling back to the
+deterministic address identicon when a wallet has no custom avatar. Re-proving a
+wallet during sign-in never overwrites its custom image. Without a session the
+selection remains local to the browser, and the studio says so instead of
+claiming that counterparties can see it.
+
 The pinned, immutable single-key Broxus EVER Wallet supports ownership proof
 before deployment: the backend reconstructs its StateInit from the public key,
 checks the exact derived workchain-0 address and approved code hash, and verifies
@@ -278,6 +300,7 @@ All mutations use the isolated OTC bearer session; private reads are participant
 | `GET /api/otc/config`, `/listings` | Safe route metadata and public Proposals |
 | `POST /api/otc/session/challenge`, `/session/proof` | Wallet sign-in; provision or restore the internal account, then issue an eight-hour session |
 | `GET /api/otc/session` | Authoritative session, expiry, signing wallet and current verified wallets |
+| `POST /api/otc/avatar` | Validate and store the studio SVG for every wallet on the session actor |
 | `POST /api/otc/session` | Existing LF owner session for operator onboarding and compatibility |
 | `POST /api/otc/session/revoke` | Revoke the application session |
 | `POST /api/otc/wallet/challenge`, `/wallet/proof` | Single-use wallet ownership proof |

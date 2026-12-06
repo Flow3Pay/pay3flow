@@ -24,6 +24,7 @@ pub(crate) fn router() -> Router<AppState> {
     Router::new()
         .route("/api/otc/config", get(config))
         .route("/api/otc/session", get(session_info).post(link))
+        .route("/api/otc/avatar", post(set_avatar))
         .route("/api/otc/session/challenge", post(login_challenge))
         .route("/api/otc/session/proof", post(login_prove))
         .route("/api/otc/session/revoke", post(revoke))
@@ -123,6 +124,19 @@ async fn link(
 }
 async fn session_info(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>> {
     Ok(Json(state.otc.session_info(bearer(&headers)?).await?))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AvatarRequest {
+    avatar: String,
+}
+async fn set_avatar(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<AvatarRequest>,
+) -> Result<Json<Value>> {
+    let (_, actor) = state.otc.session(bearer(&headers)?).await?;
+    Ok(Json(state.otc.set_avatar(&actor, &request.avatar).await?))
 }
 async fn login_challenge(
     State(state): State<AppState>,

@@ -162,8 +162,13 @@ impl PublicOfferDraft {
         }))
     }
 }
-fn offer((id, seller, body, state, created_at, expires): repo::public_offers::OfferRow) -> Value {
-    let avatar = super::avatar::identicon(&seller);
+fn offer(
+    (id, seller, body, state, created_at, expires): repo::public_offers::OfferRow,
+    avatar: Option<&str>,
+) -> Value {
+    let avatar = avatar
+        .map(str::to_owned)
+        .unwrap_or_else(|| super::avatar::identicon(&seller));
     json!({"id":id, "seller_ever":seller,
         "seller_avatar":avatar,
         "owner_ever":seller,
@@ -186,7 +191,16 @@ impl Service {
             Some(actor) => repo::public_offers::offers_by_actor(&client, actor).await?,
             None => repo::public_offers::open_offers(&client).await?,
         };
-        Ok(Value::Array(rows.into_iter().map(offer).collect()))
+        let addresses = rows.iter().map(|row| row.1.clone()).collect::<Vec<_>>();
+        let avatars = repo::avatar::avatars_for(&client, "everscale", &addresses).await?;
+        Ok(Value::Array(
+            rows.into_iter()
+                .map(|row| {
+                    let avatar = avatars.get(&row.1).map(String::as_str);
+                    offer(row, avatar)
+                })
+                .collect(),
+        ))
     }
     /// Public chart history contains publication terms only; closed offers stay
     /// in history without exposing their wallet addresses or current state.
@@ -337,14 +351,18 @@ impl Service {
                 .and_then(Value::as_str)
                 .and_then(|at| at.parse().ok())
                 .unwrap_or_else(Utc::now);
-            return Ok(offer((
-                id,
-                seller_ever,
-                body,
-                "open".to_string(),
-                Utc::now(),
-                expires,
-            )));
+            let avatar = repo::avatar::avatar_for(&tx, "everscale", &seller_ever).await?;
+            return Ok(offer(
+                (
+                    id,
+                    seller_ever,
+                    body,
+                    "open".to_string(),
+                    Utc::now(),
+                    expires,
+                ),
+                avatar.as_deref(),
+            ));
         }
         let row =
             repo::public_offers::insert_offer(&tx, &Uuid::new_v4(), actor, &seller, &terms, key)
@@ -352,7 +370,8 @@ impl Service {
         let notify_id = row.0;
         let notify_seller = row.1.clone();
         let notify_body = row.2.clone();
-        let result = offer(row);
+        let seller_avatar = repo::avatar::avatar_for(&tx, "everscale", &seller).await?;
+        let result = offer(row, seller_avatar.as_deref());
         tx.commit().await?;
         if let Some(bot) = self.telegram.clone() {
             let direction = notify_body
@@ -398,7 +417,8 @@ impl Service {
         let row = repo::public_offers::cancel_offer(&client, &id, actor)
             .await?
             .ok_or(Error::NotFound)?;
-        Ok(offer(row))
+        let avatar = repo::avatar::avatar_for(&client, "everscale", &row.1).await?;
+        Ok(offer(row, avatar.as_deref()))
     }
 }
 
