@@ -51,9 +51,9 @@
     offer,
     owner: offerOwner(offer),
   }) as Item);
+  // One list for both sides: the direction is a tag on each row, not a column.
   $: items = [...tradeItems, ...offerItems].sort((a, b) => (b.time ?? 0) - (a.time ?? 0));
-  $: buys = items.filter(item => item.direction === "buy");
-  $: sells = items.filter(item => item.direction === "sell");
+  $: dealItems = deals ? [...deals].sort((a, b) => Date.parse(b.created_at || "") - Date.parse(a.created_at || "")) : [];
   const labels: Record<string, string> = {
     open: "Open", quoted: "Open", booking_pending: "Booking pending", accepted: "Accepted", funded: "Funded",
     payment_confirming: "Confirming", payout_pending: "Payout pending", review: "Review",
@@ -88,14 +88,15 @@
     if (item.kind === "offer" && item.offer) onOfferSelect(item.offer);
     else onSelect(item.id);
   }
+  function sideLabel(direction: Direction) { return direction === "buy" ? say("Buy", "Покупка") : say("Sell", "Продажа"); }
 </script>
 
-{#snippet sideTable(title: string, direction: Direction, side: "bids" | "asks", items: Item[])}
-  <section class="obTable" data-side={side} aria-label={title}>
+{#snippet orderTable(items: Item[])}
+  <section class="obTable" data-side="orders" aria-label={say("Open orders", "Открытые ордера")}>
     <div class="tableScroll">
       <table>
         <thead><tr>
-          <th>{title}</th>
+          <th>{say("Open orders", "Открытые ордера")}</th>
           <th>{say("Price", "Цена")}<small><img src="/icons/assets/usdt.png" alt="" width="12" height="12" />USDT / <img src="/icons/assets/usdc.png" alt="" width="12" height="12" />USDC</small></th>
           <th>{say("Amount", "Объём")}<small><img src="/icons/assets/ever.svg" alt="" width="12" height="12" />EVER</small></th>
           <th>{say("Total", "Всего")}<small><img src="/icons/assets/usdt.png" alt="" width="12" height="12" />USDT / <img src="/icons/assets/usdc.png" alt="" width="12" height="12" />USDC</small></th>
@@ -103,13 +104,13 @@
         <tbody>
           {#each items as item (item.key)}
             <tr class:selected={item.kind === "trade" && item.id === selectedId} data-kind={item.kind} data-testid="otc-order-row" title={item.kind === "offer" && item.owner ? item.owner : `${datePart(item.time)} ${timePart(item.time)}`} on:click={() => !busy && open(item)}>
-              <td class="obWhen"><button type="button" class="rowOpen" aria-label={`${direction === "buy" ? say("Open buy", "Открыть покупку") : say("Open sell", "Открыть продажу")} ${item.kind === "offer" ? say("offer", "оффер") : "EVER"} ${item.id}`} on:click|stopPropagation={() => !busy && open(item)}><span class="status {statusClass(item.state)}"><i></i>{statusLabel(item.state)}</span><small>{datePart(item.time)} · {timePart(item.time)}</small></button></td>
+              <td class="obWhen"><button type="button" class="rowOpen" aria-label={`${sideLabel(item.direction)} ${item.kind === "offer" ? say("offer", "оффер") : "EVER"} ${item.id}`} on:click|stopPropagation={() => !busy && open(item)}><span class="rowHead"><span class="side {item.direction}">{sideLabel(item.direction)}</span><span class="status {statusClass(item.state)}"><i></i>{statusLabel(item.state)}</span></span><small>{datePart(item.time)} · {timePart(item.time)}</small></button></td>
               <td class="obPrice"><b>{formatPrice(item.price, numberLocale)}</b><small>{item.stablecoin}</small></td>
               <td class="obAmount">{formatEver(item.amount, numberLocale)}</td>
               <td class="obTotal">{formatEver(item.total, numberLocale)}<small>{item.stablecoin}</small></td>
             </tr>
           {:else}
-            <tr class="emptyRow"><td colspan="4"><strong>{emptyTitle || (direction === "buy" ? say("No buy orders yet", "Покупок пока нет") : say("No sell orders yet", "Продаж пока нет"))}</strong>{#if emptyHint}<small>{emptyHint}</small>{/if}</td></tr>
+            <tr class="emptyRow"><td colspan="4"><strong>{emptyTitle || say("No open orders yet", "Открытых ордеров пока нет")}</strong>{#if emptyHint}<small>{emptyHint}</small>{/if}</td></tr>
           {/each}
         </tbody>
       </table>
@@ -118,11 +119,10 @@
 {/snippet}
 
 <div class="tradeTables" class:withDeals={!!deals}>
-  <!-- Sellers come first so the list reads ask-then-bid; buyers take the left side, as in the book. -->
-  {@render sideTable(say("Sell orders", "Ордера на продажу"), "sell", "asks", sells)}
-  {@render sideTable(say("Buy orders", "Ордера на покупку"), "buy", "bids", buys)}
+  <!-- Both sides share one list; direction is a tag per row. -->
+  {@render orderTable(items)}
   {#if deals}
-    <!-- Deals in flight read as one more order book column, each row opening the deal. -->
+    <!-- Deals in flight read as the second column, each row with its own open button. -->
     <section class="obTable dealsTable" data-side="deals" aria-label={say("Active orders", "Активные ордера")}>
       <div class="tableScroll">
         <table>
@@ -131,17 +131,19 @@
             <th>{say("Price", "Цена")}<small><img src="/icons/assets/usdt.png" alt="" width="12" height="12" />USDT / <img src="/icons/assets/usdc.png" alt="" width="12" height="12" />USDC</small></th>
             <th>{say("Amount", "Объём")}<small><img src="/icons/assets/ever.svg" alt="" width="12" height="12" />EVER</small></th>
             <th>{say("Total", "Всего")}<small><img src="/icons/assets/usdt.png" alt="" width="12" height="12" />USDT / <img src="/icons/assets/usdc.png" alt="" width="12" height="12" />USDC</small></th>
+            <th><span class="srOnly">{say("Open", "Открыть")}</span></th>
           </tr></thead>
           <tbody>
-            {#each deals as deal (deal.id)}
+            {#each dealItems as deal (deal.id)}
               <tr data-kind="deal" data-testid="otc-active-deal-row" data-direction={deal.terms.direction} title={`${say("Counterparty", "Контрагент")} ${p2pShortAddress(deal.counterparty_ever || deal.terms.ever_payer)} · ${datePart(Date.parse(deal.created_at))} ${timePart(Date.parse(deal.created_at))}`} on:click={() => !busy && onDealSelect(deal)}>
-                <td class="obWhen"><button type="button" class="rowOpen" data-testid="otc-open-active-deal" aria-label={`${say("Open order", "Открыть ордер")} ${deal.terms.ever_amount} EVER`} on:click|stopPropagation={() => !busy && onDealSelect(deal)}><span class="status open"><i></i>{dealStage(deal)}</span><small class="openOrder">{say("Open order", "Открыть ордер")}</small></button></td>
+                <td class="obWhen"><button type="button" class="rowOpen" aria-label={`${say("Open order", "Открыть ордер")} ${deal.terms.ever_amount} EVER`} on:click|stopPropagation={() => !busy && onDealSelect(deal)}><span class="rowHead"><span class="side {deal.terms.direction}">{sideLabel(deal.terms.direction)}</span><span class="status open"><i></i>{dealStage(deal)}</span></span><small>{datePart(Date.parse(deal.created_at))} · {timePart(Date.parse(deal.created_at))}</small></button></td>
                 <td class="obPrice"><b>{formatPrice(saleRate(deal.terms.ever_amount, deal.terms.usdt_amount), numberLocale)}</b><small>{deal.terms.stablecoin || "USDT"}</small></td>
                 <td class="obAmount">{formatEver(deal.terms.ever_amount, numberLocale)}</td>
                 <td class="obTotal">{formatEver(deal.terms.usdt_amount, numberLocale)}<small>{deal.terms.stablecoin || "USDT"}</small></td>
+                <td class="obAction"><button type="button" class="openButton" data-testid="otc-open-active-deal" disabled={busy} on:click|stopPropagation={() => !busy && onDealSelect(deal)}>{say("Open", "Открыть")}</button></td>
               </tr>
             {:else}
-              <tr class="emptyRow"><td colspan="4"><strong>{say("No active orders", "Активных ордеров нет")}</strong><small>{say("Accepted offers with a transfer in progress show up here.", "Принятые офферы с идущим переводом появятся здесь.")}</small></td></tr>
+              <tr class="emptyRow"><td colspan="5"><strong>{say("No active orders", "Активных ордеров нет")}</strong><small>{say("Accepted offers with a transfer in progress show up here.", "Принятые офферы с идущим переводом появятся здесь.")}</small></td></tr>
             {/each}
           </tbody>
         </table>
@@ -151,11 +153,9 @@
 </div>
 
 <style>
-  .tradeTables { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:20px; padding:0 var(--otc-panel-padding,20px) 16px; }
-  .tradeTables.withDeals { grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1.05fr); }
+  .tradeTables { display:grid; grid-template-columns:minmax(0,1fr); gap:20px; padding:0 var(--otc-panel-padding,20px) 16px; }
+  .tradeTables.withDeals { grid-template-columns:minmax(0,1.25fr) minmax(0,1fr); }
   .obTable { min-width:0; }
-  .obTable[data-side="bids"] { order:-1; }
-  .dealsTable { order:2; }
   .tableScroll { overflow-x:auto; }
   table { width:100%; min-width:340px; border-collapse:separate; border-spacing:0 4px; font-family:var(--font-mono); font-variant-numeric:tabular-nums; font-size:12px; }
   th { padding:0 12px 6px; color:var(--color-text-soft); font-size:11px; font-weight:500; line-height:1.35; text-align:right; white-space:nowrap; }
@@ -171,7 +171,16 @@
   .rowOpen { display:grid; width:100%; height:100%; gap:2px; align-content:center; justify-content:start; justify-items:start; padding:8px 12px; border:0; background:transparent; color:inherit; font:inherit; text-align:left; cursor:pointer; }
   .rowOpen:focus-visible { outline:var(--focus-ring-width) solid var(--color-focus); outline-offset:-3px; }
   .obWhen small { color:var(--color-text-faint); font-size:9px; }
-  .openOrder { display:inline-flex; align-items:center; padding:1px 6px; border:1px solid var(--color-accent-strong); border-radius:5px; background:var(--color-accent-soft); color:var(--color-text); font-family:var(--font-sans); font-size:9.5px; font-weight:650; }
+  .rowHead { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+  .side { padding:0 5px; border-radius:4px; font-family:var(--font-sans); font-size:9px; font-weight:700; letter-spacing:.04em; text-transform:uppercase; background:var(--color-panel); color:var(--color-text-soft); }
+  .side.buy { background:var(--otc-buy-soft); color:var(--color-good-ink); }
+  .side.sell { background:var(--otc-sell-soft); color:var(--otc-sell); }
+  .srOnly { position:absolute; width:1px; height:1px; margin:-1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+  .obAction { width:1%; padding-right:8px; padding-left:4px; }
+  .openButton { padding:3px 9px; border:1px solid var(--color-border-strong); border-radius:6px; background:var(--color-paper); color:var(--color-text); font-family:var(--font-sans); font-size:10.5px; font-weight:650; white-space:nowrap; }
+  .openButton:hover:not(:disabled) { border-color:var(--color-accent-strong); background:var(--color-accent-soft); }
+  .openButton:disabled { opacity:.45; cursor:default; }
+  .openButton:focus-visible { outline:var(--focus-ring-width) solid var(--color-focus); outline-offset:2px; }
   .obPrice { overflow:hidden; text-overflow:ellipsis; color:var(--color-text); }
   .obPrice i, .obTotal i { margin-left:.22em; font-style:normal; color:var(--color-text); opacity:.62; }
   .obPrice b { font-weight:650; }
@@ -188,8 +197,7 @@
   .emptyRow td:first-child { padding:8px 12px; }
   .emptyRow strong { display:block; color:var(--color-text-soft); font-size:12px; font-weight:600; }
   .emptyRow small { display:block; margin-top:5px; font-family:var(--font-sans); font-size:11px; line-height:1.5; }
-  @media (max-width:1180px) { .tradeTables.withDeals { grid-template-columns:minmax(0,1fr) minmax(0,1fr); } }
-  @media (max-width:900px) { .tradeTables, .tradeTables.withDeals { grid-template-columns:minmax(0,1fr); } }
+  @media (max-width:1180px) { .tradeTables.withDeals { grid-template-columns:minmax(0,1fr); } }
   @media (max-width:520px) { .tradeTables { padding-right:12px; padding-left:12px; } table { font-size:10.5px; } th,tbody td { padding-right:8px; padding-left:8px; } .rowOpen { padding-right:8px; padding-left:8px; } .obAction { width:62px; } }
   @media (prefers-reduced-motion:reduce) { tbody td { transition:none; } }
 </style>
