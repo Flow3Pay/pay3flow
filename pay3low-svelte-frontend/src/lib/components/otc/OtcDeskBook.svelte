@@ -379,9 +379,10 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
   .bookTabs button.active { border-color:var(--color-accent-strong); background:var(--color-accent); color:#152016; }
   .obTables { display:flex; flex-wrap:wrap; align-items:flex-start; gap:20px; }
   .obTable { display:flex; flex:1 1 300px; min-width:0; flex-direction:column; gap:6px; }
-  .obHead { display:grid; grid-template-columns:minmax(0,1.1fr) minmax(0,.9fr) minmax(0,.9fr) minmax(0,1fr) 96px; gap:8px; align-items:end; min-height:28px; padding:0 12px; color:var(--color-text-soft); font-size:11px; line-height:1.35; text-align:right; }
+  .obHead { display:grid; grid-template-columns:minmax(0,1.1fr) minmax(0,.9fr) minmax(0,.9fr) minmax(0,1fr) 96px; gap:8px; align-items:center; min-height:32px; padding:0 12px; color:var(--color-text-soft); font-size:11px; line-height:1.35; text-align:right; }
+  .obHead > span { min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .obHead > span:first-child { text-align:left; }
-  .obHead small { display:flex; align-items:center; justify-content:flex-end; gap:4px; color:var(--color-text-faint); font-size:9px; }
+  .obHead small { display:flex; min-width:0; align-items:center; justify-content:flex-end; gap:4px; overflow:hidden; color:var(--color-text-faint); font-size:9px; white-space:nowrap; }
   .obHead small img { width:12px; height:12px; flex:0 0 auto; border-radius:50%; object-fit:contain; }
   .obSideHead { display:flex; min-height:24px; align-items:center; justify-content:space-between; gap:8px; padding:4px 12px; border-bottom:1px solid var(--color-border); color:var(--color-text-faint); font-size:9px; font-weight:650; letter-spacing:.08em; line-height:1.4; text-transform:uppercase; }
   .obSideHead > span:last-child { font-family:var(--font-mono); font-size:10px; font-weight:400; letter-spacing:0; }
@@ -410,8 +411,9 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
   .bookSide.sell { color:var(--otc-sell); background:var(--otc-sell-soft); }
   .bookHeader, .bookRow { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,.8fr) minmax(0,.8fr) 14px; gap:8px; align-items:center; }
   .bookHeader { min-height:44px; padding:8px var(--otc-panel-padding,20px); border-bottom:1px solid var(--color-border); color:var(--color-text-soft); font-size:11px; line-height:1.4; text-align:right; }
+  .bookHeader > span { min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .bookHeader > span:first-child { text-align:left; }
-  .bookHeader small { display:block; color:var(--color-text-faint); font-size:10px; }
+  .bookHeader small { display:block; color:var(--color-text-faint); font-size:10px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .bookRows { display:flex; flex:1; flex-direction:column; min-height:240px; }
   .bookRow { position:relative; isolation:isolate; width:100%; min-height:52px; padding:8px var(--otc-panel-padding,20px); border-bottom:1px solid var(--color-border); background:transparent; color:var(--color-text); font-family:var(--font-mono); font-size:12px; font-variant-numeric:tabular-nums; text-align:right; cursor:pointer; }
   .bookRow:hover { background:var(--color-panel); }
@@ -485,6 +487,7 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
   .acceptOffer { display:flex; min-height:44px; align-items:center; justify-content:space-between; gap:10px; padding:10px 14px; border:1px solid var(--color-accent-strong); border-radius:8px; background:var(--color-accent); color:#152016; font-size:13px; font-weight:750; }
   .acceptOffer:disabled { opacity:.45; cursor:default; }
   .acceptOffer:focus-visible { outline:var(--focus-ring-width) solid var(--color-focus); outline-offset:2px; }
+  @media (max-width:760px) { .obTables { flex-direction:column; gap:16px; } .obTable { flex:1 1 auto; width:100%; } }
   @media (min-width:640px) { .rowOwner { display:flex; } }
   @media (max-width:520px) { .bookHeader,.bookRow { grid-template-columns:minmax(0,1fr) minmax(0,.8fr) minmax(0,.75fr) 12px; gap:5px; } .obOwner code,.rowOwner code { max-width:5ch; } .bookHeader,.bookRow { padding-right:12px; padding-left:12px; } .rowAmount small,.rowTotal small { display:none; } .obHead,.obRow,.obSideHead,.obEmpty { padding-right:8px; padding-left:8px; } .obHead,.obRow { grid-template-columns:minmax(0,1fr) minmax(0,.72fr) minmax(0,.72fr) minmax(0,.85fr) 86px; gap:5px; font-size:10.5px; } .obTake { font-size:10px; } .orderbook { padding-right:12px; padding-left:12px; } .dialogHead,.dialogSummary,.addressList { padding-right:16px; padding-left:16px; } .settlementNote { padding-right:16px; padding-left:16px; } .acceptRow { padding-right:16px; padding-left:16px; } .dialogFoot { align-items:flex-start; padding-right:16px; padding-left:16px; } }
   @media (prefers-reduced-motion:reduce) { .bookRow,.obRow,.proposalSelect,.copyButton { transition:none; } }

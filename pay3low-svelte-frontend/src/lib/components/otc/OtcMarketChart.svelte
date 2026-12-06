@@ -37,6 +37,8 @@
   let mounted = false;
   let swapping = false;
   let chart: Chart | null = null;
+  let resizeFrame = 0;
+  let lastPlotWidth = 0;
   let loading = true;
   let signature = "";
   let candleType: "candle_solid" | "area" = "candle_solid";
@@ -190,6 +192,28 @@
 
   afterUpdate(syncThumb);
 
+  /**
+   * klinecharts sizes itself from the container it was initialised in. On a
+   * route that first renders while a parent is still settling (or after a
+   * viewport/orientation change) that width can stay stale, which makes the
+   * canvas wider than the chart card on mobile. Resize from the live box and
+   * only when the width actually changed to avoid resetting the crosshair on
+   * every observer tick.
+   */
+  function resizeChart() {
+    if (!chart || !plot) return;
+    const width = plot.clientWidth;
+    if (width <= 0 || width === lastPlotWidth) return;
+    lastPlotWidth = width;
+    chart.resize();
+  }
+
+  function scheduleResize() {
+    if (typeof requestAnimationFrame === "undefined") return;
+    cancelAnimationFrame(resizeFrame);
+    resizeFrame = requestAnimationFrame(resizeChart);
+  }
+
   let loadVersion = 0;
   async function load() {
     // A slower response for a previous range must not replace the current one.
@@ -290,21 +314,37 @@
         chart.createIndicator({ name: "VOL", calcParams: [] });
         chart.setDataLoader({ getBars: ({ callback }) => callback(bars) });
         chart.setOffsetRightDistance(12);
+        lastPlotWidth = 0;
         chart.resize();
+        // The first frame can still measure the pre-font/pre-scroll layout.
+        requestAnimationFrame(resizeChart);
       }
     });
     void load();
     mounted = true;
     syncThumb();
     window.addEventListener("resize", syncThumb);
-    window.addEventListener("resize", () => chart?.resize());
-    document.fonts?.ready.then(syncThumb);
+    window.addEventListener("resize", scheduleResize);
+    window.addEventListener("orientationchange", scheduleResize);
+    document.fonts?.ready.then(() => { syncThumb(); scheduleResize(); });
     const timer = setInterval(() => void load(), 60_000);
-    const resize = new ResizeObserver(() => chart?.resize());
+    const resize = new ResizeObserver(scheduleResize);
     resize.observe(plot);
+    // The grid can settle after the plot itself; both boxes are cheap to watch.
+    if (plot.parentElement) resize.observe(plot.parentElement);
     const theme = new MutationObserver(() => chart?.setStyles(buildStyles()));
     theme.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
-    return () => { clearInterval(timer); resize.disconnect(); theme.disconnect(); window.removeEventListener("resize", syncThumb); if (chart) dispose(plot); chart = null; };
+    return () => {
+      clearInterval(timer);
+      cancelAnimationFrame(resizeFrame);
+      resize.disconnect();
+      theme.disconnect();
+      window.removeEventListener("resize", syncThumb);
+      window.removeEventListener("resize", scheduleResize);
+      window.removeEventListener("orientationchange", scheduleResize);
+      if (chart) dispose(plot);
+      chart = null;
+    };
   });
 </script>
 
@@ -361,6 +401,9 @@
   /* The active pill sits on the lime thumb in both themes, so its label must stay dark ink. */
   .ranges button.active { color: #172110; font-weight: 650; }
   .chartPlot { position: relative; width: 100%; max-width: 100%; min-width: 0; height: clamp(320px, 34vw, 460px); padding: 0 4px 4px; overflow: hidden; transition: opacity .22s ease; }
+  /* Safety net for a stale klinecharts measurement: never let its generated
+     canvases or split panes paint outside the chart card. */
+  .chartPlot :global(div), .chartPlot :global(canvas) { max-width: 100%; }
   .marketChart.swapping .chartPlot { opacity: .5; }
   .chartLoading { position: absolute; inset: 0; z-index: 3; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 24px; color: var(--color-text-soft); font-family: var(--font-mono); font-size: 12px; text-align: center; pointer-events: none; }
   .chartLoading.veiled { background: color-mix(in srgb, var(--color-paper) 55%, transparent); }
@@ -370,6 +413,8 @@
   .empty p { max-width: 320px; background: var(--exchange-card-bg); color: var(--color-text-soft); font-size: 12px; line-height: 1.6; padding: 5px; }
   @media (max-width: 640px) {
     .chartHead { padding-inline: 12px; }
+    .chartQuote { width: 100%; }
+    .chartValue strong { font-size: clamp(30px, 9.6vw, 40px); }
     /* Ten timeframes do not fit one 320px row, so they tile five per row. */
     .ranges { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; width: 100%; border-radius: 14px; }
     .rangeThumb { display: none; }
