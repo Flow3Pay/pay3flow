@@ -6,7 +6,7 @@
   import { parseOtcHash } from "$lib/otc/link";
   import { request, signInWallet, OtcRequestError, bindWallet, sendAttempt, decimal, rate, setOtcNetwork, getBalances, type Config, type Session, type Proposal, type Trade, type Rfq, type Attempt, type Direction, type WalletBalance } from "$lib/otc/service";
   import type { PublicOffer } from "$lib/otc/public-offers";
-  import { p2pShortAddress, type P2pDeal } from "$lib/otc/p2p";
+  import type { P2pDeal } from "$lib/otc/p2p";
   import { exactInput, proposalDirection, terminalStates, completedVolume } from "$lib/otc/terminal";
   import "$lib/otc/terminal.css";
   import OtcActivityContent from "./OtcActivityContent.svelte";
@@ -115,11 +115,6 @@
   }
   function historyReplace(hash: string) { window.history.replaceState(window.history.state, "", `${location.pathname}${location.search}${hash}`); }
   const chainLabel = (chain: "ethereum" | "everscale") => (chain === "ethereum" ? "Ethereum" : "Everscale");
-  function activeDealLabel(item: P2pDeal) {
-    const token = item.terms.stablecoin || "USDT";
-    const stage = item.state === "payment_pending" ? say(`awaiting ${token}`, `ждёт ${token}`) : say("awaiting EVER", "ждёт EVER");
-    return `${item.terms.usdt_amount} ${token} · ${item.terms.ever_amount} EVER · ${stage}`;
-  }
   async function run(action: () => Promise<void>, lockAccount = true) {
     if (busy || offersBusy) return; busy = true; accountLocked = lockAccount; error = ""; notice = "";
     try { await action(); } catch (e) {
@@ -378,33 +373,7 @@
           {#if tab === "trades" || tab === "buy" || tab === "sell"}
             <OtcDeskBook publicOffers={offers} ownIds={mine.map(o => o.id)} onCancel={onCancel} onAccept={acceptOffer} busy={busy || offersBusy} {config} {balances} evmAddress={evmWalletAddress} everAddress={everWalletAddress} wallets={$wallets} {listings} selectedId={listing?.id || ""} onSelect={selectListing} viewSide={tab === "buy" ? "buy" : tab === "sell" ? "sell" : "all"} />
           {:else}
-            {#if tab === "orders" && p2pActiveCount}
-              <div class="activeDealRow">
-                {#if p2pActiveCount === 1}
-                  <button type="button" class="activeDealButton" data-testid="otc-open-active-deal" on:click={() => dealModal?.openDeal(p2pActiveDeals[0].id)}>
-                    {say("Open active P2P deal", "Открыть активную P2P сделку")}
-                  </button>
-                {:else}
-                  <details class="activeDealMenu">
-                    <summary class="activeDealButton" data-testid="otc-open-active-deal">
-                      {say("Open active P2P deal", "Открыть активную P2P сделку")}
-                      <span class="orderCount">{p2pActiveCount}</span>
-                    </summary>
-                    <ul class="activeDealList">
-                      {#each p2pActiveDeals as item (item.id)}
-                        <li>
-                          <button type="button" data-testid="otc-active-deal-option" on:click={() => dealModal?.openDeal(item.id)}>
-                            <span class="activeDealAmount">{activeDealLabel(item)}</span>
-                            <span class="activeDealParty">{p2pShortAddress(item.counterparty_ever || item.terms.ever_payer)}</span>
-                          </button>
-                        </li>
-                      {/each}
-                    </ul>
-                  </details>
-                {/if}
-              </div>
-            {/if}
-            <OtcTradeTables trades={tab === "orders" ? activeTrades : history} offers={tab === "orders" ? mine.filter(o => o.state === "open") : mine.filter(o => o.state !== "open")} selectedId={selected?.id || ""} busy={busy || offersBusy} onSelect={id => run(() => selectTrade(id, true), false)} onOfferSelect={openOffer} emptyTitle={tab === "orders" ? say("No open orders", "Открытых ордеров нет") : say("No history yet", "Истории пока нет")} emptyHint={session ? say("Quotes, offers and accepted trades appear here.", "Здесь появятся котировки, офферы и принятые сделки.") : say("Connect your wallet to see private quotes and trades.", "Подключите кошелёк для доступа к приватным котировкам и сделкам.")} />
+            <OtcTradeTables deals={tab === "orders" ? p2pActiveDeals : null} onDealSelect={item => void dealModal?.openDeal(item.id)} trades={tab === "orders" ? activeTrades : history} offers={tab === "orders" ? mine.filter(o => o.state === "open") : mine.filter(o => o.state !== "open")} selectedId={selected?.id || ""} busy={busy || offersBusy} onSelect={id => run(() => selectTrade(id, true), false)} onOfferSelect={openOffer} emptyTitle={tab === "orders" ? say("No open orders", "Открытых ордеров нет") : say("No history yet", "Истории пока нет")} emptyHint={session ? say("Quotes, offers and accepted trades appear here.", "Здесь появятся котировки, офферы и принятые сделки.") : say("Connect your wallet to see private quotes and trades.", "Подключите кошелёк для доступа к приватным котировкам и сделкам.")} />
             {#if tab === "orders"}{#each rfqs.filter(r => r.state === "waiting") as r}<p class="waiting">{say("Waiting for desk quote", "Ожидается котировка деска")} · {r.direction} · {r.input} · {r.id}</p>{/each}{/if}
             {#if selected}<div class="tradeDetail">{#if handoffUnknown}<p class="waiting">{say("Saved outgoing attempt is unresolved. Another send is blocked.", "Сохранённая попытка перевода не завершена. Повторная отправка заблокирована.")}</p>{/if}<OtcTradeDetails {selected} {session} {config} {attempts} {receipts} {updates} busy={busy || !healthy} {unresolvedBooking} {handoffUnknown} {now} onApply={() => run(apply)} onDecide={accept => run(() => decide(accept))} onBusyChange={value => { busy = value; accountLocked = value; }} onRefresh={refresh} onTransfer={kind => run(() => prepareReview(kind))} onTrack={(attempt, reference) => run(() => track(attempt, reference))} onRetry={(attempt, evidence) => run(async () => { await request(`/attempts/${attempt.id}/retry`, session!.token, { evidence: { note: evidence } }); await refresh(); })} /></div>{/if}
           {/if}
@@ -449,17 +418,6 @@
   .orderCount { display: grid; flex: 0 0 auto; min-width: 20px; height: 20px; padding: 0 4px; place-items: center; border-radius: 4px; background: var(--color-accent-soft); font-family: var(--font-mono); font-size: 11px; }
   .activityContent { min-height: 240px; }
   .activityContent:focus-visible { outline-offset: -3px; }
-  .activeDealRow { padding: 8px var(--otc-panel-padding) 0; }
-  .activeDealButton { display: flex; width: 100%; min-height: 44px; align-items: center; justify-content: center; gap: 8px; border: 1px solid var(--color-accent-strong); border-radius: 8px; background: var(--color-accent-soft); color: var(--color-text); font-size: 13px; font-weight: 650; }
-  .activeDealButton:hover { background: var(--color-panel-soft); }
-  .activeDealMenu { position: relative; }
-  .activeDealMenu summary { cursor: pointer; list-style: none; }
-  .activeDealMenu summary::-webkit-details-marker { display: none; }
-  .activeDealList { display: flex; margin: 8px 0 0; padding: 4px; flex-direction: column; gap: 2px; list-style: none; border: 1px solid var(--color-border); border-radius: 8px; background: var(--color-paper); }
-  .activeDealList button { display: flex; width: 100%; min-height: 40px; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 10px; border-radius: 6px; color: var(--color-text); font-size: 12.5px; text-align: left; }
-  .activeDealList button:hover { background: var(--color-panel-soft); }
-  .activeDealAmount { font-weight: 600; }
-  .activeDealParty { color: var(--color-text-faint); font-family: var(--font-mono); font-size: 11.5px; }
   .tradeList { display: grid; gap: 8px; padding: var(--otc-panel-padding); }
   .tradeList:has(.emptyState) { padding: 0; }
   .tradeList button { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr); min-width: 0; min-height: 48px; align-items: center; gap: 16px; padding: 12px 16px; border: 1px solid var(--color-border); border-radius: 8px; text-align: left; font-size: 13px; line-height: 1.5; }

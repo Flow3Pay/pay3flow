@@ -3,9 +3,13 @@
   import { tradeRow } from "$lib/otc/market";
   import { terminalStates } from "$lib/otc/terminal";
   import { offerDirection, offerOwner, offerStablecoin, saleRate, type PublicOffer } from "$lib/otc/public-offers";
+  import { p2pShortAddress, type P2pDeal } from "$lib/otc/p2p";
   import type { Direction, Trade } from "$lib/otc/service";
   export let trades: Trade[] = [];
   export let offers: PublicOffer[] = [];
+  /** Live P2P deals; `null` keeps the column out of the history tab. */
+  export let deals: P2pDeal[] | null = null;
+  export let onDealSelect: (deal: P2pDeal) => void = () => {};
   export let selectedId = "";
   export let busy = false;
   export let onSelect: (id: string) => void;
@@ -56,6 +60,11 @@
     completed: "Filled", refunded: "Refunded", rejected: "Rejected", expired: "Expired", cancelled: "Cancelled",
   };
   function statusLabel(state: string) { return labels[state] ?? state.replaceAll("_", " "); }
+  /** Risk-free wording for a row: which leg the deal is waiting on. */
+  function dealStage(deal: P2pDeal) {
+    const token = deal.terms.stablecoin || "USDT";
+    return deal.state === "payment_pending" ? say(`Awaiting ${token}`, `Ждёт ${token}`) : say("Awaiting EVER", "Ждёт EVER");
+  }
   function statusClass(state: string) {
     if (state === "completed") return "filled";
     if (["refunded", "rejected", "expired", "cancelled"].includes(state)) return "closed";
@@ -108,16 +117,45 @@
   </section>
 {/snippet}
 
-<div class="tradeTables">
+<div class="tradeTables" class:withDeals={!!deals}>
   <!-- Sellers come first so the list reads ask-then-bid; buyers take the left side, as in the book. -->
   {@render sideTable(say("Sell orders", "Ордера на продажу"), "sell", "asks", sells)}
   {@render sideTable(say("Buy orders", "Ордера на покупку"), "buy", "bids", buys)}
+  {#if deals}
+    <!-- Deals in flight read as one more order book column, each row opening the deal. -->
+    <section class="obTable dealsTable" data-side="deals" aria-label={say("Active orders", "Активные ордера")}>
+      <div class="tableScroll">
+        <table>
+          <thead><tr>
+            <th>{say("Active orders", "Активные ордера")}</th>
+            <th>{say("Price", "Цена")}<small><img src="/icons/assets/usdt.png" alt="" width="12" height="12" />USDT / <img src="/icons/assets/usdc.png" alt="" width="12" height="12" />USDC</small></th>
+            <th>{say("Amount", "Объём")}<small><img src="/icons/assets/ever.svg" alt="" width="12" height="12" />EVER</small></th>
+            <th>{say("Total", "Всего")}<small><img src="/icons/assets/usdt.png" alt="" width="12" height="12" />USDT / <img src="/icons/assets/usdc.png" alt="" width="12" height="12" />USDC</small></th>
+          </tr></thead>
+          <tbody>
+            {#each deals as deal (deal.id)}
+              <tr data-kind="deal" data-testid="otc-active-deal-row" data-direction={deal.terms.direction} title={`${say("Counterparty", "Контрагент")} ${p2pShortAddress(deal.counterparty_ever || deal.terms.ever_payer)} · ${datePart(Date.parse(deal.created_at))} ${timePart(Date.parse(deal.created_at))}`} on:click={() => !busy && onDealSelect(deal)}>
+                <td class="obWhen"><button type="button" class="rowOpen" data-testid="otc-open-active-deal" aria-label={`${say("Open order", "Открыть ордер")} ${deal.terms.ever_amount} EVER`} on:click|stopPropagation={() => !busy && onDealSelect(deal)}><span class="status open"><i></i>{dealStage(deal)}</span><small class="openOrder">{say("Open order", "Открыть ордер")}</small></button></td>
+                <td class="obPrice"><b>{formatPrice(saleRate(deal.terms.ever_amount, deal.terms.usdt_amount), numberLocale)}</b><small>{deal.terms.stablecoin || "USDT"}</small></td>
+                <td class="obAmount">{formatEver(deal.terms.ever_amount, numberLocale)}</td>
+                <td class="obTotal">{formatEver(deal.terms.usdt_amount, numberLocale)}<small>{deal.terms.stablecoin || "USDT"}</small></td>
+              </tr>
+            {:else}
+              <tr class="emptyRow"><td colspan="4"><strong>{say("No active orders", "Активных ордеров нет")}</strong><small>{say("Accepted offers with a transfer in progress show up here.", "Принятые офферы с идущим переводом появятся здесь.")}</small></td></tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  {/if}
 </div>
 
 <style>
   .tradeTables { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:20px; padding:0 var(--otc-panel-padding,20px) 16px; }
+  .tradeTables.withDeals { grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1.05fr); }
   .obTable { min-width:0; }
   .obTable[data-side="bids"] { order:-1; }
+  .dealsTable { order:2; }
   .tableScroll { overflow-x:auto; }
   table { width:100%; min-width:340px; border-collapse:separate; border-spacing:0 4px; font-family:var(--font-mono); font-variant-numeric:tabular-nums; font-size:12px; }
   th { padding:0 12px 6px; color:var(--color-text-soft); font-size:11px; font-weight:500; line-height:1.35; text-align:right; white-space:nowrap; }
@@ -133,6 +171,7 @@
   .rowOpen { display:grid; width:100%; height:100%; gap:2px; align-content:center; justify-content:start; justify-items:start; padding:8px 12px; border:0; background:transparent; color:inherit; font:inherit; text-align:left; cursor:pointer; }
   .rowOpen:focus-visible { outline:var(--focus-ring-width) solid var(--color-focus); outline-offset:-3px; }
   .obWhen small { color:var(--color-text-faint); font-size:9px; }
+  .openOrder { display:inline-flex; align-items:center; padding:1px 6px; border:1px solid var(--color-accent-strong); border-radius:5px; background:var(--color-accent-soft); color:var(--color-text); font-family:var(--font-sans); font-size:9.5px; font-weight:650; }
   .obPrice { overflow:hidden; text-overflow:ellipsis; color:var(--color-text); }
   .obPrice i, .obTotal i { margin-left:.22em; font-style:normal; color:var(--color-text); opacity:.62; }
   .obPrice b { font-weight:650; }
@@ -149,7 +188,8 @@
   .emptyRow td:first-child { padding:8px 12px; }
   .emptyRow strong { display:block; color:var(--color-text-soft); font-size:12px; font-weight:600; }
   .emptyRow small { display:block; margin-top:5px; font-family:var(--font-sans); font-size:11px; line-height:1.5; }
-  @media (max-width:900px) { .tradeTables { grid-template-columns:minmax(0,1fr); } }
+  @media (max-width:1180px) { .tradeTables.withDeals { grid-template-columns:minmax(0,1fr) minmax(0,1fr); } }
+  @media (max-width:900px) { .tradeTables, .tradeTables.withDeals { grid-template-columns:minmax(0,1fr); } }
   @media (max-width:520px) { .tradeTables { padding-right:12px; padding-left:12px; } table { font-size:10.5px; } th,tbody td { padding-right:8px; padding-left:8px; } .rowOpen { padding-right:8px; padding-left:8px; } .obAction { width:62px; } }
   @media (prefers-reduced-motion:reduce) { tbody td { transition:none; } }
 </style>
