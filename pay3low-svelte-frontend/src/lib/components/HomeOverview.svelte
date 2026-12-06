@@ -8,6 +8,10 @@
   export let paymentMethods: PaymentMethod[] = [];
   export let providerCatalog: ProviderDefinition[] = [];
   $: copy = homeContent[$locale];
+  $: say = (en: string, ru: string) => $locale === 'ru' ? ru : en;
+  const liveOtcNetworks = ['Ethereum', 'TON', 'NEAR', 'Solana'];
+  const upcomingOtcNetworks = ['Avalanche', 'Polygon', 'Aptos'];
+  const supportedWalletNetworks = ['Ethereum', 'BNB Smart Chain', 'Optimism', 'Polygon', 'Base', 'Avalanche C-Chain', 'Arbitrum One', 'Gnosis', 'Linea', 'Plasma', 'Ink', 'Sei', 'NEAR', 'TRON', 'Solana', 'Sui', 'Aptos', 'TON', 'Everscale'];
 
   // Keep the page available during SSR and API outages; the about page
   // refreshes these catalogs after hydration.
@@ -113,6 +117,30 @@
     {@render exampleCards(3)}
   </section>
 
+  <section class="otcSpotlight" aria-labelledby="otc-heading">
+    <div class="otcSpotlightCopy">
+      <span class="eyebrow">OTC (beta)</span>
+      <h2 id="otc-heading">{say('OTC on Everscale: a marketplace for large, precise crypto trades', 'OTC на Everscale: рынок для крупных и точных криптосделок')}</h2>
+      <p>{say('Pay3Flow OTC is built around Everscale and turns a trade into a verifiable flow: quote, wallets, transfer, finality. Today it already supports live transactions with direct participant involvement; background transactions without a human in the loop are on the way.', 'Pay3Flow OTC построен вокруг Everscale и превращает сделку в проверяемый процесс: котировка, кошельки, перевод, финальность. Сейчас поддерживаются только live-транзакции с участием человека, а фоновые транзакции без участия человека уже в разработке.')}</p>
+      <p>{say('We make exchange as safe as possible: deterministic terms, explicit wallet verification, on-chain finality and transparent status at every step.', 'Мы делаем обмен максимально безопасным: детерминированные условия, явная верификация кошельков, on-chain финальность и прозрачный статус на каждом шаге.')}</p>
+      <div class="otcNetworkRow">
+        <div class="otcNetworkGroup">
+          <h3>{say('Live in OTC now', 'Уже работает в OTC')}</h3>
+          <div class="otcChips live">{#each liveOtcNetworks as network}<span>{network}</span>{/each}</div>
+        </div>
+        <div class="otcNetworkGroup">
+          <h3>{say('Coming next', 'Скоро подключим')}</h3>
+          <div class="otcChips soon">{#each upcomingOtcNetworks as network}<span>{network}</span>{/each}</div>
+        </div>
+      </div>
+      <a class="otcOpen" href="/#/otc">{say('Open OTC', 'Открыть OTC')} →</a>
+    </div>
+    <div class="otcWallets">
+      <h3>{say('Wallet networks we connect', 'Сети кошельков, которые мы подключаем')}</h3>
+      <p>{say('One wallet dialog, many chains. New networks are added without changing the exchange flow.', 'Один диалог кошелька, много сетей. Новые сети подключаются без изменения процесса обмена.')}</p>
+      <div class="walletChips">{#each supportedWalletNetworks as network}<span>{network}</span>{/each}</div>
+    </div>
+  </section>
 
   <section id="project" class="project" aria-labelledby="project-heading">
     <div class="projectCopy"><h2 id="project-heading">{copy.projectTitle}</h2><p>{copy.project}</p></div>
@@ -200,4 +228,21 @@
 
     .project { gap: 24px; }
   }
+  .otcSpotlight { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(280px, .9fr); gap: 24px; align-items: start; background: linear-gradient(135deg, var(--color-paper), var(--color-accent-soft)); }
+  .otcSpotlightCopy h2 { max-width: 24ch; }
+  .otcSpotlightCopy p { max-width: 78ch; margin-top: 14px; }
+  .otcNetworkRow { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-top: 22px; }
+  .otcNetworkGroup h3 { margin: 0 0 10px; font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--color-text-soft); }
+  .otcChips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .otcChips span { padding: 6px 10px; border-radius: 999px; font-size: 12px; font-weight: 750; }
+  .otcChips.live span { background: var(--color-accent); color: #152016; }
+  .otcChips.soon span { background: var(--color-panel); color: var(--color-text-faint); border: 1px dashed var(--color-border-strong); }
+  .otcOpen { display: inline-flex; margin-top: 22px; min-height: 44px; align-items: center; padding: 10px 16px; border: 1px solid var(--color-accent-strong); border-radius: 8px; background: var(--color-accent); color: #152016; font-weight: 750; }
+  .otcWallets { padding: 24px; border: 1px solid var(--color-border); border-radius: 12px; background: var(--color-panel); }
+  .otcWallets h3 { margin: 0 0 8px; }
+  .otcWallets p { margin-bottom: 16px; font-size: 14px; }
+  .walletChips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .walletChips span { padding: 5px 9px; border: 1px solid var(--color-border); border-radius: 6px; background: var(--color-paper); font-size: 11px; font-weight: 650; }
+  @media (max-width: 980px) { .otcSpotlight { grid-template-columns: 1fr; } .otcNetworkRow { grid-template-columns: 1fr; } }
+  @media (max-width: 640px) { .otcSpotlight { padding: 22px 18px; } }
 </style>
