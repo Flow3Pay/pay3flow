@@ -187,6 +187,7 @@ impl Service {
             .json()
             .await?;
         if body["ok"].as_bool() != Some(true) {
+            tracing::warn!(body=%body, "otc.chain.ton_send_boc_rejected");
             let error = body["error"].as_str().unwrap_or("unknown rejection");
             return Err(invalid(&format!("TON sendBoc rejected: {error}")));
         }
