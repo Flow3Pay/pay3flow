@@ -12,6 +12,9 @@ use super::{
     number,
 };
 use chrono::{TimeZone, Utc};
+use spl_associated_token_account::solana_program::pubkey::Pubkey;
+use spl_associated_token_account::get_associated_token_address;
+use std::str::FromStr;
 use serde_json::{json, Value};
 
 pub(crate) fn reference_valid(reference: &str) -> bool {
@@ -386,6 +389,109 @@ impl Service {
             return Err(invalid("independent Solana readings disagree"));
         }
         Ok(Some(first))
+    }
+
+    pub(crate) async fn locate_solana(
+        &self,
+        leg: &Leg,
+        instructions: &Value,
+        endpoints: &[String],
+    ) -> Result<Option<String>> {
+        if endpoints.is_empty() {
+            return Ok(None);
+        }
+        let endpoint = &endpoints[0];
+        let mint = instructions["call"]["mint"]
+            .as_str()
+            .or_else(|| instructions["call"]["contract"].as_str())
+            .ok_or_else(|| invalid("deal token is missing"))?;
+        let prepared_at = instructions["prepared_at"]
+            .as_str()
+            .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
+            .map(|value| value.timestamp())
+            .unwrap_or(0);
+        let mint_pk = Pubkey::from_str(mint).map_err(|_| invalid("invalid SPL token mint"))?;
+        let recipient_pk =
+            Pubkey::from_str(&leg.recipient).map_err(|_| invalid("invalid recipient"))?;
+        let ata = get_associated_token_address(&recipient_pk, &mint_pk);
+        let ata_str = ata.to_string();
+        let sigs: Value = match self
+            .solana_read(
+                endpoint,
+                "getSignaturesForAddress",
+                json!([ata_str, {"limit": 20, "commitment": "finalized"}]),
+            )
+            .await
+        {
+            Ok(value) => value,
+            Err(_) => return Ok(None),
+        };
+        let mut references = Vec::new();
+        for sig_info in sigs.as_array().into_iter().flatten() {
+            let signature = match sig_info["signature"].as_str() {
+                Some(value) if !value.is_empty() => value,
+                _ => continue,
+            };
+            if let Some(block_time) = sig_info["blockTime"].as_i64() {
+                if block_time < prepared_at {
+                    continue;
+                }
+            }
+            let tx: Value = match self
+                .solana_read(
+                    endpoint,
+                    "getTransaction",
+                    json!([signature, {
+                        "encoding": "jsonParsed",
+                        "commitment": "finalized",
+                        "maxSupportedTransactionVersion": 0,
+                    }]),
+                )
+                .await
+            {
+                Ok(value) => value,
+                Err(_) => continue,
+            };
+            if tx.is_null() {
+                continue;
+            }
+            let message = &tx["transaction"]["message"];
+            let instructions_arr = message["instructions"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            let mut matched = false;
+            for instruction in instructions_arr {
+                if instruction["program"].as_str() != Some("spl-token") {
+                    continue;
+                }
+                if instruction["parsed"]["type"].as_str() != Some("transferChecked") {
+                    continue;
+                }
+                let info = &instruction["parsed"]["info"];
+                if info["authority"].as_str() != Some(&leg.sender) {
+                    continue;
+                }
+                if info["mint"].as_str() != Some(mint) {
+                    continue;
+                }
+                if info["tokenAmount"]["amount"].as_str() != Some(&leg.transfer_amount) {
+                    continue;
+                }
+                matched = true;
+                break;
+            }
+            if matched {
+                references.push(signature.to_string());
+            }
+        }
+        references.sort();
+        references.dedup();
+        if references.len() == 1 {
+            Ok(references.pop())
+        } else {
+            Ok(None)
+        }
     }
 }
 

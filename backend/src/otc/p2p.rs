@@ -2117,6 +2117,11 @@ impl Service {
                     self.locate_everscale(&leg, &instructions)
                         .await
                         .unwrap_or(None)
+                } else if chain == "solana" {
+                    let eps = self.cfg.p2p_chain_endpoints(&chain).unwrap_or_default().to_vec();
+                    self.locate_solana(&leg, &instructions, &eps)
+                        .await
+                        .unwrap_or(None)
                 } else {
                     None
                 };
