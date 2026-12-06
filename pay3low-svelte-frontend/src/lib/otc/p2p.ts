@@ -127,6 +127,8 @@ export interface P2pDeal {
   id: string;
   offer_id: string;
   state: string;
+  /** Server-computed stage of the leg the deal is waiting on, e.g. `payment_deposit_seen`. */
+  phase?: string;
   role: "owner" | "taker";
   counterparty: string;
   terms: P2pDealTerms;
@@ -298,6 +300,24 @@ function p2pTempWalletDeal(deal: P2pDeal): boolean {
 }
 
 /**
+ * Stage of a leg as the backend reported it. `deposit_seen` is set only after
+ * the service matched the exact authorized transfer in a block the chain has
+ * not finalized yet: the recipient already holds the funds and only finality
+ * is missing. Older payloads carry no phase, so the stored state is used.
+ */
+function p2pLegStage(deal: P2pDeal, kind: P2pLeg, open: Attempt | null): string {
+  if (open?.phase) return open.phase;
+  if (deal.phase?.startsWith(`${kind}_`)) return deal.phase.slice(kind.length + 1);
+  // A payload from before the server phases stored the stages as plain states,
+  // and its `confirming` did not prove the funds had arrived either.
+  switch (open?.state) {
+    case "submitted": return "broadcast";
+    case "confirming": return "checking";
+    default: return open?.state ?? "";
+  }
+}
+
+/**
  * Describe one leg from the viewer's point of view. An attempt that the
  * counterparty already broadcast or that is only waiting for block finality
  * must read as progress, not as "waiting for the counterparty".
@@ -318,14 +338,16 @@ function p2pLegStatus(deal: P2pDeal, kind: P2pLeg): P2pStatus {
       leg: kind,
     };
   }
+  const stage = p2pLegStage(deal, kind, open);
   if (mine) {
     if (!open) {
       return failed
         ? { key: `${kind}_failed`, tone: "error", leg: kind }
         : { key: `${kind}_send`, tone: "action", leg: kind };
     }
-    if (open.state === "prepared") return { key: `${kind}_prepare`, tone: "action", leg: kind };
-    if (open.state === "submitted") return { key: `${kind}_submitted`, tone: "progress", leg: kind };
+    if (stage === "prepared") return { key: `${kind}_prepare`, tone: "action", leg: kind };
+    if (stage === "broadcast") return { key: `${kind}_submitted`, tone: "progress", leg: kind };
+    if (stage === "checking") return { key: `${kind}_checking`, tone: "progress", leg: kind };
     return { key: `${kind}_confirming`, tone: "progress", leg: kind };
   }
   if (!open) {
@@ -333,8 +355,9 @@ function p2pLegStatus(deal: P2pDeal, kind: P2pLeg): P2pStatus {
       ? { key: `${kind}_failed_other`, tone: "error", leg: kind }
       : { key: `${kind}_wait`, tone: "waiting", leg: kind };
   }
-  if (open.state === "prepared") return { key: `${kind}_preparing`, tone: "waiting", leg: kind };
-  if (open.state === "submitted") return { key: `${kind}_broadcast`, tone: "progress", leg: kind };
+  if (stage === "prepared") return { key: `${kind}_preparing`, tone: "waiting", leg: kind };
+  if (stage === "broadcast") return { key: `${kind}_broadcast`, tone: "progress", leg: kind };
+  if (stage === "checking") return { key: `${kind}_checking`, tone: "progress", leg: kind };
   return { key: `${kind}_finalizing`, tone: "progress", leg: kind };
 }
 

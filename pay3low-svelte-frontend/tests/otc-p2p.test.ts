@@ -79,6 +79,14 @@ function attempt(state: string, kind = "payment") {
   return { id: `${kind}-${state}`, kind, state, instructions: {}, reference: null } as any;
 }
 
+/** A handoff the backend matched in a block the chain has not finalized yet. */
+function deposited(kind = "payment") {
+  return {
+    ...attempt("confirming", kind), phase: "deposit_seen",
+    deposit_seen_at: "2026-11-03T12:00:05Z",
+  };
+}
+
 const sources = [
   { asset: "USDT@ethereum", symbol: "USDT", network: "ethereum", asset_id: "eth-usdt", destination_asset_ids: ["near-usdt", "eth-usdt"] },
   { asset: "USDT@tron", symbol: "USDT", network: "tron", asset_id: "tron-usdt", destination_asset_ids: ["near-usdt", "sol-usdt"] },
@@ -192,7 +200,9 @@ test("the deal status follows the open leg through signature, broadcast and fina
   assert.equal(p2pStatus(deal(both)).key, "payment_send");
   assert.equal(p2pStatus(deal({ ...both, attempts: [attempt("prepared")] })).key, "payment_prepare");
   assert.equal(p2pStatus(deal({ ...both, attempts: [attempt("submitted")] })).key, "payment_submitted");
-  assert.equal(p2pStatus(deal({ ...both, attempts: [attempt("confirming")] })).key, "payment_confirming");
+  // Funds are only reported as arrived when the backend saw the exact transfer.
+  assert.equal(p2pStatus(deal({ ...both, attempts: [attempt("confirming")] })).key, "payment_checking");
+  assert.equal(p2pStatus(deal({ ...both, attempts: [deposited()] })).key, "payment_confirming");
   assert.equal(p2pStatus(deal({ ...both, attempts: [attempt("failed")] })).key, "payment_failed");
   // The counterparty pays. A broadcast or detected transfer is progress, not
   // "waiting for the counterparty".
@@ -200,7 +210,10 @@ test("the deal status follows the open leg through signature, broadcast and fina
   assert.equal(p2pStatus(deal(payee)).key, "payment_wait");
   assert.equal(p2pStatus(deal({ ...payee, attempts: [attempt("prepared")] })).key, "payment_preparing");
   assert.equal(p2pStatus(deal({ ...payee, attempts: [attempt("submitted")] })).key, "payment_broadcast");
-  assert.equal(p2pStatus(deal({ ...payee, attempts: [attempt("confirming")] })).key, "payment_finalizing");
+  assert.equal(p2pStatus(deal({ ...payee, attempts: [attempt("confirming")] })).key, "payment_checking");
+  assert.equal(p2pStatus(deal({ ...payee, attempts: [deposited()] })).key, "payment_finalizing");
+  // A deal-level phase is enough when the attempt does not carry one.
+  assert.equal(p2pStatus(deal({ ...payee, phase: "payment_deposit_seen", attempts: [attempt("confirming")] })).key, "payment_finalizing");
   assert.equal(p2pStatus(deal({ ...payee, attempts: [attempt("failed")] })).key, "payment_failed_other");
 });
 
@@ -208,9 +221,11 @@ test("the payout leg reports delivery finality and temp-wallet forwarding", () =
   const paid = { my_confirmed: true, counterparty_confirmed: true, state: "delivery_pending" };
   assert.equal(p2pStatus(deal({ ...paid, my_leg: "payout" })).key, "payout_send");
   assert.equal(p2pStatus(deal({ ...paid, my_leg: "payout", attempts: [attempt("submitted", "payout")] })).key, "payout_submitted");
-  assert.equal(p2pStatus(deal({ ...paid, my_leg: "payout", attempts: [attempt("confirming", "payout")] })).key, "payout_confirming");
+  assert.equal(p2pStatus(deal({ ...paid, my_leg: "payout", attempts: [attempt("confirming", "payout")] })).key, "payout_checking");
+  assert.equal(p2pStatus(deal({ ...paid, my_leg: "payout", attempts: [deposited("payout")] })).key, "payout_confirming");
   assert.equal(p2pStatus(deal({ ...paid, my_leg: "payment", attempts: [attempt("submitted", "payout")] })).key, "payout_broadcast");
-  assert.equal(p2pStatus(deal({ ...paid, my_leg: "payment", attempts: [attempt("confirming", "payout")] })).key, "payout_finalizing");
+  assert.equal(p2pStatus(deal({ ...paid, my_leg: "payment", attempts: [attempt("confirming", "payout")] })).key, "payout_checking");
+  assert.equal(p2pStatus(deal({ ...paid, my_leg: "payment", attempts: [deposited("payout")] })).key, "payout_finalizing");
   assert.equal(p2pStatus(deal({ ...paid, my_leg: "payment", attempts: [attempt("verified", "payout")] })).key, "payout_delivered");
   // A payout routed through a deal temp wallet is verified but the deal keeps
   // settling while the worker forwards it.

@@ -19,7 +19,7 @@ const LOCK_TRADE_BY_ACTOR: &str =
     "SELECT * FROM otc_p2p_trades WHERE id=$1 AND (owner_actor=$2 OR taker_actor=$2) FOR UPDATE";
 const CONFIRM_OWNER: &str = "UPDATE otc_p2p_trades SET owner_confirmed_at=COALESCE(owner_confirmed_at,now()),updated_at=now() WHERE id=$1 RETURNING *";
 const CONFIRM_TAKER: &str = "UPDATE otc_p2p_trades SET taker_confirmed_at=COALESCE(taker_confirmed_at,now()),updated_at=now() WHERE id=$1 RETURNING *";
-const ATTEMPTS_BY_TRADES: &str = "SELECT id,trade_id,kind,state,instructions,reference,temp_wallet_id FROM otc_p2p_attempts WHERE trade_id = ANY($1) ORDER BY created_at";
+const ATTEMPTS_BY_TRADES: &str = "SELECT id,trade_id,kind,state,instructions,reference,temp_wallet_id,deposit_seen_at FROM otc_p2p_attempts WHERE trade_id = ANY($1) ORDER BY created_at";
 const ATTEMPT_BY_KEY: &str =
     "SELECT id,instructions,state FROM otc_p2p_attempts WHERE trade_id=$1 AND kind=$2 AND idempotency_key=$3";
 const FEE_COLLECTED: &str = "SELECT id FROM otc_p2p_fees WHERE trade_id=$1 AND state='collected'";
@@ -56,6 +56,11 @@ const SET_ATTEMPT_REFERENCE: &str =
 const FAIL_ATTEMPT: &str =
     "UPDATE otc_p2p_attempts SET state='failed',updated_at=now() WHERE id=$1";
 const KEEP_CONFIRMING: &str = "UPDATE otc_p2p_attempts SET state='confirming',updated_at=now() WHERE id=$1 AND state='submitted'";
+/// The exact authorized transfer is in a block but the chain has not finalized
+/// it. The recipient already holds the funds, so this is a stronger fact than
+/// the bare `confirming` state kept for an unreadable observer; the first
+/// sighting is pinned and survives later RPC disagreements.
+const MARK_DEPOSIT_SEEN: &str = "UPDATE otc_p2p_attempts SET state=CASE WHEN state IN ('prepared','submitted') THEN 'confirming' ELSE state END,deposit_seen_at=COALESCE(deposit_seen_at,now()),updated_at=now() WHERE id=$1";
 const STALE_TRADES: &str = "SELECT id,offer_id FROM otc_p2p_trades WHERE state='payment_pending' AND pay_by<now() AND NOT EXISTS(SELECT 1 FROM otc_p2p_attempts WHERE trade_id=otc_p2p_trades.id AND kind='payment' AND state='verified')";
 const EXPIRE_TRADE: &str =
     "UPDATE otc_p2p_trades SET state='expired',updated_at=now() WHERE id=$1 AND state='payment_pending'";
@@ -182,16 +187,35 @@ pub(crate) async fn attempts_by_trades(
     Ok(rows
         .iter()
         .map(|row| {
+            let state: String = row.get("state");
+            let deposit_seen_at: Option<DateTime<Utc>> = row.get("deposit_seen_at");
             (
                 row.get::<_, Uuid>("trade_id"),
                 serde_json::json!({"id": row.get::<_, Uuid>("id"), "kind": row.get::<_, String>("kind"),
-                    "state": row.get::<_, String>("state"),
+                    "state": state,
+                    "phase": phase(&state, deposit_seen_at.is_some()),
+                    "deposit_seen_at": deposit_seen_at,
                     "instructions": row.get::<_, Value>("instructions"),
                     "reference": row.get::<_, Option<String>>("reference"),
                     "temp_wallet_id": row.get::<_, Option<Uuid>>("temp_wallet_id")}),
             )
         })
         .collect())
+}
+
+/// Stage of one handoff as the API reports it. `deposit_seen` is set only after
+/// the observer matched the exact authorized transfer in a block the chain has
+/// not finalized yet, which is what makes "funds arrived, waiting for finality"
+/// a server fact instead of a client guess.
+pub(crate) fn phase(state: &str, deposit_seen: bool) -> &'static str {
+    match (state, deposit_seen) {
+        ("submitted", _) => "broadcast",
+        ("confirming", true) => "deposit_seen",
+        ("confirming", false) => "checking",
+        ("verified", _) => "verified",
+        ("failed", _) => "failed",
+        _ => "prepared",
+    }
 }
 
 pub(crate) async fn attempt_by_key(
@@ -513,6 +537,14 @@ pub(crate) async fn keep_confirming(
     Ok(())
 }
 
+pub(crate) async fn mark_deposit_seen(
+    client: &(impl GenericClient + Sync),
+    attempt: &Uuid,
+) -> Result<()> {
+    client.execute(MARK_DEPOSIT_SEEN, &[attempt]).await?;
+    Ok(())
+}
+
 /// Returns `(trade_id, offer_id)` for unpaid trades past `pay_by`.
 pub(crate) async fn stale_trades(
     client: &(impl GenericClient + Sync),
@@ -661,7 +693,22 @@ pub(crate) async fn settle_offer(
 
 #[cfg(test)]
 mod tests {
-    use super::{ATTEMPTS_BY_TRADES, EXPIRED_DELIVERY_TRADES, INSERT_ATTEMPT, SUBMIT_ATTEMPT};
+    use super::{
+        phase, ATTEMPTS_BY_TRADES, EXPIRED_DELIVERY_TRADES, INSERT_ATTEMPT, MARK_DEPOSIT_SEEN,
+        SUBMIT_ATTEMPT,
+    };
+
+    /// A handoff is only reported as "funds arrived" once the observer matched
+    /// the exact transfer in a block; an unreadable reading stays a check.
+    #[test]
+    fn a_deposit_sighting_is_reported_separately_from_a_pending_check() {
+        assert_eq!(phase("confirming", true), "deposit_seen");
+        assert_eq!(phase("confirming", false), "checking");
+        assert_eq!(phase("submitted", false), "broadcast");
+        assert_eq!(phase("prepared", false), "prepared");
+        assert!(MARK_DEPOSIT_SEEN.contains("COALESCE(deposit_seen_at,now())"));
+        assert!(ATTEMPTS_BY_TRADES.contains("deposit_seen_at"));
+    }
 
     #[test]
     fn attempts_carry_the_temporary_wallet_that_receives_the_deposit() {

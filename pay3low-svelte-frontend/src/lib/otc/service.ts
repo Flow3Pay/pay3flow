@@ -18,7 +18,13 @@ export interface Terms {
 }
 export interface Trade { created_at?: string; id: string; rfq_id: string; state: string; terms: Terms; offer: unknown; decision: unknown }
 export interface Rfq { created_at?: string; id: string; direction: Direction; input: string; actor: string; state: string }
-export interface Attempt { id: string; kind: string; state: string; instructions: Instructions; reference: string | null }
+export interface Attempt {
+  id: string; kind: string; state: string; instructions: Instructions; reference: string | null;
+  /** Server-reported stage of this handoff; `deposit_seen` means funds arrived. */
+  phase?: string;
+  /** Set once the exact transfer was matched in a block the chain has not finalized. */
+  deposit_seen_at?: string | null;
+}
 interface Instructions {
   escrow?: boolean; expires_at?: string; trade_id?: string; submit_path?: string; stablecoin?: "USDT" | "USDC";
   leg: { chain: string; sender: string; recipient: string; amount: string; transfer_amount: string };

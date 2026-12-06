@@ -193,7 +193,18 @@ actor's verified wallets. A prepared leg stays locked until it resolves: a secon
 attempt for the same leg conflicts, cancellation is only possible while no
 payment handoff exists, and an unreadable observer reading keeps the attempt in
 `confirming` rather than `failed`, because marking a real payment failed would
-invite a second send.
+invite a second send. Each handoff carries a server-computed `phase`
+(`prepared`, `broadcast`, `checking`, `deposit_seen`, `verified`, `failed`) and
+the deal carries the phase of the leg it is waiting on
+(`payment_prepared`, `payment_broadcast`, `payment_checking`,
+`payment_deposit_seen`, …). `deposit_seen` is written only when the observer has
+matched the exact authorized transfer — the booked sender, token, recipient and
+amount, which for a custodial deal is the temporary wallet and the gross
+amount — in a block the chain has not finalized yet; the first sighting is
+pinned in `otc_p2p_attempts.deposit_seen_at`, so later RPC disagreements cannot
+erase it. That is what the clients render as "funds arrived, waiting for
+finality": a plain `confirming`/`checking` attempt means the transfer is not
+yet matched to a block, and the client never has to guess which one it is.
 
 Public offers retain canonical Ethereum mainnet base terms while storing the
 selected stablecoin receiving network separately. `p2p_ethereum_rpc`

@@ -646,12 +646,17 @@ impl Service {
         let mut deals = Vec::with_capacity(rows.len());
         for row in &rows {
             let id: Uuid = row.get("id");
-            let mut deal = deal_view(&client, row, actor).await?;
-            deal["attempts"] = json!(attempts
-                .iter()
-                .filter(|(trade, _)| *trade == id)
-                .map(|(_, attempt)| attempt.clone())
-                .collect::<Vec<_>>());
+            let mut deal = deal_view_with(
+                &client,
+                row,
+                actor,
+                attempts
+                    .iter()
+                    .filter(|(trade, _)| *trade == id)
+                    .map(|(_, attempt)| attempt.clone())
+                    .collect(),
+            )
+            .await?;
             deal["fee_collected"] = json!(repo::p2p::fee_collected(&client, &id)
                 .await
                 .unwrap_or(false));
@@ -665,7 +670,16 @@ impl Service {
             .await?
             .ok_or(Error::NotFound)?;
         let attempts = self.p2p_attempts(&[id]).await?;
-        let mut deal = deal_view(&client, &row, actor).await?;
+        let mut deal = deal_view_with(
+            &client,
+            &row,
+            actor,
+            attempts
+                .iter()
+                .map(|(_, attempt)| attempt.clone())
+                .collect(),
+        )
+        .await?;
         deal["fee_collected"] = json!(repo::p2p::fee_collected(&client, &id)
             .await
             .unwrap_or(false));
@@ -2155,7 +2169,12 @@ impl Service {
                     tracing::warn!(trade=%id, attempt=%attempt, "otc.p2p.transfer_failed");
                 }
                 Ok(Some(_)) => {
-                    repo::p2p::keep_confirming(&client, &attempt).await?;
+                    // The exact authorized transfer is in a block but the chain
+                    // has not finalized it: the recipient already holds the
+                    // funds, so record the sighting before the wait for
+                    // finality instead of leaving it ambiguous.
+                    repo::p2p::mark_deposit_seen(&client, &attempt).await?;
+                    tracing::debug!(trade=%id, attempt=%attempt, "otc.p2p.deposit_seen");
                 }
                 Ok(None) => {}
                 Err(error) => {
@@ -2608,6 +2627,24 @@ mod route_status_tests {
     }
 
     #[test]
+    fn the_deal_phase_follows_the_observed_leg() {
+        let seen = json!({"kind":"payment","state":"confirming","phase":"deposit_seen"});
+        assert_eq!(
+            deal_phase("payment_pending", &[seen]),
+            "payment_deposit_seen"
+        );
+        let unreadable = json!({"kind":"payment","state":"confirming","phase":"checking"});
+        assert_eq!(
+            deal_phase("payment_pending", &[unreadable]),
+            "payment_checking"
+        );
+        let sent = json!({"kind":"payment","state":"submitted","phase":"broadcast"});
+        assert_eq!(deal_phase("payment_pending", &[sent]), "payment_broadcast");
+        assert_eq!(deal_phase("delivery_pending", &[]), "payout_awaiting");
+        assert_eq!(deal_phase("completed", &[]), "completed");
+    }
+
+    #[test]
     fn provider_bridge_floor_is_reported_as_an_actionable_conflict() {
         let floor = anyhow::anyhow!(
             "minimum swap amount is 0.285629 USDT (1Click bridge limit; 285629 atomic units)"
@@ -2975,6 +3012,21 @@ async fn deal_view(
     row: &Row,
     actor: &str,
 ) -> Result<Value> {
+    let id: Uuid = row.get("id");
+    let attempts = repo::p2p::attempts_by_trades(client, &[id])
+        .await?
+        .into_iter()
+        .map(|(_, attempt)| attempt)
+        .collect();
+    deal_view_with(client, row, actor, attempts).await
+}
+
+async fn deal_view_with(
+    client: &impl deadpool_postgres::GenericClient,
+    row: &Row,
+    actor: &str,
+    attempts: Vec<Value>,
+) -> Result<Value> {
     let body: Value = row.get("body");
     let addresses = ["ever_payer", "ever_payee"]
         .iter()
@@ -2982,10 +3034,28 @@ async fn deal_view(
         .map(str::to_owned)
         .collect::<Vec<_>>();
     let avatars = repo::avatar::avatars_for(client, "everscale", &addresses).await?;
-    Ok(deal(row, actor, &avatars))
+    Ok(deal(row, actor, &avatars, &attempts))
 }
 
-fn deal(row: &Row, actor: &str, avatars: &HashMap<String, String>) -> Value {
+/// The leg the deal is waiting on, as reported by the server. A `_deposit_seen`
+/// stage means the exact authorized transfer is already in a block and the
+/// recipient holds the funds; only finality (or the temp-wallet payout) is left.
+fn deal_phase(state: &str, attempts: &[Value]) -> String {
+    let leg = match state {
+        "payment_pending" => "payment",
+        "delivery_pending" => "payout",
+        _ => return state.to_string(),
+    };
+    let stage = attempts
+        .iter()
+        .rev()
+        .find(|attempt| attempt["kind"].as_str() == Some(leg))
+        .and_then(|attempt| attempt["phase"].as_str())
+        .unwrap_or("awaiting");
+    format!("{leg}_{stage}")
+}
+
+fn deal(row: &Row, actor: &str, avatars: &HashMap<String, String>, attempts: &[Value]) -> Value {
     let body: Value = row.get("body");
     let state: String = row.get("state");
     let created_at: DateTime<Utc> = row.get("created_at");
@@ -3052,10 +3122,13 @@ fn deal(row: &Row, actor: &str, avatars: &HashMap<String, String>) -> Value {
         .cloned()
         .or_else(|| body.get("temp_wallet").cloned().map(|wallet| vec![wallet]))
         .unwrap_or_default();
+    let phase = deal_phase(&state, attempts);
     json!({
         "id": row.get::<_, Uuid>("id"),
         "offer_id": row.get::<_, Uuid>("offer_id"),
         "state": state,
+        "phase": phase,
+        "attempts": attempts,
         "role": if is_owner { "owner" } else { "taker" },
         "counterparty": counterparty,
         "my_leg": my_leg,
