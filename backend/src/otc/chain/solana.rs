@@ -158,6 +158,7 @@ impl Service {
             .json()
             .await?;
         if body.get("error").is_some() || body.get("result").is_none() {
+            tracing::warn!(endpoint, method, body=%body, "otc.chain.solana_rpc_failed");
             return Err(invalid("Solana RPC failed"));
         }
         Ok(body["result"].clone())
