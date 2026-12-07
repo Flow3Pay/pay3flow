@@ -104,12 +104,18 @@ Network aliases and address encodings are normalized before lookup. The server
 stores `created_at` and `updated_at` and rejects unknown networks or invalid
 addresses.
 
+`GET /api/otc/config` exposes `wallet_proof_chains` and
+`wallet_custody_chains`. The frontend intersects these server-computed sets
+before offering a custody preference, rather than treating every connected
+wallet family as proof-capable or every proven address as an eligible receiving
+network.
+
 Custody preferences are limited to OTC stablecoin receiving networks. Wallet
 ownership challenges currently verify Ethereum, Everscale, and configured EVM
 networks with two independent RPC endpoints; non-EVM signature verification
-has not been implemented. The current frontend initiates ownership proof only
-for Ethereum and Everscale, so other network preferences are not yet usable
-through the UI. Missing preference is non-custodial. The saved setting is for
+has not been implemented. The frontend exposes proof-capable networks from
+`wallet_proof_chains` and lets a verified connected wallet read/update its
+preference. Missing preference is non-custodial. The saved setting is for
 subsequent accepted deals; the route choice for an accepted deal must be frozen
 in that deal's terms.
 

@@ -290,6 +290,30 @@ impl Service {
                 .is_some_and(|rpcs| rpcs.len() >= 2)
         })
     }
+    pub(crate) fn wallet_proof_chains(&self) -> Vec<&'static str> {
+        let mut chains = Vec::new();
+        if self.wallet_login_chain_available("ethereum") {
+            chains.push("ethereum");
+        }
+        for chain in [
+            "gnosis",
+            "arbitrum-one",
+            "base",
+            "polygon-pos",
+            "avalanche-c",
+            "bnb-smart-chain",
+            "optimism",
+            "sei",
+        ] {
+            if self.wallet_proof_chain_available(chain) {
+                chains.push(chain);
+            }
+        }
+        if self.wallet_login_chain_available("everscale") {
+            chains.push("everscale");
+        }
+        chains
+    }
     pub(super) async fn verify_ever_key(&self, address: &str, key: &[u8; 32]) -> Result<()> {
         // This exact immutable wallet's address commits to its signing key.
         // Deployment and RPC availability are not prerequisites for identity.

@@ -1,5 +1,6 @@
 import { apiUrl } from "$lib/api";
 import { connectWallet } from "$lib/wallet-session";
+import { chainIdForNetwork } from "$lib/wallet-execution";
 import { evmNetworkFor, p2pEvmNetworkFor, walletNetworkName } from "./network";
 import type { RouteExecution } from "$lib/exchange";
 import { sameWalletAddress } from "$lib/wallet-amount";
@@ -44,9 +45,10 @@ interface Instructions {
   } | null;
   slippage_bps?: number;
 }
-export interface Config { public_offers_available?: boolean; public_offer_directions?: Direction[]; everscale_multisig_available?: boolean; p2p_available?: boolean; ethereum_chain_id?: number; usdt_contract?: string; usdc_contract?: string; usdt_network?: string; p2p_ethereum_chain_id?: number; p2p_usdt_contract?: string; p2p_usdc_contract?: string; p2p_usdt_network?: string; escrow?: import("./escrow").EscrowPolicy | null; enabled: boolean; wallet_login_available?: boolean; wallet_login_chains?: ("ethereum" | "everscale")[]; wallet_verification_days?: number; available: boolean; demo: boolean; desk: string; desk_name: string; ever_resource: string; usdt_resource: string; counterparty_risk: string; support_owner: string }
+export interface Config { public_offers_available?: boolean; public_offer_directions?: Direction[]; everscale_multisig_available?: boolean; p2p_available?: boolean; ethereum_chain_id?: number; usdt_contract?: string; usdc_contract?: string; usdt_network?: string; p2p_ethereum_chain_id?: number; p2p_usdt_contract?: string; p2p_usdc_contract?: string; p2p_usdt_network?: string; escrow?: import("./escrow").EscrowPolicy | null; enabled: boolean; wallet_login_available?: boolean; wallet_login_chains?: ("ethereum" | "everscale")[]; wallet_proof_chains?: string[]; wallet_custody_chains?: string[]; wallet_verification_days?: number; available: boolean; demo: boolean; desk: string; desk_name: string; ever_resource: string; usdt_resource: string; counterparty_risk: string; support_owner: string }
 export type LoginChain = "ethereum" | "everscale";
-export interface VerifiedWallet { chain: LoginChain; address: string; verified_at: string; avatar?: string }
+export interface VerifiedWallet { chain: string; address: string; verified_at: string; avatar?: string }
+export interface WalletCustodyPreference { network: string; address: string; custodial: boolean; created_at: string | null; updated_at: string | null }
 export interface Session { token: string; actor: string; desk: boolean; expires_at: string; signing_wallet: { chain: LoginChain; address: string } | null; wallets: VerifiedWallet[] }
 let evmNetwork = evmNetworkFor(1);
 let p2pNetwork = evmNetworkFor(1);
@@ -63,9 +65,9 @@ export class OtcRequestError extends Error {
 export function isTransientReaderOutage(message: string) {
   return /chain or relay endpoint|network reader is unavailable|Сетевой ридер/i.test(message);
 }
-export async function request<T>(path: string, token = "", body?: unknown, key?: string): Promise<T> {
+export async function request<T>(path: string, token = "", body?: unknown, key?: string, method?: "POST" | "PUT"): Promise<T> {
   const response = await fetch(apiUrl(`/api/otc${path}`), {
-    method: body === undefined ? "GET" : "POST",
+    method: method ?? (body === undefined ? "GET" : "POST"),
     headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body !== undefined ? { "Content-Type": "application/json" } : {}), ...(key ? { "Idempotency-Key": key } : {}) },
     body: body === undefined ? undefined : JSON.stringify(body), cache: "no-store"
   });
@@ -127,14 +129,15 @@ export function rate(terms: Terms): string {
   return decimal((usdt * 1_000_000_000n / ever).toString(), 6);
 }
 interface WalletChallenge { id: string; message: string; everscale_data: string }
-async function walletProof(wallet: Awaited<ReturnType<typeof connectWallet>>, challenge: WalletChallenge) {
+async function walletProof(wallet: Awaited<ReturnType<typeof connectWallet>>, challenge: WalletChallenge, chain: string, expectedEvmChainId?: number) {
   let signature: string, public_key: string | undefined;
   if (wallet.family === "evm") {
-    if (wallet.chainId !== evmNetwork.chainId) throw new Error(`Switch to ${evmNetwork.label}.`);
+    const chainId = expectedEvmChainId ?? chainIdForNetwork(chain);
+    if (chainId === null || chainId === undefined || wallet.chainId !== chainId) throw new Error(`Switch to ${chain}.`);
     const { getWalletClient } = await import("@wagmi/core");
-    const client = await getWalletClient(wallet.config as Parameters<typeof getWalletClient>[0], { chainId: evmNetwork.chainId });
+    const client = await getWalletClient(wallet.config as Parameters<typeof getWalletClient>[0], { chainId });
     signature = await client.signMessage({ account: wallet.address, message: challenge.message });
-  } else if (wallet.family === "everscale") {
+  } else if (wallet.family === "everscale" && chain === "everscale") {
     const state = await wallet.provider.request({ method: "getProviderState" });
     if (state.selectedConnection !== "mainnet" || state.permissions.accountInteraction?.address.toLowerCase() !== wallet.address.toLowerCase()) throw new Error("Wallet account or network changed. Please connect again.");
     public_key = state.permissions.accountInteraction?.publicKey;
@@ -149,7 +152,7 @@ export async function signInWallet(chain: LoginChain, progress: (message: string
   const wallet = await connectWallet(walletNetwork(chain));
   const challenge = await request<WalletChallenge>("/session/challenge", "", { chain, address: wallet.address });
   progress("Confirm sign-in in your wallet…");
-  const proof = await walletProof(wallet, challenge);
+  const proof = await walletProof(wallet, challenge, chain, chain === "ethereum" ? evmNetwork.chainId : undefined);
   progress("Signing in…");
   return request<Session>("/session/proof", "", proof);
 }
@@ -158,9 +161,29 @@ export async function bindWallet(token: string, chain: LoginChain, progress: (me
   const wallet = await connectWallet(walletNetwork(chain));
   const challenge = await request<WalletChallenge>("/wallet/challenge", token, { chain, address: wallet.address });
   progress("Confirm wallet ownership…");
-  const proof = await walletProof(wallet, challenge);
+  const proof = await walletProof(wallet, challenge, chain, chain === "ethereum" ? evmNetwork.chainId : undefined);
   progress("Verifying wallet…");
   return request<{ address: string }>("/wallet/proof", token, proof);
+}
+export async function proveWalletOwnership(token: string, network: string, progress: (message: string) => void = () => {}) {
+  const chainId = network === "ethereum" ? evmNetwork.chainId : chainIdForNetwork(network);
+  if (network !== "everscale" && chainId === null) {
+    throw new Error("Wallet ownership proof is unavailable for this network.");
+  }
+  progress("Connecting wallet…");
+  const wallet = await connectWallet(network === "ethereum" ? walletNetwork("ethereum") : network);
+  const challenge = await request<WalletChallenge>("/wallet/challenge", token, { chain: network, address: wallet.address });
+  progress("Confirm wallet ownership…");
+  const proof = await walletProof(wallet, challenge, network, chainId ?? undefined);
+  progress("Verifying wallet…");
+  return request<{ chain: string; address: string; verified: boolean }>("/wallet/proof", token, proof);
+}
+export async function getWalletCustody(token: string, network: string, address: string): Promise<WalletCustodyPreference> {
+  const query = new URLSearchParams({ network, address });
+  return request(`/wallet/custody?${query}`, token);
+}
+export async function setWalletCustody(token: string, network: string, address: string, custodial: boolean): Promise<WalletCustodyPreference> {
+  return request("/wallet/custody", token, { network, address, custodial }, undefined, "PUT");
 }
 /** Persist a studio image for all wallets verified on this OTC account. */
 export async function setAvatar(token: string, avatar: string) {

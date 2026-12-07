@@ -6,6 +6,8 @@ export type OtcWalletDialog = {
   session: Session | null;
   enabled: boolean;
   chains: WalletChain[];
+  proofChains: string[];
+  custodyChains: string[];
   bound: string[];
   busy: boolean;
   disconnectDisabled: boolean;
@@ -16,7 +18,7 @@ export type OtcWalletDialog = {
   quoteStatus: string;
   onClose: () => void;
   onConnect: (chain: WalletChain) => Promise<void>;
-  onVerify: (chain: WalletChain) => Promise<void>;
+  onVerify: (network: string) => Promise<void>;
   onDisconnect: () => Promise<void>;
   onRequest: () => void;
 };

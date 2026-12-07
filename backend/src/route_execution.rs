@@ -777,25 +777,30 @@ fn canonical_decimal(value: &str) -> Option<String> {
     })
 }
 
+const OTC_WALLET_NETWORKS: &[&str] = &[
+    "ethereum",
+    "gnosis",
+    "arbitrum-one",
+    "base",
+    "polygon-pos",
+    "avalanche-c",
+    "bnb-smart-chain",
+    "optimism",
+    "sei",
+    "near",
+    "tron",
+    "solana",
+    "sui",
+    "ton",
+    "aptos",
+];
+
+pub(crate) fn otc_wallet_networks() -> &'static [&'static str] {
+    OTC_WALLET_NETWORKS
+}
+
 fn supported_wallet_network(network: &str) -> bool {
-    matches!(
-        network,
-        "ethereum"
-            | "gnosis"
-            | "arbitrum-one"
-            | "base"
-            | "polygon-pos"
-            | "avalanche-c"
-            | "bnb-smart-chain"
-            | "optimism"
-            | "sei"
-            | "near"
-            | "tron"
-            | "solana"
-            | "sui"
-            | "ton"
-            | "aptos"
-    )
+    OTC_WALLET_NETWORKS.contains(&network)
 }
 
 fn validate_wallet_address(network: &str, address: &str) -> Result<(), RouteExecutionError> {

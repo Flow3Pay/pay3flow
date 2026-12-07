@@ -4,7 +4,7 @@
   import { otcCopy } from "$lib/otc/copy";
   import type { OtcPreview } from "$lib/share-links";
   import { parseOtcHash } from "$lib/otc/link";
-  import { request, signInWallet, OtcRequestError, bindWallet, sendAttempt, decimal, rate, setOtcNetwork, getBalances, type Config, type Session, type Proposal, type Trade, type Rfq, type Attempt, type Direction, type WalletBalance } from "$lib/otc/service";
+  import { request, signInWallet, OtcRequestError, proveWalletOwnership, sendAttempt, decimal, rate, setOtcNetwork, getBalances, type Config, type Session, type Proposal, type Trade, type Rfq, type Attempt, type Direction, type WalletBalance } from "$lib/otc/service";
   import type { PublicOffer } from "$lib/otc/public-offers";
   import type { P2pDeal } from "$lib/otc/p2p";
   import { exactInput, proposalDirection, terminalStates, completedVolume } from "$lib/otc/terminal";
@@ -67,10 +67,12 @@
   $: if (mounted) otcWalletDialog.set({
     session, bound, busy, error, progress: walletProgress, disconnectDisabled: accountLocked || offersBusy,
     chains: config?.wallet_login_chains ?? ["ethereum", "everscale"],
+    proofChains: config?.wallet_proof_chains ?? config?.wallet_login_chains ?? ["ethereum", "everscale"],
+    custodyChains: config?.wallet_custody_chains ?? [],
     enabled: !!(config?.wallet_login_available ?? config?.enabled), requestingQuote, quoteReady, quoteStatus: quote ? "" : quoteStatus,
     onClose: closeIdentity,
     onConnect: chain => run(() => connectAccount(chain)),
-    onVerify: chain => run(() => verify(chain)),
+    onVerify: network => run(() => verify(network)),
     onDisconnect: () => disconnect().catch(e => { error = e instanceof Error ? e.message : "Disconnect failed"; }),
     onRequest: () => { closeWalletDialog(); void run(rfq); },
   });
@@ -222,10 +224,13 @@
     clearAccount(false); retainSession(current);
     await refresh();
   }
-  async function verify(chain: "ethereum" | "everscale") {
+  async function verify(network: string) {
     if (!session) return;
     const owner = session;
-    await bindWallet(owner.token, chain, message => walletProgress = message);
+    if (!(config?.wallet_proof_chains ?? config?.wallet_login_chains ?? ["ethereum", "everscale"]).includes(network)) {
+      throw new Error("Wallet ownership proof is unavailable for this network.");
+    }
+    await proveWalletOwnership(owner.token, network, message => walletProgress = message);
     if (!mounted || session?.token !== owner.token) return;
     await refresh();
     if (!mounted || session?.token !== owner.token) return;

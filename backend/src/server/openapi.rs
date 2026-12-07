@@ -338,6 +338,25 @@ fn components() -> Value {
         .as_object_mut()
         .expect("OpenAPI schemas must be an object");
     schemas.insert(
+        "OtcConfig".into(),
+        json!({
+            "type": "object",
+            "additionalProperties": true,
+            "properties": {
+                "wallet_proof_chains": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Networks where the OTC service currently accepts wallet ownership proofs. Includes only configured EVM networks with independent RPC endpoints and supported Everscale wallets."
+                },
+                "wallet_custody_chains": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "OTC receiving networks supported by wallet custody preferences."
+                }
+            }
+        }),
+    );
+    schemas.insert(
         "CreateRouteExecution".into(),
         create_route_execution_schema(),
     );
@@ -1019,6 +1038,15 @@ const OPERATIONS: &[Operation] = &[
         false,
     ),
     (
+        "/api/otc/config",
+        "get",
+        "Get OTC configuration",
+        "Return public OTC capabilities. wallet_proof_chains lists configured networks where wallet ownership proofs are supported; wallet_custody_chains lists supported receiving networks.",
+        "OTC",
+        false,
+        false,
+    ),
+    (
         "/api/otc/avatar",
         "post",
         "Save OTC avatar",
@@ -1675,6 +1703,7 @@ fn request_schema(path: &str, method: &str) -> Value {
 
 fn response_schema(path: &str, method: &str) -> Value {
     match (path, method) {
+        ("/api/otc/config", "get") => schema_ref("OtcConfig"),
         ("/api/otc/wallet/challenge", "post") => schema_ref("OtcWalletChallenge"),
         ("/api/otc/wallet/proof", "post") => schema_ref("OtcWalletProof"),
         ("/api/otc/wallet/custody", "get" | "put") => schema_ref("OtcWalletCustodyPreference"),
@@ -1970,6 +1999,21 @@ mod tests {
         assert_eq!(
             put["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
             "#/components/schemas/OtcWalletCustodyPreference"
+        );
+        assert_eq!(
+            document["paths"]["/api/otc/config"]["get"]["responses"]["200"]["content"]
+                ["application/json"]["schema"]["$ref"],
+            "#/components/schemas/OtcConfig"
+        );
+        assert_eq!(
+            document["components"]["schemas"]["OtcConfig"]["properties"]["wallet_proof_chains"]
+                ["type"],
+            "array"
+        );
+        assert_eq!(
+            document["components"]["schemas"]["OtcConfig"]["properties"]["wallet_custody_chains"]
+                ["type"],
+            "array"
         );
     }
 
