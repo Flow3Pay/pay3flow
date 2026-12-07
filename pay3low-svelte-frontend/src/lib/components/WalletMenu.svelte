@@ -22,7 +22,7 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
     { family: "evm", network: "optimism", label: "Optimism", icon: "/icons/assets/optimism.png", keywords: "OP EVM" },
     { family: "evm", network: "polygon-pos", label: "Polygon", icon: "/icons/assets/matic.png", keywords: "POL MATIC EVM" },
     { family: "evm", network: "base", label: "Base", icon: "/icons/assets/base.png", keywords: "Coinbase EVM" },
-    { family: "evm", network: "avalanche-c", label: "Avalanche C-Chain", icon: "/icons/assets/avax.svg", keywords: "AVAX Avalanche EVM" },
+    { family: "evm", network: "avalanche-c", label: "Avalanche C-Chain", icon: "/icons/assets/avax.png", keywords: "AVAX Avalanche EVM" },
     { family: "evm", network: "arbitrum-one", label: "Arbitrum One", icon: "/icons/assets/arbitrum.png", keywords: "ARB EVM" },
     { family: "evm", network: "gnosis", label: "Gnosis", icon: "/icons/assets/gnosis.png", keywords: "GNO xDai EVM" },
     { family: "evm", network: "linea", label: "Linea", icon: "/icons/assets/linea.png", keywords: "EVM" },
