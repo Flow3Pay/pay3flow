@@ -279,7 +279,6 @@ for (const chain of ["ethereum", "everscale"]) test(`OTC ${chain} wallet sign-in
   await expect(dialog.getByRole("searchbox", { name: "Search wallets" })).toBeVisible();
   await expect(dialog.getByText("LF credential", { exact: true })).toHaveCount(0);
   await dialog.getByRole("button", { name: chain === "ethereum" ? "Connect Ethereum wallet" : "Connect Everscale wallet", exact: true }).click();
-  await expect(dialog.getByRole("heading", { name: "Wallet connections", exact: true })).toBeVisible();
   await expect(dialog.getByText("Verified", { exact: true })).toHaveCount(1);
   const other = chain === "ethereum" ? "everscale" : "ethereum";
   await dialog.getByRole("button", { name: other === "ethereum" ? "Verify Ethereum wallet" : "Verify Everscale wallet", exact: true }).click();
@@ -308,7 +307,6 @@ for (const chain of ["ethereum", "everscale"]) test(`rejected ${chain} signature
   const dialog = page.locator("#wallet-connections");
   await dialog.getByRole("button", { name: chain === "ethereum" ? "Connect Ethereum wallet" : "Connect Everscale wallet", exact: true }).click();
   await expect(dialog.getByRole("alert")).toContainText(/rejected/i);
-  await expect(dialog.getByRole("heading", { name: "Wallet connections", exact: true })).toBeVisible();
   expect(f.auth.filter(request => request.path === "/session/proof")).toHaveLength(0);
   expect(await page.evaluate(() => sessionStorage.getItem("pay3flow.otc.session.v1"))).toBeNull();
 });
@@ -352,7 +350,6 @@ test("wallet sign-in remains available when new trading is disabled", async ({ p
   await page.locator("#otc-bridge").getByRole("button", { name: "Request exact quote", exact: true }).click();
   const dialog = page.locator("#wallet-connections");
   await dialog.getByRole("button", { name: "Connect Ethereum wallet", exact: true }).click();
-  await expect(dialog.getByRole("heading", { name: "Wallet connections", exact: true })).toBeVisible();
   await dialog.getByRole("button", { name: "Verify Everscale wallet", exact: true }).click();
   await expect(dialog.getByText("Verified", { exact: true })).toHaveCount(2);
   await expect(dialog.getByRole("button", { name: "Request exact quote", exact: true })).toBeDisabled();
