@@ -374,6 +374,22 @@ impl Service {
                     .evm_agree(net, "eth_getTransactionReceipt", json!([reference]))
                     .await?;
                 if receipt.is_null() {
+                    if let Some(signed) =
+                        repo::temp_wallets::gas_signed(client, trade_id, role).await?
+                    {
+                        if let Err(error) = self.evm_send_raw(net, &signed).await {
+                            repo::temp_wallets::note_gas_broadcast_error(
+                                client,
+                                trade_id,
+                                role,
+                                &error.to_string(),
+                            )
+                            .await?;
+                            tracing::warn!(trade=%trade_id, error=%error, "otc.temp.gas_funding_replay_failed");
+                        }
+                    } else {
+                        return Err(invalid("persisted gas funding transaction is missing"));
+                    }
                     return Ok(false);
                 }
                 if super::chain::number(&receipt["status"])? != 1 {
@@ -393,28 +409,37 @@ impl Service {
                 )?;
                 return Ok(balance >= required);
             }
-            Some((state, _)) if state == "claim" || state == "failed" => return Ok(false),
             _ => {}
         }
         let treasury = self.ensure_treasury(client, chain).await?;
         if !repo::temp_wallets::claim_gas(client, trade_id, role, address).await? {
             return Ok(false);
         }
-        let funded = async {
-            let material = self.treasury_material(&treasury)?;
-            let signed = self
-                .evm_sign_temp_native_transfer(&material, net, address, shortfall)
-                .await?;
-            let reference = super::chain::evm_transaction_hash(&signed);
-            repo::temp_wallets::set_gas_signed(client, trade_id, role, &reference, &signed).await?;
-            self.evm_send_raw(net, &signed).await?;
+        let material = self.treasury_material(&treasury)?;
+        let signed = match self
+            .evm_sign_temp_native_transfer(&material, net, address, shortfall)
+            .await
+        {
+            Ok(signed) => signed,
+            Err(error) => {
+                repo::temp_wallets::note_gas_error(client, trade_id, role, &error.to_string())
+                    .await?;
+                return Err(error);
+            }
+        };
+        let reference = super::chain::evm_transaction_hash(&signed);
+        repo::temp_wallets::set_gas_signed(client, trade_id, role, &reference, &signed).await?;
+        if let Err(error) = self.evm_send_raw(net, &signed).await {
+            repo::temp_wallets::note_gas_broadcast_error(
+                client,
+                trade_id,
+                role,
+                &error.to_string(),
+            )
+            .await?;
+            tracing::warn!(trade=%trade_id, error=%error, "otc.temp.gas_funding_broadcast_failed");
+        } else {
             tracing::info!(trade=%trade_id, treasury=%treasury.address, to=%address, amount=shortfall, reference, "otc.temp.gas_funded");
-            Ok::<(), super::error::Error>(())
-        }
-        .await;
-        if let Err(error) = funded {
-            repo::temp_wallets::note_gas_error(client, trade_id, role, &error.to_string()).await?;
-            return Err(error);
         }
         Ok(false)
     }
@@ -1164,7 +1189,7 @@ impl Service {
         low: u128,
         target: u128,
     ) -> Result<()> {
-        use crate::route_engine::{Amount, Asset, NearQuoteRequest};
+        use crate::route_engine::{Amount, NearQuoteRequest};
 
         let chain_id = super::config::evm_chain_id(chain)
             .ok_or_else(|| invalid("temporary wallet network is not EVM"))?;
@@ -1173,7 +1198,7 @@ impl Service {
             .p2p_evm_rpcs(chain)
             .filter(|e| e.len() >= 2)
             .ok_or_else(|| invalid("two independent EVM endpoints are required"))?;
-        let net = super::chain::EvmNet {
+        let mut net = super::chain::EvmNet {
             rpcs: rpcs.to_vec(),
             chain_id,
             usdt: self.cfg.p2p_usdt().to_string(),
@@ -1201,23 +1226,40 @@ impl Service {
         // Native gas is obtained by swapping USDT for wrapped native tokens via
         // NEAR Intents.  The wrapped token is automatically unwrapped to the
         // treasury address on delivery.
-        let native_symbol = match chain {
-            "polygon-pos" => "WMATIC",
-            "avalanche-c" => "WAVAX",
-            _ => "WETH",
-        };
-        let usdt_asset = Asset::new("USDT", Some("ethereum"))
-            .map_err(|_| invalid("cannot build USDT asset for gas topup"))?;
-        let native_asset = Asset::new(native_symbol, Some(chain))
-            .map_err(|_| invalid("cannot build native asset for gas topup"))?;
+        let (usdt_asset, native_asset) = gas_topup_assets(chain)?;
+        let usdt_token = provider
+            .unique_token_for_asset(&usdt_asset)
+            .await
+            .map_err(|_| super::error::Error::RouteUnavailable)?;
+        let native_token = provider
+            .unique_token_for_asset(&native_asset)
+            .await
+            .map_err(|_| super::error::Error::RouteUnavailable)?;
+        if !usdt_token.symbol.eq_ignore_ascii_case("USDT")
+            || usdt_token.decimals != Some(6)
+            || usdt_token
+                .contract_address
+                .as_deref()
+                .is_none_or(|address| {
+                    crate::route_execution::validate_otc_wallet_address(chain, address).is_err()
+                })
+            || native_token.symbol != native_asset.symbol
+            || native_token.decimals != Some(18)
+        {
+            return Err(super::error::Error::RouteUnavailable);
+        }
+        net.usdt = usdt_token
+            .contract_address
+            .clone()
+            .ok_or(super::error::Error::RouteUnavailable)?;
 
         let target_decimal = amount::decimal(target, 18);
         let quote = provider
             .executable_quote(NearQuoteRequest {
                 from: usdt_asset.clone(),
                 to: native_asset.clone(),
-                origin_asset_id: None,
-                destination_asset_id: None,
+                origin_asset_id: Some(usdt_token.asset_id),
+                destination_asset_id: Some(native_token.asset_id),
                 amount: Amount::new(target_decimal, native_asset)
                     .map_err(|_| invalid("invalid gas topup target amount"))?,
                 recipient: treasury.address.clone(),
@@ -1392,7 +1434,7 @@ impl Service {
             let client = self.pool.get().await?;
             let treasury = self.ensure_treasury(&client, chain).await?;
             let balance = self.solana_native_balance(rpcs, &treasury.address).await?;
-            let required = TokenChain::Solana.gas_reserve().saturating_mul(2); // 1 SOL
+            let required = TokenChain::Solana.gas_reserve().saturating_mul(2); // 0.006 SOL
             if balance < required {
                 return Err(super::error::Error::Conflict(format!(
                     "the {chain} treasury {} holds {} lamports but needs {}; fund it before accepting",
@@ -1410,7 +1452,7 @@ impl Service {
             let client = self.pool.get().await?;
             let treasury = self.ensure_treasury(&client, chain).await?;
             let balance = self.near_native_balance(rpcs, &treasury.address).await?;
-            let required = TokenChain::Near.gas_reserve().saturating_mul(2); // 0.001 NEAR
+            let required = TokenChain::Near.gas_reserve().saturating_mul(2); // 0.0002 NEAR
             if balance < required {
                 return Err(super::error::Error::Conflict(format!(
                     "the {chain} treasury {} holds {} yoctoNEAR but needs {}; fund it before accepting",
@@ -1428,7 +1470,7 @@ impl Service {
             let client = self.pool.get().await?;
             let treasury = self.ensure_treasury(&client, chain).await?;
             let balance = self.ton_native_balance(rpcs, &treasury.address).await?;
-            let required = TokenChain::Ton.gas_reserve().saturating_mul(2); // 0.1 TON
+            let required = TokenChain::Ton.gas_reserve().saturating_mul(2); // 1 TON
             if balance < required {
                 return Err(super::error::Error::Conflict(format!(
                     "the {chain} treasury {} holds {} nanoton but needs {}; fund it before accepting",
@@ -2029,21 +2071,24 @@ impl Service {
         treasury: &repo::temp_wallets::TreasuryWallet,
         address: &str,
         amount: u128,
-    ) -> Result<()> {
+    ) -> Result<(String, Vec<u8>)> {
         if amount == 0 {
-            return Ok(());
+            return Err(invalid("native gas funding amount must be positive"));
         }
         let material = self.treasury_material(treasury)?;
-        let signed = match chain {
+        match chain {
             TokenChain::Solana => {
                 let recent_blockhash = self.solana_recent_blockhash(rpcs).await?;
-                material.sign_sol_transfer(&super::temp_wallet::solana::SolTransfer {
-                    from: base58_32(&treasury.address)?,
-                    to: base58_32(address)?,
-                    lamports: u64::try_from(amount)
-                        .map_err(|_| invalid("SOL gas amount is out of range"))?,
-                    recent_blockhash,
-                })?
+                let signed =
+                    material.sign_sol_transfer(&super::temp_wallet::solana::SolTransfer {
+                        from: base58_32(&treasury.address)?,
+                        to: base58_32(address)?,
+                        lamports: u64::try_from(amount)
+                            .map_err(|_| invalid("SOL gas amount is out of range"))?,
+                        recent_blockhash,
+                    })?;
+                let reference = super::temp_wallet::solana::signature(&signed)?;
+                Ok((reference, signed))
             }
             TokenChain::Near => {
                 let public = material.public_key()?;
@@ -2053,19 +2098,17 @@ impl Service {
                     .await?
                     .saturating_add(1);
                 let block_hash = self.near_recent_block_hash(rpcs).await?;
-                material.sign_near_native_transfer(
-                    &super::temp_wallet::near::NearNativeTransfer {
-                        to: address.to_string(),
-                        amount_yocto: amount,
-                        gas: 30_000_000_000_000,
-                        nonce,
-                        block_hash,
-                    },
-                )?
+                material.sign_near_native_transfer(&super::temp_wallet::near::NearNativeTransfer {
+                    to: address.to_string(),
+                    amount_yocto: amount,
+                    gas: 30_000_000_000_000,
+                    nonce,
+                    block_hash,
+                })
             }
             TokenChain::Ton => {
                 let seqno = self.ton_seqno(rpcs, &treasury.address).await?;
-                material.sign_ton_transfer(&super::temp_wallet::ton::TonTransfer {
+                let signed = material.sign_ton_transfer(&super::temp_wallet::ton::TonTransfer {
                     to: address.to_string(),
                     amount: u64::try_from(amount)
                         .map_err(|_| invalid("TON gas amount is out of range"))?,
@@ -2073,35 +2116,80 @@ impl Service {
                     seqno,
                     now: unix_now(),
                     comment: None,
-                })?
-            }
-        };
-        if chain == TokenChain::Ton {
-            match self.broadcast_token(chain, rpcs, &signed).await {
-                Ok(()) => return Ok(()),
-                Err(error) if error.to_string().contains("exitcode=33") => {
-                    // Some TON wallets expose the last accepted seqno instead of
-                    // the next expected one; retry with the incremented value.
-                    let seqno = self
-                        .ton_seqno(rpcs, &treasury.address)
-                        .await?
-                        .saturating_add(1);
-                    let retry =
-                        material.sign_ton_transfer(&super::temp_wallet::ton::TonTransfer {
-                            to: address.to_string(),
-                            amount: u64::try_from(amount)
-                                .map_err(|_| invalid("TON gas amount is out of range"))?,
-                            jetton_wallet: None,
-                            seqno,
-                            now: unix_now(),
-                            comment: None,
-                        })?;
-                    return self.broadcast_token(chain, rpcs, &retry).await;
-                }
-                Err(error) => return Err(error),
+                })?;
+                let reference = super::temp_wallet::ton::message_hash(&signed)?;
+                Ok((reference, signed))
             }
         }
-        self.broadcast_token(chain, rpcs, &signed).await
+    }
+
+    async fn broadcast_token_gas(
+        &self,
+        client: &deadpool_postgres::Client,
+        trade_id: &uuid::Uuid,
+        role: &str,
+        chain: TokenChain,
+        rpcs: &[String],
+        treasury: &repo::temp_wallets::TreasuryWallet,
+        address: &str,
+        amount: u128,
+        reference: &str,
+        signed: &[u8],
+    ) -> Result<()> {
+        match self.broadcast_token(chain, rpcs, signed).await {
+            Ok(()) => Ok(()),
+            Err(error) if chain == TokenChain::Ton && error.to_string().contains("exitcode=33") => {
+                match self
+                    .ton_message_confirmed(rpcs, reference, &treasury.address)
+                    .await?
+                {
+                    Some(true) => return Ok(()),
+                    Some(false) => {
+                        repo::temp_wallets::note_gas_error(
+                            client,
+                            trade_id,
+                            role,
+                            "TON gas funding transaction failed on chain",
+                        )
+                        .await?;
+                        return Ok(());
+                    }
+                    None => {}
+                }
+                // Some TON endpoints report the previous accepted seqno. Keep
+                // the replacement durable before broadcasting it so a restart
+                // can only replay this exact transfer.
+                let material = self.treasury_material(treasury)?;
+                let seqno = self
+                    .ton_seqno(rpcs, &treasury.address)
+                    .await?
+                    .saturating_add(1);
+                let retry = material.sign_ton_transfer(&super::temp_wallet::ton::TonTransfer {
+                    to: address.to_string(),
+                    amount: u64::try_from(amount)
+                        .map_err(|_| invalid("TON gas amount is out of range"))?,
+                    jetton_wallet: None,
+                    seqno,
+                    now: unix_now(),
+                    comment: None,
+                })?;
+                let retry_reference = super::temp_wallet::ton::message_hash(&retry)?;
+                if !repo::temp_wallets::replace_gas_signed(
+                    client,
+                    trade_id,
+                    role,
+                    reference,
+                    &retry_reference,
+                    &retry,
+                )
+                .await?
+                {
+                    return Ok(());
+                }
+                self.broadcast_token(chain, rpcs, &retry).await
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// Registers a payee with a NEP-141 token so a transfer to it cannot be
@@ -2296,17 +2384,89 @@ impl Service {
         if native >= required {
             return Ok(true);
         }
+        let funding = repo::temp_wallets::gas_funding(client, &row.trade_id, &row.role).await?;
+        if let Some((_, reference)) = funding.as_ref().filter(|(state, _)| state == "submitted") {
+            let reference = reference
+                .as_deref()
+                .ok_or_else(|| invalid("gas funding reference is missing"))?;
+            let treasury = self.ensure_treasury(client, chain.id()).await?;
+            match self
+                .token_confirmed(chain, rpcs, reference, &treasury.address)
+                .await?
+            {
+                Some(true) => return Ok(false),
+                Some(false) => {
+                    repo::temp_wallets::note_gas_error(
+                        client,
+                        &row.trade_id,
+                        &row.role,
+                        "native gas funding transaction failed on chain",
+                    )
+                    .await?;
+                    return Ok(false);
+                }
+                None => {}
+            }
+            let signed = repo::temp_wallets::gas_signed(client, &row.trade_id, &row.role)
+                .await?
+                .ok_or_else(|| invalid("persisted gas funding transaction is missing"))?;
+            if chain == TokenChain::Solana
+                && self
+                    .solana_transaction_expired(
+                        rpcs,
+                        reference,
+                        &super::temp_wallet::solana::recent_blockhash(&signed)?,
+                    )
+                    .await?
+            {
+                repo::temp_wallets::note_gas_error(
+                    client,
+                    &row.trade_id,
+                    &row.role,
+                    "Solana gas funding transaction expired without confirmation",
+                )
+                .await?;
+                return Ok(false);
+            }
+            if let Err(error) = self
+                .broadcast_token_gas(
+                    client,
+                    &row.trade_id,
+                    &row.role,
+                    chain,
+                    rpcs,
+                    &treasury,
+                    &row.address,
+                    required.saturating_sub(native),
+                    reference,
+                    &signed,
+                )
+                .await
+            {
+                repo::temp_wallets::note_gas_broadcast_error(
+                    client,
+                    &row.trade_id,
+                    &row.role,
+                    &error.to_string(),
+                )
+                .await?;
+                tracing::warn!(trade=%row.trade_id, chain=chain.id(), error=%error, "otc.temp.token_gas_replay_failed");
+            }
+            return Ok(false);
+        }
+        if !repo::temp_wallets::claim_gas(client, &row.trade_id, &row.role, &row.address).await? {
+            return Ok(false);
+        }
         // Ask the treasury for exactly the missing amount, priced from the chain
         // (Solana rent and ATA creation included), never a fixed constant.
         let shortfall = required.saturating_sub(native);
         let treasury = self.ensure_treasury(client, chain.id()).await?;
-        // One in-flight top-up per deal wallet: the claim survives restarts, so
-        // a slow chain cannot be funded twice a tick.
-        if repo::temp_wallets::claim_gas(client, &row.trade_id, &row.role, &row.address).await? {
-            if let Err(error) = self
-                .token_gas(chain, rpcs, &treasury, &row.address, shortfall)
-                .await
-            {
+        let (reference, signed) = match self
+            .token_gas(chain, rpcs, &treasury, &row.address, shortfall)
+            .await
+        {
+            Ok(signed) => signed,
+            Err(error) => {
                 repo::temp_wallets::note_gas_error(
                     client,
                     &row.trade_id,
@@ -2316,8 +2476,34 @@ impl Service {
                 .await?;
                 return Err(error);
             }
-            tracing::info!(trade=%row.trade_id, chain=chain.id(), required, shortfall, "otc.temp.token_gas_funded");
+        };
+        repo::temp_wallets::set_gas_signed(client, &row.trade_id, &row.role, &reference, &signed)
+            .await?;
+        if let Err(error) = self
+            .broadcast_token_gas(
+                client,
+                &row.trade_id,
+                &row.role,
+                chain,
+                rpcs,
+                &treasury,
+                &row.address,
+                shortfall,
+                &reference,
+                &signed,
+            )
+            .await
+        {
+            repo::temp_wallets::note_gas_broadcast_error(
+                client,
+                &row.trade_id,
+                &row.role,
+                &error.to_string(),
+            )
+            .await?;
+            tracing::warn!(trade=%row.trade_id, chain=chain.id(), error=%error, "otc.temp.token_gas_broadcast_failed");
         }
+        tracing::info!(trade=%row.trade_id, chain=chain.id(), required, shortfall, reference, "otc.temp.token_gas_funding_submitted");
         Ok(false)
     }
 
@@ -2946,10 +3132,26 @@ impl TokenChain {
             Self::Solana => 3_000_000,
             // Lowered gas reserve (~0.0001 NEAR).
             Self::Near => 100_000_000_000_000_000_000,
-            // Lowered gas reserve (~0.0005 TON).
+            // Reserve for a TON wallet/jetton transfer (~0.5 TON).
             Self::Ton => 500_000_000,
         }
     }
+}
+
+fn gas_topup_assets(chain: &str) -> Result<(Asset, Asset)> {
+    if super::config::evm_chain_id(chain).is_none() {
+        return Err(invalid("gas top-up assets require an EVM network"));
+    }
+    let native_symbol = match chain {
+        "polygon-pos" => "WMATIC",
+        "avalanche-c" => "WAVAX",
+        _ => "WETH",
+    };
+    let usdt = Asset::new("USDT", Some(chain))
+        .map_err(|_| invalid("cannot build chain-specific USDT asset for gas top-up"))?;
+    let native = Asset::new(native_symbol, Some(chain))
+        .map_err(|_| invalid("cannot build native asset for gas top-up"))?;
+    Ok((usdt, native))
 }
 
 /// Usual NEP-141 storage cost for one account (0.00125 NEAR).
@@ -3056,7 +3258,7 @@ fn intents_output(status: &NearSwapStatus) -> Option<u128> {
 
 #[cfg(test)]
 mod tests {
-    use super::{fee_split, fee_sweep_required, intents_output, sweep_amount};
+    use super::{fee_split, fee_sweep_required, gas_topup_assets, intents_output, sweep_amount};
     use crate::route_engine::NearSwapStatus;
     use serde_json::json;
 
@@ -3079,6 +3281,21 @@ mod tests {
         assert_eq!(fee_split(30_900_000, 30_000_000).unwrap(), 900_000);
         assert!(fee_split(1_000, 0).is_err());
         assert!(fee_split(1_000, 1_001).is_err());
+    }
+
+    #[test]
+    fn treasury_gas_topups_use_chain_specific_stablecoin_and_native_assets() {
+        for (chain, native) in [
+            ("ethereum", "WETH"),
+            ("base", "WETH"),
+            ("polygon-pos", "WMATIC"),
+            ("avalanche-c", "WAVAX"),
+        ] {
+            let (usdt, gas) = gas_topup_assets(chain).unwrap();
+            assert_eq!(usdt.to_string(), format!("USDT@{chain}"));
+            assert_eq!(gas.to_string(), format!("{native}@{chain}"));
+        }
+        assert!(gas_topup_assets("solana").is_err());
     }
 
     #[test]

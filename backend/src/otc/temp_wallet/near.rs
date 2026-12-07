@@ -68,7 +68,7 @@ impl WalletMaterial {
     pub(crate) fn sign_near_native_transfer(
         &self,
         transfer: &NearNativeTransfer,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<(String, Vec<u8>)> {
         if self.chain() != super::Chain::Near {
             return Err(invalid(
                 "NEAR native transfers require a NEAR temporary wallet",
@@ -108,7 +108,10 @@ impl WalletMaterial {
         );
         let signature = secret.sign(transaction.get_hash());
         let signed = near_api_types::transaction::SignedTransaction::new(signature, transaction);
-        borsh::to_vec(&signed).map_err(|_| invalid("NEAR transaction could not be serialized"))
+        let hash = bs58::encode(signed.transaction.get_hash().0).into_string();
+        let bytes = borsh::to_vec(&signed)
+            .map_err(|_| invalid("NEAR transaction could not be serialized"))?;
+        Ok((hash, bytes))
     }
 }
 
@@ -228,6 +231,24 @@ mod tests {
 
     fn material() -> WalletMaterial {
         WalletMaterial::from_seed(Chain::Near, &[7u8; 32], 0, false).expect("material")
+    }
+
+    #[test]
+    fn native_transfer_returns_its_reference_before_broadcast() {
+        let material = material();
+        let transfer = NearNativeTransfer {
+            to: "alice.near".into(),
+            amount_yocto: 1_000_000_000_000_000_000_000,
+            gas: 30_000_000_000_000,
+            nonce: 7,
+            block_hash: [9u8; 32],
+        };
+        let (reference, bytes) = material.sign_near_native_transfer(&transfer).unwrap();
+        let (again_reference, again_bytes) = material.sign_near_native_transfer(&transfer).unwrap();
+        assert_eq!(reference, again_reference);
+        assert_eq!(bytes, again_bytes);
+        assert!(!reference.is_empty());
+        assert!(!bytes.is_empty());
     }
 
     #[test]

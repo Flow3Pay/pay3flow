@@ -51,6 +51,12 @@ pub(crate) fn signature(signed: &[u8]) -> Result<String> {
         .ok_or_else(|| invalid("signed Solana transaction carries no signature"))
 }
 
+pub(crate) fn recent_blockhash(signed: &[u8]) -> Result<String> {
+    let transaction: Transaction = bincode::deserialize(signed)
+        .map_err(|_| invalid("signed Solana transaction could not be read"))?;
+    Ok(transaction.message.recent_blockhash.to_string())
+}
+
 pub(crate) fn address(public_key: &[u8]) -> Result<String> {
     let bytes: [u8; 32] = public_key
         .try_into()
@@ -189,6 +195,35 @@ mod tests {
 
     fn material() -> WalletMaterial {
         WalletMaterial::from_seed(Chain::Solana, &[7u8; 32], 0, false).expect("material")
+    }
+
+    #[test]
+    fn native_gas_transfer_has_a_stable_reference_before_broadcast() {
+        let material = material();
+        let owner: [u8; 32] = material.public_key().unwrap().try_into().unwrap();
+        let transfer = SolTransfer {
+            from: owner,
+            to: [9u8; 32],
+            lamports: 500_000,
+            recent_blockhash: [5u8; 32],
+        };
+        let signed = material.sign_sol_transfer(&transfer).unwrap();
+        let transaction: Transaction = bincode::deserialize(&signed).unwrap();
+        assert_eq!(transaction.message.instructions.len(), 1);
+        assert_eq!(transaction.message.account_keys[0].to_bytes(), owner);
+        assert!(transaction.signatures[0].verify(
+            transaction.message.account_keys[0].as_ref(),
+            &transaction.message_data(),
+        ));
+        let reference = signature(&signed).unwrap();
+        assert_eq!(
+            recent_blockhash(&signed).unwrap(),
+            Hash::new_from_array([5u8; 32]).to_string()
+        );
+        assert_eq!(
+            reference,
+            signature(&material.sign_sol_transfer(&transfer).unwrap()).unwrap()
+        );
     }
 
     #[test]

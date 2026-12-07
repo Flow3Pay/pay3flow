@@ -226,6 +226,7 @@ mod tests {
             .unwrap();
         let boc = BagOfCells::parse(&bytes).unwrap();
         assert_eq!(boc.num_roots(), 1);
+        assert_eq!(message_hash(&bytes).unwrap().len(), 64);
     }
 
     #[test]

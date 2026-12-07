@@ -499,42 +499,35 @@ their asset to the initial temp address.
 
 | Condition | Action |
 | --- | --- |
-| Treasury native balance ≥ `temp_gas_reserve × 2` | Normal operation |
-| Treasury native balance < **$1 equivalent** | Auto-swap: convert platform USDT/USDC to native gas via NEAR Intents up to **$5 equivalent**; suspend new deal creation until top-up confirms |
-| Treasury native balance = 0 | Block new deals on that network; page the operator; do not attempt a gas top-up from an empty treasury |
+| Treasury native balance ≥ `OTC_TEMP_GAS_LOW_THRESHOLD` | No treasury refill |
+| Treasury native balance < `OTC_TEMP_GAS_LOW_THRESHOLD` | EVM worker requests an exact-output NEAR Intents swap up to `OTC_TEMP_GAS_TARGET` |
+| Treasury native balance < `temp_gas_reserve × 2` | Accept preflight blocks deals until enough native gas is available |
 
-**Auto-swap rule (< $1 → top up to $5):**
+Defaults are `OTC_TEMP_GAS_LOW_THRESHOLD=0.001` and
+`OTC_TEMP_GAS_TARGET=0.005` native units on each EVM network; deployments may
+override them. These are native-token amounts, not USD values.
 
-Before creating any new temp wallet or signing any transfer, the worker checks
-the treasury native balance on the relevant chain. If it is below $1 worth of
-the native token at the current rate:
+When a treasury falls below the low threshold, the worker:
 
-1. Request a NEAR Intents exact-output quote: source = platform USDT/USDC on
-   the same or any cheaper network; destination = native token on the target
-   chain; amount out = $5 equivalent in native gas units.
-2. Sign and submit the deposit from the platform treasury stablecoin wallet.
-3. Wait for `SUCCESS`; credit the native balance.
-4. If Intents returns `FAILED`/`REFUNDED` or no quote is available, fall back
-   to operator alert and suspend deal creation on that chain until the treasury
-   is funded manually.
+1. Resolves the USDT source token and wrapped-native destination token on that
+   same EVM network, including their Intents asset IDs and the source token
+   contract.
+2. Requests an exact-output quote for `OTC_TEMP_GAS_TARGET` native units.
+3. Signs the source-token transfer from that chain's treasury, saving the
+   signed envelope before broadcast, then polls the Intents status.
 
-The $1 low-water and $5 target are product defaults; they can be overridden per
-network via `gas_refill_low_usd` and `gas_refill_target_usd` in config.
-
-> **Not yet implemented.** The persisted gas-funding envelope (`otc_temp_gas`)
-> covers treasury-to-deal-wallet top-up. The auto-swap of stablecoin to native
-> gas via NEAR Intents for the treasury itself is **not implemented**; the
-> operator must fund the treasury gas manually. This section records the
-> intended behavior for the next implementation phase. See the runbook §7 for
-> current operator steps.
+This treasury auto-swap currently applies to EVM networks only and requires
+enough same-network USDT to pay the quote and transaction fee. Operators must
+manually replenish NEAR, Solana and TON treasury native balances. Errors and
+insufficient USDT are logged; keep the runbook's treasury alerts enabled.
 
 **Per-chain top-up minimums** (document next to `eth_gas_reserve` / chain RPCs):
 
 | Network | `temp_gas_reserve` default | Suggested manual top-up batch |
 | --- | --- | --- |
-| Ethereum | 0.001 ETH | ≥ 0.01 ETH |
-| Polygon | 0.01 MATIC | ≥ 1 MATIC |
-| Avalanche C | 0.005 AVAX | ≥ 0.05 AVAX |
+| Ethereum | 0.0003 ETH | ≥ 0.01 ETH |
+| Polygon | 0.0003 MATIC | ≥ 1 MATIC |
+| Avalanche C | 0.0003 AVAX | ≥ 0.05 AVAX |
 
 Add rows as new networks are enabled.
 
@@ -691,7 +684,9 @@ recipient on that network must be configured, and the flag must be on.
   `otc_temp_settlements.ever_state/ever_reference/ever_error/ever_attempts`;
   the trade stays `delivery_pending` until the forward is included.
 - Treasury-to-deal-wallet gas funding is implemented with a persisted signed
-  envelope (`otc_temp_gas`); a retry replays the same transaction. Metrics
+  envelope (`otc_temp_gas`); a retry replays the same transaction. Solana
+  re-signs only after both configured RPCs report an unknown signature and an
+  expired blockhash. Metrics
   expose `pay3flow_otc_custody_gas_funding{state}` and
   `pay3flow_otc_custody_stalled_settlements` for alerting. The alert tick also
   raises a P1 incident per live deal that stalls (`custody:<trade>`) or whose

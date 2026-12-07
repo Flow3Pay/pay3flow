@@ -291,13 +291,26 @@ gas at current market rates.
 Accept preflights the stablecoin and native gas balances and returns a 409
 naming the treasury when it cannot front the payout. The payer's full deposit
 remains on the USD temp and its accumulated balance is swept to treasury. If a
-deal wallet lacks its configured native reserve, the worker funds it from the
-permanent treasury. The signed transfer is stored in `otc_temp_gas` before
-broadcast; an ambiguous RPC response retries the same signed bytes. A failed or
-exhausted gas-funding row is visible in
-`pay3flow_otc_custody_gas_funding{state}`. **The worker does not yet replenish
-the treasury from collected stablecoin fees**, so operators must maintain its
-native gas reserve manually.
+deal wallet lacks its configured native reserve, the worker funds only the
+shortfall from the permanent treasury. For EVM, NEAR, Solana and TON, the
+signed transfer is stored in `otc_temp_gas` before broadcast. A missing
+confirmation or ambiguous RPC response replays the same signed bytes; it does
+not create a second transfer. A confirmed failed transfer is recorded and can
+be signed again on a later tick. A failed or exhausted gas-funding row is
+visible in `pay3flow_otc_custody_gas_funding{state}`.
+
+Non-EVM reserves differ by chain: NEAR and TON use configured native reserves,
+while Solana includes live rent-exempt minimums for the temporary account and
+an associated token account, plus a transaction-fee buffer. If TON reports a
+seqno mismatch, the worker checks the original message and persists any
+replacement envelope before broadcasting it. Solana retries the same signature
+while its recent blockhash remains valid; it only re-signs after both configured
+RPCs report the signature unknown and the blockhash expired. If a deal remains
+`awaiting_payment`, inspect its gas-funding row before considering a manual
+transfer; never manually top up while a submitted transaction is unresolved.
+
+**The worker does not yet replenish the treasury from collected stablecoin
+fees**, so operators must maintain its native gas reserve manually.
 
 **When to top up:** when `pay3flow_otc_treasury_native_balance_usd` drops below
 $5 on any configured chain, top up before the $1 hard-block is reached.
@@ -313,11 +326,11 @@ $5 on any configured chain, top up before the $1 hard-block is reached.
 3. Record the top-up transaction in the ops log with the trade-id if it
    unblocked a specific deal.
 
-**Planned auto-swap (not yet implemented):** when the treasury native balance
-falls below $1, the backend will automatically request a NEAR Intents quote to
-convert platform USDT/USDC to native gas up to $5. Until that is shipped,
-operators must top up manually. See `OTC_TEMP_MULTICHAIN_WALLETS.md §8.1` for
-the intended behavior.
+**Treasury auto-swap:** the worker can request a NEAR Intents quote to convert
+treasury USDT into EVM native gas when the configured low threshold is reached.
+This auto-swap currently applies to EVM treasuries only. Operators must
+manually replenish NEAR, Solana and TON treasuries. See
+`OTC_TEMP_MULTICHAIN_WALLETS.md §8.1` for the intended behavior.
 
 Add the following alert to your Prometheus config alongside the existing
 custody alerts:

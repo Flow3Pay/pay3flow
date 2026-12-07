@@ -191,10 +191,11 @@ impl Service {
             let error = body["error"].as_str().unwrap_or("unknown rejection");
             return Err(invalid(&format!("TON sendBoc rejected: {error}")));
         }
-        Ok(body["result"]["hash"]
+        body["result"]["hash"]
             .as_str()
-            .unwrap_or_default()
-            .to_string())
+            .map(str::to_string)
+            .filter(|hash| !hash.is_empty())
+            .ok_or_else(|| invalid("TON sendBoc response has no message hash"))
     }
 
     async fn toncenter_transaction(&self, endpoint: &str, hash: &str) -> Result<Option<Value>> {
@@ -374,19 +375,22 @@ impl Service {
                 .send()
                 .await
             {
-                Ok(response) => {
-                    if response.status().is_success() {
-                        let body: Value = response.json().await.unwrap_or(Value::Null);
-                        if let Some(hash) = body["hash"]
-                            .as_str()
-                            .or_else(|| body["message_hash"].as_str())
-                        {
-                            return Ok(hash.to_string());
-                        }
-                        // Fall back to computing? Just return ok with empty? Return encoded hash placeholder.
-                        return Ok(String::new());
+                Ok(response) if response.status().is_success() => {
+                    let body: Value = response.json().await?;
+                    if let Some(hash) = body["hash"]
+                        .as_str()
+                        .or_else(|| body["message_hash"].as_str())
+                    {
+                        return Ok(hash.to_string());
                     }
-                    last = Some(invalid("TON sendBoc rejected"));
+                    return Err(invalid("TON sendBoc response has no message hash"));
+                }
+                Ok(response) => {
+                    let status = response.status();
+                    let body = response.text().await.unwrap_or_default();
+                    last = Some(invalid(&format!(
+                        "TON sendBoc rejected with HTTP {status}: {body}"
+                    )));
                 }
                 Err(error) => last = Some(invalid(&format!("TON sendBoc failed: {error}"))),
             }

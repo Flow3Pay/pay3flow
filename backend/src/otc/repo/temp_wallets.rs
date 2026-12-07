@@ -58,8 +58,12 @@ const CLAIM_GAS: &str = "INSERT INTO otc_temp_gas(trade_id,role,address,state) V
 /// The signed envelope is written before broadcast; a retry after an
 /// ambiguous RPC response replays exactly these bytes.
 const SET_GAS_SIGNED: &str = "UPDATE otc_temp_gas SET state='submitted',reference=$3,signed_transaction=$4,last_error=NULL,updated_at=now() WHERE trade_id=$1 AND role=$2 AND state='claim'";
+const REPLACE_GAS_SIGNED: &str = "UPDATE otc_temp_gas SET reference=$4,signed_transaction=$5,last_error=NULL,updated_at=now() WHERE trade_id=$1 AND role=$2 AND state='submitted' AND reference=$3";
 const NOTE_GAS_ERROR: &str = "UPDATE otc_temp_gas SET attempts=attempts+1,state=CASE WHEN attempts+1>=10 THEN 'failed' ELSE 'pending' END,last_error=$3,updated_at=now() WHERE trade_id=$1 AND role=$2";
+const NOTE_GAS_BROADCAST_ERROR: &str = "UPDATE otc_temp_gas SET last_error=$3,updated_at=now() WHERE trade_id=$1 AND role=$2 AND state='submitted'";
 const GAS_FUNDING: &str = "SELECT state,reference FROM otc_temp_gas WHERE trade_id=$1 AND role=$2";
+const GAS_SIGNED: &str =
+    "SELECT signed_transaction FROM otc_temp_gas WHERE trade_id=$1 AND role=$2";
 /// EVER is forwarded to the buyer once both deposits are verified. The USD
 /// payout then waits for `ever_state='paid'`; the buyer receives the asset
 /// before the seller's withheld stablecoin is released.
@@ -533,6 +537,34 @@ pub(crate) async fn set_gas_signed(
     Ok(())
 }
 
+pub(crate) async fn replace_gas_signed(
+    client: &(impl GenericClient + Sync),
+    trade_id: &Uuid,
+    role: &str,
+    previous_reference: &str,
+    reference: &str,
+    signed: &[u8],
+) -> Result<bool> {
+    Ok(client
+        .execute(
+            REPLACE_GAS_SIGNED,
+            &[trade_id, &role, &previous_reference, &reference, &signed],
+        )
+        .await?
+        == 1)
+}
+
+pub(crate) async fn gas_signed(
+    client: &(impl GenericClient + Sync),
+    trade_id: &Uuid,
+    role: &str,
+) -> Result<Option<Vec<u8>>> {
+    Ok(client
+        .query_opt(GAS_SIGNED, &[trade_id, &role])
+        .await?
+        .map(|row| row.get(0)))
+}
+
 pub(crate) async fn note_gas_error(
     client: &(impl GenericClient + Sync),
     trade_id: &Uuid,
@@ -541,6 +573,18 @@ pub(crate) async fn note_gas_error(
 ) -> Result<()> {
     client
         .execute(NOTE_GAS_ERROR, &[trade_id, &role, &error])
+        .await?;
+    Ok(())
+}
+
+pub(crate) async fn note_gas_broadcast_error(
+    client: &(impl GenericClient + Sync),
+    trade_id: &Uuid,
+    role: &str,
+    error: &str,
+) -> Result<()> {
+    client
+        .execute(NOTE_GAS_BROADCAST_ERROR, &[trade_id, &role, &error])
         .await?;
     Ok(())
 }
@@ -749,8 +793,9 @@ pub(crate) async fn delete_role(
 mod tests {
     use super::{
         ATTACH_POOL_SLOT, CLAIM_EVER, CLAIM_GAS, COLUMNS, DELETE_ROLE, DUE_EVER, DUE_SETTLEMENTS,
-        GAS_FUNDING, LOCK_POOL_SLOT, NOTE_ERROR, NOTE_EVER_ERROR, NOTE_GAS_ERROR, REFUNDABLE,
-        RETURN_TO_POOL, SET_EVER_SIGNED, SET_GAS_SIGNED, SET_INTENTS_QUOTE, SET_TREASURY_PAYMENT,
+        GAS_FUNDING, GAS_SIGNED, LOCK_POOL_SLOT, NOTE_ERROR, NOTE_EVER_ERROR,
+        NOTE_GAS_BROADCAST_ERROR, NOTE_GAS_ERROR, REFUNDABLE, REPLACE_GAS_SIGNED, RETURN_TO_POOL,
+        SET_EVER_SIGNED, SET_GAS_SIGNED, SET_INTENTS_QUOTE, SET_TREASURY_PAYMENT,
         STALL_EXPIRED_INTENTS, TREASURY,
     };
 
@@ -815,6 +860,9 @@ mod tests {
         assert!(CLAIM_GAS.contains("state IN ('pending','failed')"));
         assert!(SET_GAS_SIGNED.contains("signed_transaction=$4"));
         assert!(SET_GAS_SIGNED.contains("state='claim'"));
+        assert!(REPLACE_GAS_SIGNED.contains("state='submitted'"));
+        assert!(NOTE_GAS_BROADCAST_ERROR.contains("state='submitted'"));
+        assert!(GAS_SIGNED.contains("SELECT signed_transaction"));
         assert!(NOTE_GAS_ERROR.contains("attempts+1>=10"));
         assert!(GAS_FUNDING.contains("FROM otc_temp_gas"));
     }

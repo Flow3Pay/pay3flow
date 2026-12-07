@@ -363,6 +363,44 @@ impl Service {
         Err(last.unwrap_or_else(|| invalid("Solana signature status read failed")))
     }
 
+    pub(crate) async fn solana_transaction_expired(
+        &self,
+        endpoints: &[String],
+        signature: &str,
+        blockhash: &str,
+    ) -> Result<bool> {
+        if endpoints.len() < 2 {
+            return Err(invalid("two independent Solana endpoints required"));
+        }
+        for endpoint in endpoints.iter().take(2) {
+            let status = self
+                .solana_read(
+                    endpoint,
+                    "getSignatureStatuses",
+                    json!([[signature], {"searchTransactionHistory": true}]),
+                )
+                .await?;
+            if status["value"]
+                .as_array()
+                .and_then(|statuses| statuses.first())
+                .is_some_and(|status| !status.is_null())
+            {
+                return Ok(false);
+            }
+            let validity = self
+                .solana_read(
+                    endpoint,
+                    "isBlockhashValid",
+                    json!([blockhash, {"commitment": "finalized"}]),
+                )
+                .await?;
+            if validity["value"].as_bool() != Some(false) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     pub(crate) async fn solana_evidence(
         &self,
         reference: &str,
