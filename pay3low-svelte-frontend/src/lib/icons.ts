@@ -4,9 +4,9 @@ const JPG_VENUE_ICONS = new Set(["nordstern"]);
 const VENUE_ICON_ALIASES: Record<string, string> = { "1ich": "1inch", lighing: "lifi", verola: "velora", "rate.am": "rate-am" };
 const LOCAL_ASSET_ICONS = new Set([
   "ada", "apt", "atom", "bch", "btc", "dai", "doge", "dot", "fdusd",
-  "link", "ltc", "matic", "near", "ton", "uni", "usdc", "usdt", "xrp",
+  "link", "ltc", "matic", "near", "trx", "uni", "usdc", "usdt", "xrp",
 ]);
-const PNG_ASSET_ICONS = new Set(["10set", "acnon", "ab", "ai", "aave", "aixbt", "aevo", "cro", "sei", "1inch", "0xbtc", "0x0", "stx", "steth", "crv", "cspr", "wbeth", "etc", "usd1", "gusd", "rlusd", "usde", "bgb", "cbbtc", "base", "optimism", "arbitrum", "plasma", "ink", "linea", "gnosis", "sol", "gt", "cfx", "fil", "mx", "wld", "wbtc", "paxg", "neo", "cake", "eth", "wncg", "floki", "iota", "qtum", "twt", "xaut", "trx", "sui", "bnb"]);
+const PNG_ASSET_ICONS = new Set(["10set", "acnon", "ab", "ai", "aave", "aixbt", "aevo", "cro", "sei", "1inch", "0xbtc", "0x0", "stx", "steth", "crv", "cspr", "wbeth", "etc", "usd1", "gusd", "rlusd", "usde", "bgb", "cbbtc", "base", "optimism", "arbitrum", "plasma", "ink", "linea", "gnosis", "sol", "gt", "cfx", "fil", "mx", "wld", "wbtc", "paxg", "neo", "cake", "eth", "wncg", "floki", "iota", "qtum", "twt", "xaut", "sui", "bnb", "ton"]);
 const WEBP_ASSET_ICONS = new Set(["00", "rbc", "xlm"]);
 const LOCAL_FIAT_ICONS = new Set(["amd", "byn", "kzt", "rub", "uah", "usd"]);
 
@@ -63,7 +63,7 @@ export function assetIcon(asset: string): string {
   if (key === "gnk") return "/icons/assets/gnk.jpg";
   if (key === "any") return "/icons/assets/any.svg";
   if (key === "gram") return "/icons/assets/gram.png";
-  if (key === "near") return "/icons/assets/near-investx.png";
+  if (key === "near") return "/icons/assets/near.png";
   if (key === "ever") return "/icons/assets/ever.svg";
   if (key === "avax") return "/icons/assets/avax.svg";
   if (key === "tusd") return "/icons/assets/tusd.svg";
