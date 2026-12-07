@@ -2815,7 +2815,7 @@
 .chartToggle span, .mobileRoutesToggle span { transform: rotate(90deg); }
 .chartToggleOpen span, .mobileRoutesToggleOpen span { transform: rotate(-90deg); }
 .routesToggleOpen span { transform: rotate(180deg); }
-.activityReveal { width: 100%; min-height: 176px; flex: 1 1 auto; overflow: visible; }
+  .activityReveal, .chartToggle { display: none !important; }
 .activityReveal :global(.activityCard) { height: 100%; }
 @media (max-width: 980px) { .workspace { --workspace-gap: 22px; gap: 0; } .routesReveal { margin-top: 18px; } .workspace.routesCollapsed .converterStack { transform: none; } .activityReveal { display: none; } .routesToggle, .chartToggle { display: none; } .mobileRoutesToggle { display: grid; } }
 @media (prefers-reduced-motion: reduce) { .converterStack, .chartToggle span, .routesToggle span, .mobileRoutesToggle span { transition: none; } }
