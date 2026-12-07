@@ -104,7 +104,6 @@
       </label>
       <button type="button" class="backButton" on:click={onClose} aria-label={t("Close venue list", {}, $locale)}><kbd>esc</kbd><svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m7 7 10 10m0-10L7 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" /></svg></button>
     </div>
-    <div class="titleBar"><h2 class="title">{t("Venues in these routes", {}, $locale)}</h2></div>
     <div class="body">
       <div class="methods" role="listbox" aria-label={t("Platforms", {}, $locale)} on:scroll={() => closeDetail()}>
         {#each listed as venue (venue.id)}
@@ -130,7 +129,6 @@
               iconUrl={venue.iconUrl}
               initials={venue.label.slice(0, 2).toUpperCase()}
               color="var(--color-panel)"
-              category={t("Platforms", {}, $locale)}
               meta={status ? `${routes} ${routeNoun(routes, $locale)} · ${speed(status.average_response_ms)}` : `${routes} ${routeNoun(routes, $locale)}`}
               selected={selectedVenueId === venue.id.toLowerCase()}
               ariaLabel={t("Show {venue} routes", { venue: venue.label }, $locale)}
