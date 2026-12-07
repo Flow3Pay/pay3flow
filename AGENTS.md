@@ -4,18 +4,11 @@ Task-specific guidance lives in [`docs/agents/`](docs/agents/README.md). Read
 only the guide relevant to the task at hand. For Telegram channel posts, follow
 [`docs/agents/telegram-posting.md`](docs/agents/telegram-posting.md).
 
-## Напоминание (6 декабря 2026)
+## План OTC и подключения кошельков
 
-Пользователь просит на будущее:
-
-- пересмотреть архитектуру NEAR Intents: должен ли Intents переводить деньги сначала на временный кошелёк или сразу получателю.
-
-Сделано 7 декабря 2026: автоматика газа (treasury получает ровно нехватку,
-учтены Solana rent-exempt minimum и создание ATA, TON seqno mismatch) и
-финализация сделки после успешного payout без реплея старой TON-транзакции.
-Подробности: `docs/issues/2026-12-06-solana-gas-reserve.md`. Агент должен
-напомнить пользователю про открытый архитектурный вопрос по NEAR Intents после
-завершения текущей работы.
+Перед работой над custody-маршрутами NEAR Intents, выбором кошельков или
+WalletConnect прочитать
+[`docs/OTC_WALLET_CUSTODY_AND_CONNECTIONS_PLAN.md`](docs/OTC_WALLET_CUSTODY_AND_CONNECTIONS_PLAN.md).
 
 ## Working rules
 
