@@ -364,8 +364,9 @@ pub(super) async fn fixture() -> (Service, tokio::task::JoinHandle<()>, String) 
         .await
         .unwrap()
         .batch_execute(&format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
             include_str!("../../migrations/otc.sql"),
+            include_str!("../../migrations/otc_wallet_custody.sql"),
             include_str!("../../migrations/otc_escrow.sql"),
             include_str!("../../migrations/otc_public_offers.sql"),
             include_str!("../../migrations/otc_p2p.sql"),
@@ -882,6 +883,82 @@ async fn monitoring_zero_traffic_stale_data_and_fee_accounting() {
         .is_err());
     cleanup(service, task).await;
 }
+
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL"]
+async fn wallet_custody_preferences_are_defaulted_and_owner_scoped() {
+    let (service, task, actor) = fixture().await;
+    let network = "ethereum";
+    let address = format!("0x{}", "ab".repeat(20));
+    service
+        .pool
+        .get()
+        .await
+        .unwrap()
+        .execute(
+            "INSERT INTO otc_login_wallets(chain,address,actor) VALUES($1,$2,$3)",
+            &[&network, &address, &actor],
+        )
+        .await
+        .unwrap();
+
+    let preference = service
+        .wallet_custody(
+            &actor,
+            super::custody::WalletCustodyKey {
+                network: "eth".into(),
+                address: address.to_ascii_uppercase().replacen("0X", "0x", 1),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(preference["network"], "ethereum");
+    assert_eq!(preference["address"], address);
+    assert_eq!(preference["custodial"], false);
+    assert!(preference["created_at"].is_null());
+
+    assert!(service
+        .wallet_custody(
+            "another-actor",
+            super::custody::WalletCustodyKey {
+                network: network.into(),
+                address: address.clone(),
+            },
+        )
+        .await
+        .is_err());
+
+    let saved = service
+        .set_wallet_custody(
+            &actor,
+            super::custody::SetWalletCustodyRequest {
+                network: network.into(),
+                address: address.clone(),
+                custodial: true,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(saved["custodial"], true);
+    assert!(!saved["created_at"].is_null());
+    assert!(!saved["updated_at"].is_null());
+
+    let disabled = service
+        .set_wallet_custody(
+            &actor,
+            super::custody::SetWalletCustodyRequest {
+                network: network.into(),
+                address: address.clone(),
+                custodial: false,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(disabled["custodial"], false);
+    assert_eq!(disabled["created_at"], saved["created_at"]);
+
+    cleanup(service, task).await;
+}
 #[tokio::test]
 #[ignore = "requires isolated PostgreSQL"]
 async fn alerts_and_demo_signing_gate() {
@@ -1090,8 +1167,9 @@ async fn p2p_fixture() -> (Service, tokio::task::JoinHandle<()>, String, String)
         .await
         .unwrap()
         .batch_execute(&format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
             include_str!("../../migrations/otc.sql"),
+            include_str!("../../migrations/otc_wallet_custody.sql"),
             include_str!("../../migrations/otc_escrow.sql"),
             include_str!("../../migrations/otc_public_offers.sql"),
             include_str!("../../migrations/otc_p2p.sql"),

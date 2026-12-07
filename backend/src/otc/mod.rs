@@ -11,6 +11,7 @@ mod booking;
 mod chain;
 pub(crate) mod chat;
 mod config;
+mod custody;
 mod error;
 mod escrow;
 mod everwallet;

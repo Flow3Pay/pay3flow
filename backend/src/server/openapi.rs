@@ -54,7 +54,7 @@ fn components() -> Value {
                 "type": "http",
                 "scheme": "bearer",
                 "bearerFormat": "JWT",
-                "description": "JWT returned by `/api/auth/register` or `/api/auth/login`."
+                "description": "JWT returned by `/api/auth/register`, `/api/auth/login`, or an OTC wallet session proof."
             },
             "adminBearerAuth": {
                 "type": "http",
@@ -274,6 +274,17 @@ fn components() -> Value {
             },
             "JsonObject": { "type": "object", "additionalProperties": true },
             "JsonResponse": { "type": "object", "additionalProperties": true },
+            "OtcWalletCustodyPreference": {
+                "type": "object",
+                "required": ["network", "address", "custodial", "created_at", "updated_at"],
+                "properties": {
+                    "network": { "type": "string", "description": "Canonical OTC wallet network id." },
+                    "address": { "type": "string", "description": "Canonical wallet address whose ownership was proven for this OTC account." },
+                    "custodial": { "type": "boolean", "description": "Whether cross-network Intents delivery should pass through an output temporary wallet." },
+                    "created_at": { "type": "string", "format": "date-time", "nullable": true },
+                    "updated_at": { "type": "string", "format": "date-time", "nullable": true }
+                }
+            },
             "Error": {
                 "type": "object",
                 "properties": {
@@ -978,6 +989,24 @@ const OPERATIONS: &[Operation] = &[
         true,
     ),
     (
+        "/api/otc/wallet/custody",
+        "get",
+        "Read wallet custody preference",
+        "Return the preference for a network/address that has been proven and attached to the authenticated OTC account. An unconfigured preference returns custodial=false. Requires the OTC bearer token.",
+        "OTC",
+        false,
+        true,
+    ),
+    (
+        "/api/otc/wallet/custody",
+        "put",
+        "Set wallet custody preference",
+        "Update the preference only for a network/address that has been proven and attached to the authenticated OTC account. Requires the OTC bearer token; client-supplied ownership is not accepted as proof.",
+        "OTC",
+        true,
+        true,
+    ),
+    (
         "/api/p2p/search",
         "get",
         "Search P2P offers",
@@ -1541,6 +1570,13 @@ fn array_schema(name: &str) -> Value {
 }
 
 fn request_schema(path: &str, method: &str) -> Value {
+    if path == "/api/otc/wallet/custody" && method == "put" {
+        return json!({"type":"object", "additionalProperties":false, "required":["network","address","custodial"], "properties":{
+            "network":{"type":"string","minLength":1,"maxLength":64,"description":"Supported OTC network id; aliases are canonicalized."},
+            "address":{"type":"string","minLength":1,"maxLength":256,"description":"Wallet address already proven and attached to the authenticated OTC account."},
+            "custodial":{"type":"boolean","description":"When true, use an output temporary wallet for cross-network Intents settlement."}
+        }});
+    }
     if path == "/api/otc/avatar" && method == "post" {
         return json!({"type":"object", "additionalProperties":false, "required":["avatar"], "properties":{
             "avatar":{"type":"string", "maxLength":32800, "description":"Self-contained SVG data URI. The decoded image may not exceed 24 KiB and must not contain scripts, foreign objects, embedded images, use elements, event handlers or external references.", "example":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjwvc3ZnPg=="}
@@ -1576,6 +1612,7 @@ fn request_schema(path: &str, method: &str) -> Value {
 
 fn response_schema(path: &str, method: &str) -> Value {
     match (path, method) {
+        ("/api/otc/wallet/custody", "get" | "put") => schema_ref("OtcWalletCustodyPreference"),
         ("/api/auth/register", "post")
         | ("/api/auth/login", "post")
         | ("/api/auth/oauth/{provider}", "post") => schema_ref("AuthToken"),
@@ -1656,6 +1693,16 @@ fn success_response(path: &str, method: &str) -> Value {
 
 fn extra_parameters(path: &str, method: &str) -> Vec<Value> {
     let mut parameters = Vec::new();
+    if path == "/api/otc/wallet/custody" && method == "get" {
+        for name in ["network", "address"] {
+            parameters.push(json!({
+                "name": name,
+                "in": "query",
+                "required": true,
+                "schema": { "type": "string" }
+            }));
+        }
+    }
     if path == "/api/reference-rates" && method == "get" {
         for name in ["from", "to"] {
             parameters.push(json!({"name":name,"in":"query","required":true,"schema":{"type":"string","enum":["AMD","RUB","USD","BYN","UAH","KZT","GEL","EUR"]}}));
@@ -1825,6 +1872,29 @@ mod tests {
             .as_str()
             .is_some_and(|value| !value.is_empty()));
         assert!(document["components"]["schemas"]["NewPayment"].is_object());
+    }
+
+    #[test]
+    fn documents_otc_wallet_custody_contract() {
+        let document = api_document(true);
+        let path = &document["paths"]["/api/otc/wallet/custody"];
+        let get = &path["get"];
+        let put = &path["put"];
+        assert!(get["security"][0]["bearerAuth"].is_array());
+        assert!(put["security"][0]["bearerAuth"].is_array());
+        assert_eq!(get["parameters"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            get["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+            "#/components/schemas/OtcWalletCustodyPreference"
+        );
+        assert_eq!(
+            put["requestBody"]["content"]["application/json"]["schema"]["required"],
+            serde_json::json!(["network", "address", "custodial"])
+        );
+        assert_eq!(
+            put["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+            "#/components/schemas/OtcWalletCustodyPreference"
+        );
     }
 
     #[test]

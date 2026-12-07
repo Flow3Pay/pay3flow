@@ -1,5 +1,6 @@
 use super::{
     booking::{QuoteRequest, RfqRequest},
+    custody::{SetWalletCustodyRequest, WalletCustodyKey},
     error::{invalid, Error, Result},
     operations::IncidentAction,
     p2p::{AcceptOfferRequest, DealPrepareRequest, DealSubmitRequest},
@@ -30,6 +31,10 @@ pub(crate) fn router() -> Router<AppState> {
         .route("/api/otc/session/revoke", post(revoke))
         .route("/api/otc/wallet/challenge", post(challenge))
         .route("/api/otc/wallet/proof", post(prove))
+        .route(
+            "/api/otc/wallet/custody",
+            get(wallet_custody).put(set_wallet_custody),
+        )
         .route("/api/otc/listings", get(listings))
         .route("/api/otc/history", get(history))
         .route(
@@ -171,6 +176,22 @@ async fn prove(
 ) -> Result<Json<Value>> {
     let (id, actor) = state.otc.session(bearer(&headers)?).await?;
     Ok(Json(state.otc.prove(id, &actor, request).await?))
+}
+async fn wallet_custody(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(key): Query<WalletCustodyKey>,
+) -> Result<Json<Value>> {
+    let (_, actor) = state.otc.session(bearer(&headers)?).await?;
+    Ok(Json(state.otc.wallet_custody(&actor, key).await?))
+}
+async fn set_wallet_custody(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<SetWalletCustodyRequest>,
+) -> Result<Json<Value>> {
+    let (_, actor) = state.otc.session(bearer(&headers)?).await?;
+    Ok(Json(state.otc.set_wallet_custody(&actor, request).await?))
 }
 async fn listings(State(state): State<AppState>) -> Result<Json<Value>> {
     Ok(Json(state.otc.listings().await?))

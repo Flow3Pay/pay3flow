@@ -30,6 +30,37 @@ pub(crate) fn address(chain: &str, value: &str) -> Result<String> {
     }
     Ok(value.to_ascii_lowercase())
 }
+
+pub(crate) fn custody_wallet(network: &str, value: &str) -> Result<(String, String)> {
+    let network = crate::route_engine::canonical_network_id(network);
+    if !crate::route_execution::supports_otc_wallet_network(&network) {
+        return Err(invalid("unsupported OTC wallet network"));
+    }
+
+    let address = match network.as_str() {
+        "ethereum" | "gnosis" | "arbitrum-one" | "base" | "polygon-pos" | "avalanche-c"
+        | "bnb-smart-chain" | "optimism" | "sei" => value.to_ascii_lowercase(),
+        "near" => value.to_ascii_lowercase(),
+        "sui" | "aptos" => {
+            let value = value
+                .strip_prefix("0x")
+                .or_else(|| value.strip_prefix("0X"))
+                .unwrap_or(value);
+            format!("0x{}", value.to_ascii_lowercase())
+        }
+        "ton" => {
+            crate::route_execution::validate_otc_wallet_address(&network, value)
+                .map_err(|_| invalid("invalid wallet address or network"))?;
+            super::chain::ton::canonical_address(value)
+                .ok_or_else(|| invalid("invalid wallet address or network"))?
+        }
+        _ => value.to_string(),
+    };
+    crate::route_execution::validate_otc_wallet_address(&network, &address)
+        .map_err(|_| invalid("invalid wallet address or network"))?;
+    Ok((network, address))
+}
+
 pub(crate) fn hex(bytes: &[u8]) -> String {
     crate::core::hex::to_hex(bytes)
 }
@@ -283,5 +314,59 @@ mod tests {
         assert!(address("ethereum", "0x123").is_err());
         assert!(address("everscale", &format!("0:{}", "a".repeat(64))).is_ok());
         assert!(address("tron", "x").is_err());
+    }
+
+    #[test]
+    fn custody_wallets_use_canonical_network_and_address_keys() {
+        let ethereum = format!("0x{}", "AB".repeat(20));
+        assert_eq!(
+            custody_wallet("ETH", &ethereum).unwrap(),
+            ("ethereum".into(), ethereum.to_ascii_lowercase())
+        );
+
+        assert_eq!(
+            custody_wallet("SUI", &format!("0X{}", "AB".repeat(32))).unwrap(),
+            ("sui".into(), format!("0x{}", "ab".repeat(32)))
+        );
+        assert_eq!(
+            custody_wallet("near", "alice.near").unwrap(),
+            ("near".into(), "alice.near".into())
+        );
+
+        let solana_address = bs58::encode([1_u8; 32]).into_string();
+        assert_eq!(
+            custody_wallet("sol", &solana_address).unwrap(),
+            ("solana".into(), solana_address)
+        );
+        assert_eq!(
+            custody_wallet("ton", &format!("0:{}", "AB".repeat(32))).unwrap(),
+            ("ton".into(), format!("0:{}", "ab".repeat(32)))
+        );
+        let mut ton_friendly = vec![0x11, 0];
+        ton_friendly.extend([0xab; 32]);
+        let mut crc = 0_u16;
+        for byte in &ton_friendly {
+            crc ^= u16::from(*byte) << 8;
+            for _ in 0..8 {
+                crc = if crc & 0x8000 != 0 {
+                    (crc << 1) ^ 0x1021
+                } else {
+                    crc << 1
+                };
+            }
+        }
+        ton_friendly.extend(crc.to_be_bytes());
+        let ton_friendly = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(ton_friendly);
+        assert_eq!(
+            custody_wallet("ton", &ton_friendly).unwrap(),
+            ("ton".into(), format!("0:{}", "ab".repeat(32)))
+        );
+    }
+
+    #[test]
+    fn custody_wallet_rejects_unsupported_or_invalid_addresses() {
+        assert!(custody_wallet("everscale", &format!("0:{}", "a".repeat(64))).is_err());
+        assert!(custody_wallet("near", "Alice.near").is_ok());
+        assert!(custody_wallet("sui", "0x1234").is_err());
     }
 }

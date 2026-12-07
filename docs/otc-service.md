@@ -92,6 +92,26 @@ wallet during sign-in never overwrites its custom image. Without a session the
 selection remains local to the browser, and the studio says so instead of
 claiming that counterparties can see it.
 
+### Wallet custody preference
+
+The OTC API stores a separate custody preference for each canonical
+`(network,address)` pair. `GET /api/otc/wallet/custody?network=...&address=...`
+returns `custodial: false` when no preference has been saved. `PUT` to the same
+endpoint accepts `{ "network": "...", "address": "...", "custodial": true }`.
+Both operations require the OTC bearer token and an address already proven and
+attached to that OTC account; a request body alone never establishes ownership.
+Network aliases and address encodings are normalized before lookup. The server
+stores `created_at` and `updated_at` and rejects unknown networks or invalid
+addresses.
+
+The current wallet ownership proof flow supports Ethereum and Everscale only,
+while custody preferences are limited to OTC stablecoin receiving networks.
+Consequently, only Ethereum preferences can currently be used; chain-specific
+proof support is required before other network preferences can be read or
+changed. Missing preference is non-custodial. The saved setting is for
+subsequent accepted deals; the route choice for an accepted deal must be frozen
+in that deal's terms.
+
 The pinned, immutable single-key Broxus EVER Wallet supports ownership proof
 before deployment: the backend reconstructs its StateInit from the public key,
 checks the exact derived workchain-0 address and approved code hash, and verifies

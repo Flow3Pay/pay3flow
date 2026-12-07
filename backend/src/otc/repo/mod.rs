@@ -2,6 +2,7 @@ pub(crate) mod accounting;
 pub(crate) mod avatar;
 pub(crate) mod booking;
 pub(crate) mod chain;
+pub(crate) mod custody;
 pub(crate) mod escrow;
 pub(crate) mod escrow_observer;
 pub(crate) mod federation;
