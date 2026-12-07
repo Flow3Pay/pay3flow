@@ -530,11 +530,11 @@ pub(crate) async fn set_gas_signed(
     role: &str,
     reference: &str,
     signed: &[u8],
-) -> Result<()> {
-    client
+) -> Result<bool> {
+    Ok(client
         .execute(SET_GAS_SIGNED, &[trade_id, &role, &reference, &signed])
-        .await?;
-    Ok(())
+        .await?
+        == 1)
 }
 
 pub(crate) async fn replace_gas_signed(
@@ -896,28 +896,32 @@ mod tests {
 // ---------------------------------------------------------------------------
 
 const INSERT_GAS_TOPUP: &str =
-    "INSERT INTO otc_temp_gas_topups(id,chain,treasury_address) VALUES($1,$2,$3)";
+    "INSERT INTO otc_temp_gas_topups(id,chain,treasury_address) \
+     SELECT $1,$2,$3 \
+     WHERE pg_try_advisory_xact_lock(hashtextextended($2,0)) \
+       AND NOT EXISTS(SELECT 1 FROM otc_temp_gas_topups WHERE chain=$2 AND state NOT IN ('completed','failed'))";
 const ACTIVE_GAS_TOPUP: &str =
     "SELECT id,state,reference,deposit_address,deposit_memo,quote_id,source_units,target_units,intents_started_at,attempts \
      FROM otc_temp_gas_topups \
      WHERE chain=$1 AND state NOT IN ('completed','failed') \
      ORDER BY created_at DESC LIMIT 1";
 const SET_GAS_TOPUP_SUBMITTED: &str =
-    "UPDATE otc_temp_gas_topups SET state='submitted',reference=$2,signed_transaction=$3,last_error=NULL,updated_at=now() \
+    "UPDATE otc_temp_gas_topups SET state='submitted',reference=$2,signed_transaction=$3,deposit_address=$4,deposit_memo=$5,quote_id=$6,source_units=$7,target_units=$8,last_error=NULL,updated_at=now() \
      WHERE id=$1 AND state='claim'";
 const SET_GAS_TOPUP_INTENTS: &str = "UPDATE otc_temp_gas_topups \
-     SET state='intents_submitted',deposit_address=$2,deposit_memo=$3,quote_id=$4,\
-         source_units=$5,target_units=$6,intents_started_at=now(),last_error=NULL,updated_at=now() \
-     WHERE id=$1 AND state IN ('claim','submitted')";
+     SET state='intents_submitted',intents_started_at=now(),last_error=NULL,updated_at=now() \
+     WHERE id=$1 AND state='submitted'";
 const SET_GAS_TOPUP_COMPLETED: &str =
     "UPDATE otc_temp_gas_topups SET state='completed',last_error=NULL,updated_at=now() WHERE id=$1";
+const FAIL_GAS_TOPUP: &str =
+    "UPDATE otc_temp_gas_topups SET state='failed',last_error=$2,updated_at=now() WHERE id=$1 AND state='submitted'";
 const NOTE_GAS_TOPUP_ERROR: &str = "UPDATE otc_temp_gas_topups \
      SET attempts=attempts+1,last_error=$2,\
          state=CASE WHEN attempts+1>=10 THEN 'failed' ELSE state END,updated_at=now() \
      WHERE id=$1";
 const STALL_EXPIRED_GAS_TOPUP: &str =
     "UPDATE otc_temp_gas_topups \
-     SET state='failed',last_error='NEAR Intents status remained pending for over 2 hours',updated_at=now() \
+     SET state='stalled',last_error='NEAR Intents status remained pending for over 2 hours; operator review required',updated_at=now() \
      WHERE id=$1 AND state='intents_submitted' AND intents_started_at < now()-interval '2 hours'";
 const GET_TOPUP_SIGNED: &str = "SELECT signed_transaction FROM otc_temp_gas_topups WHERE id=$1";
 
@@ -940,11 +944,11 @@ pub(crate) async fn insert_gas_topup(
     id: &Uuid,
     chain: &str,
     treasury_address: &str,
-) -> Result<()> {
-    client
+) -> Result<bool> {
+    Ok(client
         .execute(INSERT_GAS_TOPUP, &[id, &chain, &treasury_address])
-        .await?;
-    Ok(())
+        .await?
+        == 1)
 }
 
 pub(crate) async fn active_gas_topup(
@@ -973,27 +977,19 @@ pub(crate) async fn set_gas_topup_submitted(
     id: &Uuid,
     reference: &str,
     signed: &[u8],
-) -> Result<()> {
-    client
-        .execute(SET_GAS_TOPUP_SUBMITTED, &[id, &reference, &signed])
-        .await?;
-    Ok(())
-}
-
-pub(crate) async fn set_gas_topup_intents(
-    client: &(impl GenericClient + Sync),
-    id: &Uuid,
     deposit_address: &str,
     deposit_memo: Option<&str>,
     quote_id: &str,
     source_units: &str,
     target_units: &str,
-) -> Result<()> {
-    client
+) -> Result<bool> {
+    Ok(client
         .execute(
-            SET_GAS_TOPUP_INTENTS,
+            SET_GAS_TOPUP_SUBMITTED,
             &[
                 id,
+                &reference,
+                &signed,
                 &deposit_address,
                 &deposit_memo,
                 &quote_id,
@@ -1001,7 +997,24 @@ pub(crate) async fn set_gas_topup_intents(
                 &target_units,
             ],
         )
-        .await?;
+        .await?
+        == 1)
+}
+
+pub(crate) async fn set_gas_topup_intents(
+    client: &(impl GenericClient + Sync),
+    id: &Uuid,
+) -> Result<()> {
+    client.execute(SET_GAS_TOPUP_INTENTS, &[id]).await?;
+    Ok(())
+}
+
+pub(crate) async fn fail_gas_topup(
+    client: &(impl GenericClient + Sync),
+    id: &Uuid,
+    error: &str,
+) -> Result<()> {
+    client.execute(FAIL_GAS_TOPUP, &[id, &error]).await?;
     Ok(())
 }
 
@@ -1044,18 +1057,27 @@ pub(crate) async fn gas_topup_signed(
 #[cfg(test)]
 mod topup_tests {
     use super::{
-        ACTIVE_GAS_TOPUP, INSERT_GAS_TOPUP, NOTE_GAS_TOPUP_ERROR, SET_GAS_TOPUP_COMPLETED,
-        SET_GAS_TOPUP_INTENTS, SET_GAS_TOPUP_SUBMITTED, STALL_EXPIRED_GAS_TOPUP,
+        ACTIVE_GAS_TOPUP, FAIL_GAS_TOPUP, INSERT_GAS_TOPUP, NOTE_GAS_TOPUP_ERROR,
+        SET_GAS_TOPUP_COMPLETED, SET_GAS_TOPUP_INTENTS, SET_GAS_TOPUP_SUBMITTED,
+        STALL_EXPIRED_GAS_TOPUP,
     };
 
     #[test]
     fn gas_topup_state_machine_queries_are_consistent() {
         assert!(INSERT_GAS_TOPUP.contains("otc_temp_gas_topups"));
+        assert!(INSERT_GAS_TOPUP.contains("pg_try_advisory_xact_lock"));
+        assert!(INSERT_GAS_TOPUP.contains("state NOT IN ('completed','failed')"));
         assert!(ACTIVE_GAS_TOPUP.contains("state NOT IN ('completed','failed')"));
         assert!(SET_GAS_TOPUP_SUBMITTED.contains("state='submitted'"));
+        assert!(SET_GAS_TOPUP_SUBMITTED.contains("deposit_address=$4"));
+        assert!(SET_GAS_TOPUP_SUBMITTED.contains("quote_id=$6"));
         assert!(SET_GAS_TOPUP_INTENTS.contains("intents_started_at=now()"));
+        assert!(SET_GAS_TOPUP_INTENTS.contains("state='submitted'"));
         assert!(SET_GAS_TOPUP_COMPLETED.contains("state='completed'"));
+        assert!(FAIL_GAS_TOPUP.contains("state='failed'"));
         assert!(NOTE_GAS_TOPUP_ERROR.contains("attempts+1>=10"));
+        assert!(STALL_EXPIRED_GAS_TOPUP.contains("state='stalled'"));
         assert!(STALL_EXPIRED_GAS_TOPUP.contains("2 hours"));
+        assert!(include_str!("../../../migrations/otc_temp_gas_topup.sql").contains("'stalled'"));
     }
 }

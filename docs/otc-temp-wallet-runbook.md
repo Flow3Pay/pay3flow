@@ -299,6 +299,27 @@ not create a second transfer. A confirmed failed transfer is recorded and can
 be signed again on a later tick. A failed or exhausted gas-funding row is
 visible in `pay3flow_otc_custody_gas_funding{state}`.
 
+For EVM treasury auto-swaps, the signed USDT transfer and the NEAR Intents
+deposit/quote details are persisted together before broadcast. Active top-ups
+are reconciled even if the treasury balance has since recovered above the low
+threshold. Check for legacy or unresolved rows with:
+
+```sql
+SELECT id, chain, state, reference, quote_id, deposit_address, source_units,
+       target_units, created_at, updated_at, last_error
+FROM otc_temp_gas_topups
+WHERE state NOT IN ('completed', 'failed')
+ORDER BY chain, created_at;
+```
+
+An active `submitted` row without `quote_id` or `deposit_address` predates
+durable quote persistence and requires operator reconciliation. Do not manually
+retry its USDT transfer or mark it completed until the transaction receipt and
+Intents deposit/status have been correlated.
+An Intents top-up that remains pending for two hours becomes `stalled` and
+continues to block another top-up on that chain; the timeout is an operator
+review cutoff, not proof the swap cannot settle.
+
 Non-EVM reserves differ by chain: NEAR and TON use configured native reserves,
 while Solana includes live rent-exempt minimums for the temporary account and
 an associated token account, plus a transaction-fee buffer. If TON reports a
@@ -308,6 +329,8 @@ while its recent blockhash remains valid; it only re-signs after both configured
 RPCs report the signature unknown and the blockhash expired. If a deal remains
 `awaiting_payment`, inspect its gas-funding row before considering a manual
 transfer; never manually top up while a submitted transaction is unresolved.
+If Solana rent RPC reads fail, settlement now surfaces the error and retries
+instead of substituting a stale rent estimate.
 
 **The worker does not yet replenish the treasury from collected stablecoin
 fees**, so operators must maintain its native gas reserve manually.

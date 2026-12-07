@@ -428,7 +428,9 @@ impl Service {
             }
         };
         let reference = super::chain::evm_transaction_hash(&signed);
-        repo::temp_wallets::set_gas_signed(client, trade_id, role, &reference, &signed).await?;
+        if !repo::temp_wallets::set_gas_signed(client, trade_id, role, &reference, &signed).await? {
+            return Ok(false);
+        }
         if let Err(error) = self.evm_send_raw(net, &signed).await {
             repo::temp_wallets::note_gas_broadcast_error(
                 client,
@@ -1207,6 +1209,14 @@ impl Service {
         let client = self.pool.get().await?;
         let treasury = self.ensure_treasury(&client, chain).await?;
 
+        // An in-flight top-up must be reconciled even if the native balance
+        // recovered while its chain or Intents confirmation was delayed.
+        if let Some(row) = repo::temp_wallets::active_gas_topup(&client, chain).await? {
+            return self
+                .resume_gas_topup(&row, &treasury, chain, &net, provider)
+                .await;
+        }
+
         let balance = super::chain::number(
             &self
                 .evm_agree(&net, "eth_getBalance", json!([treasury.address, "latest"]))
@@ -1214,13 +1224,6 @@ impl Service {
         )?;
         if balance >= low {
             return Ok(());
-        }
-
-        // Resume an existing active topup if one is in progress.
-        if let Some(row) = repo::temp_wallets::active_gas_topup(&client, chain).await? {
-            return self
-                .resume_gas_topup(&row, &treasury, chain, &net, provider)
-                .await;
         }
 
         // Native gas is obtained by swapping USDT for wrapped native tokens via
@@ -1300,7 +1303,11 @@ impl Service {
         // Persist the row before signing so a crash after signing cannot lose
         // the reference entirely.
         let topup_id = uuid::Uuid::new_v4();
-        repo::temp_wallets::insert_gas_topup(&client, &topup_id, chain, &treasury.address).await?;
+        if !repo::temp_wallets::insert_gas_topup(&client, &topup_id, chain, &treasury.address)
+            .await?
+        {
+            return Ok(());
+        }
 
         let material = self.treasury_material(&treasury)?;
         let signed = self
@@ -1308,20 +1315,22 @@ impl Service {
             .await?;
         let reference = super::chain::evm_transaction_hash(&signed);
 
-        repo::temp_wallets::set_gas_topup_submitted(&client, &topup_id, &reference, &signed)
-            .await?;
-        self.evm_send_raw(&net, &signed).await?;
-
-        repo::temp_wallets::set_gas_topup_intents(
+        if !repo::temp_wallets::set_gas_topup_submitted(
             &client,
             &topup_id,
+            &reference,
+            &signed,
             deposit,
             memo.as_deref(),
             &quote.quote_id,
             &source_units.to_string(),
             &target.to_string(),
         )
-        .await?;
+        .await?
+        {
+            return Ok(());
+        }
+        self.evm_send_raw(&net, &signed).await?;
 
         tracing::info!(
             chain,
@@ -1355,24 +1364,54 @@ impl Service {
                 .await?;
             }
             "submitted" => {
-                // Re-broadcast the persisted envelope in case the first send
-                // was lost.
-                if let Some(raw) = repo::temp_wallets::gas_topup_signed(&client, &row.id).await? {
-                    self.evm_send_raw(net, &raw).await?;
+                // Older rows can predate durable quote metadata; do not send
+                // an untraceable deposit again without operator reconciliation.
+                if row.deposit_address.as_deref().is_none_or(str::is_empty)
+                    || row.quote_id.as_deref().is_none_or(str::is_empty)
+                    || row.source_units.as_deref().is_none_or(str::is_empty)
+                    || row.target_units.as_deref().is_none_or(str::is_empty)
+                {
+                    tracing::error!(
+                        chain,
+                        topup = %row.id,
+                        "otc.temp.gas_topup_missing_intents_metadata"
+                    );
+                    return Ok(());
                 }
-                // If we also have Intents metadata already, advance the state.
-                if row.deposit_address.is_some() && row.quote_id.is_some() {
-                    repo::temp_wallets::set_gas_topup_intents(
+                let reference = row
+                    .reference
+                    .as_deref()
+                    .ok_or_else(|| invalid("gas top-up transaction reference is missing"))?;
+                let receipt = self
+                    .evm_agree(net, "eth_getTransactionReceipt", json!([reference]))
+                    .await?;
+                if receipt.is_null() {
+                    if let Some(raw) =
+                        repo::temp_wallets::gas_topup_signed(&client, &row.id).await?
+                    {
+                        if let Err(error) = self.evm_send_raw(net, &raw).await {
+                            tracing::warn!(
+                                chain,
+                                topup = %row.id,
+                                error = %error,
+                                "otc.temp.gas_topup_replay_failed"
+                            );
+                        }
+                    } else {
+                        return Err(invalid("persisted gas top-up transaction is missing"));
+                    }
+                    return Ok(());
+                }
+                if super::chain::number(&receipt["status"])? != 1 {
+                    repo::temp_wallets::fail_gas_topup(
                         &client,
                         &row.id,
-                        row.deposit_address.as_deref().unwrap_or(""),
-                        row.deposit_memo.as_deref(),
-                        row.quote_id.as_deref().unwrap_or(""),
-                        row.source_units.as_deref().unwrap_or(""),
-                        row.target_units.as_deref().unwrap_or(""),
+                        "USDT transfer to NEAR Intents reverted on chain",
                     )
                     .await?;
+                    return Ok(());
                 }
+                repo::temp_wallets::set_gas_topup_intents(&client, &row.id).await?;
             }
             "intents_submitted" => {
                 // Expire rows that have been pending for over two hours.
@@ -2477,8 +2516,17 @@ impl Service {
                 return Err(error);
             }
         };
-        repo::temp_wallets::set_gas_signed(client, &row.trade_id, &row.role, &reference, &signed)
-            .await?;
+        if !repo::temp_wallets::set_gas_signed(
+            client,
+            &row.trade_id,
+            &row.role,
+            &reference,
+            &signed,
+        )
+        .await?
+        {
+            return Ok(false);
+        }
         if let Err(error) = self
             .broadcast_token_gas(
                 client,
@@ -2516,14 +2564,10 @@ impl Service {
         if chain != TokenChain::Solana {
             return Ok(reserve);
         }
-        let account_rent = self
-            .solana_rent_exempt(rpcs, 0)
-            .await
-            .unwrap_or(SOLANA_ACCOUNT_RENT_FALLBACK);
+        let account_rent = self.solana_rent_exempt(rpcs, 0).await?;
         let ata_rent = self
             .solana_rent_exempt(rpcs, SOLANA_TOKEN_ACCOUNT_BYTES)
-            .await
-            .unwrap_or(SOLANA_TOKEN_ACCOUNT_RENT_FALLBACK);
+            .await?;
         Ok(account_rent
             .saturating_add(ata_rent)
             .saturating_add(SOLANA_FEE_BUFFER_LAMPORTS)
@@ -3161,12 +3205,6 @@ const NEAR_STORAGE_DEPOSIT_YOCTO: u128 = 1_250_000_000_000_000_000_000;
 /// creates the associated token account of a payout recipient or Intents
 /// deposit address.
 const SOLANA_TOKEN_ACCOUNT_BYTES: usize = 165;
-/// Rent-exempt minimum of a wallet account (~0.00089 SOL) used when the RPC
-/// cannot price it.
-const SOLANA_ACCOUNT_RENT_FALLBACK: u128 = 890_880;
-/// Rent-exempt minimum of a token account (~0.00204 SOL) used when the RPC
-/// cannot price it.
-const SOLANA_TOKEN_ACCOUNT_RENT_FALLBACK: u128 = 2_039_280;
 /// Signature fee plus headroom for the payout's compute budget.
 const SOLANA_FEE_BUFFER_LAMPORTS: u128 = 10_000;
 

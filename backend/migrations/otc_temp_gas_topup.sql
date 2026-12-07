@@ -10,7 +10,7 @@ CREATE TABLE IF NOT EXISTS otc_temp_gas_topups (
  chain TEXT NOT NULL,
  treasury_address TEXT NOT NULL,
  state TEXT NOT NULL DEFAULT 'claim'
-   CHECK(state IN ('claim','submitted','intents_submitted','completed','failed')),
+   CHECK(state IN ('claim','submitted','intents_submitted','completed','failed','stalled')),
  -- EVM reference for the USDT->Intents-deposit ERC-20 transfer.
  reference TEXT,
  signed_transaction BYTEA,
@@ -28,6 +28,12 @@ CREATE TABLE IF NOT EXISTS otc_temp_gas_topups (
  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+ALTER TABLE otc_temp_gas_topups
+ DROP CONSTRAINT IF EXISTS otc_temp_gas_topups_state_check;
+ALTER TABLE otc_temp_gas_topups
+ ADD CONSTRAINT otc_temp_gas_topups_state_check
+ CHECK(state IN ('claim','submitted','intents_submitted','completed','failed','stalled'));
 
 -- Fast lookup of the latest active row for each chain.
 CREATE INDEX IF NOT EXISTS otc_temp_gas_topups_due
