@@ -3608,7 +3608,7 @@ source_file = EXCLUDED.source_file,
 updated_at = now();
 
 INSERT INTO banks (name, method_id, display_name, role, country, currency, domain, icon_url, schemes, status, kind, color, initials, popular, bank_fee_percent, p2p_query, currency_group, picker_visible, source_file)
-VALUES ('global-bnb', 'global-bnb', 'BNB', 'both', 'GLOBAL', 'BNB', '', '/icons/assets/bnb.webp', '', 'enabled', 'wallet', '#f3ba2f', 'BNB', false, NULL, 'BNB', NULL, TRUE, 'payment-methods/Providerfile')
+VALUES ('global-bnb', 'global-bnb', 'BNB', 'both', 'GLOBAL', 'BNB', '', '/icons/assets/bnb.png', '', 'enabled', 'wallet', '#f3ba2f', 'BNB', false, NULL, 'BNB', NULL, TRUE, 'payment-methods/Providerfile')
 ON CONFLICT (name) DO UPDATE SET
 method_id = EXCLUDED.method_id,
 display_name = EXCLUDED.display_name,
@@ -4026,7 +4026,7 @@ source_file = EXCLUDED.source_file,
 updated_at = now();
 
 INSERT INTO banks (name, method_id, display_name, role, country, currency, domain, icon_url, schemes, status, kind, color, initials, popular, bank_fee_percent, p2p_query, currency_group, picker_visible, source_file)
-VALUES ('global-avax', 'global-avax', 'Avalanche', 'both', 'GLOBAL', 'AVAX', '', '/icons/assets/avax.webp', '', 'enabled', 'wallet', '#e84142', 'AVAX', false, NULL, 'AVAX', NULL, TRUE, 'payment-methods/Providerfile')
+VALUES ('global-avax', 'global-avax', 'Avalanche', 'both', 'GLOBAL', 'AVAX', '', '/icons/assets/avax.svg', '', 'enabled', 'wallet', '#e84142', 'AVAX', false, NULL, 'AVAX', NULL, TRUE, 'payment-methods/Providerfile')
 ON CONFLICT (name) DO UPDATE SET
 method_id = EXCLUDED.method_id,
 display_name = EXCLUDED.display_name,
