@@ -173,5 +173,5 @@ payment_methods = [
   { id = "global-apt", name = "Aptos", country = "GLOBAL", currency = "APT", kind = "wallet", color = "#111827", initials = "APT", icon_url = "/icons/assets/apt.webp", p2p_query = "APT" },
   { id = "global-atom", name = "Cosmos", country = "GLOBAL", currency = "ATOM", kind = "wallet", color = "#2e3148", initials = "ATOM", icon_url = "/icons/assets/atom.webp", p2p_query = "ATOM" },
   { id = "global-uni", name = "Uniswap", country = "GLOBAL", currency = "UNI", kind = "wallet", color = "#ff007a", initials = "UNI", icon_url = "/icons/assets/uni.webp", p2p_query = "UNI" },
-  { id = "global-sui", name = "Sui", country = "GLOBAL", currency = "SUI", kind = "wallet", color = "#6fbcf0", initials = "SUI", icon_url = "/icons/assets/sui.webp", p2p_query = "SUI" },
+  { id = "global-sui", name = "Sui", country = "GLOBAL", currency = "SUI", kind = "wallet", color = "#6fbcf0", initials = "SUI", icon_url = "/icons/assets/sui.png", p2p_query = "SUI" },
 ]
