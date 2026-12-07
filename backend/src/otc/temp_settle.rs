@@ -628,6 +628,18 @@ impl Service {
                         .await?
                     {
                         None => {
+                            let payee = row.body["usdt_payee"].as_str().unwrap_or_default();
+                            if self
+                                .token_payout_on_chain(chain, rpcs, output_wallet, payee, payout)
+                                .await
+                            {
+                                // The payout already executed; a stale TON
+                                // envelope can only be rejected with
+                                // `exitcode=33`, so finalize instead of retrying.
+                                tracing::info!(trade=%row.trade_id, reference, "otc.temp.token_payout_confirmed_by_history");
+                                self.token_after_paid(&client, row, chain, rpcs).await?;
+                                return Ok(());
+                            }
                             if let Some(raw) = &row.output_signed_transaction {
                                 if let Err(error) = self.broadcast_token(chain, rpcs, raw).await {
                                     tracing::warn!(trade=%row.trade_id, error=%error, "otc.temp.token_payout_replay_failed");
@@ -1706,6 +1718,15 @@ impl Service {
                     .await?
                 {
                     None => {
+                        let payee = row.body["usdt_payee"].as_str().unwrap_or_default();
+                        if self
+                            .token_payout_on_chain(chain, rpcs, &row.address, payee, payout)
+                            .await
+                        {
+                            tracing::info!(trade=%row.trade_id, reference, "otc.temp.token_payout_confirmed_by_history");
+                            self.token_after_paid(&client, row, chain, rpcs).await?;
+                            return Ok(());
+                        }
                         if let Some(signed) = &row.payout_signed_transaction {
                             if let Err(error) = self.broadcast_token(chain, rpcs, signed).await {
                                 tracing::warn!(trade=%row.trade_id, error=%error, "otc.temp.token_payout_replay_failed");
@@ -2228,7 +2249,34 @@ impl Service {
                 self.near_transaction_confirmed(rpcs, reference, owner)
                     .await
             }
-            TokenChain::Ton => self.ton_message_confirmed(rpcs, reference).await,
+            TokenChain::Ton => self.ton_message_confirmed(rpcs, reference, owner).await,
+        }
+    }
+
+    /// True once the payout is provably on chain. TON indexers do not always
+    /// resolve an external message by the hash stored in the settlement row, and
+    /// the chain answers a replay of that stale envelope with `exitcode=33`, so
+    /// the wallet's own jetton transfer history is the confirmation of record.
+    async fn token_payout_on_chain(
+        &self,
+        chain: TokenChain,
+        rpcs: &[String],
+        wallet: &str,
+        payee: &str,
+        payout: u128,
+    ) -> bool {
+        if chain != TokenChain::Ton || payee.is_empty() || payout == 0 {
+            return false;
+        }
+        match self
+            .ton_jetton_payout_seen(rpcs, wallet, payee, payout)
+            .await
+        {
+            Ok(seen) => seen,
+            Err(error) => {
+                tracing::warn!(error=%error, "otc.temp.payout_history_check_failed");
+                false
+            }
         }
     }
 

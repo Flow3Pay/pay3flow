@@ -491,42 +491,160 @@ impl Service {
         .await
     }
 
+    fn ton_address_value(value: &Value) -> Option<&str> {
+        value.as_str().or_else(|| value["address"].as_str())
+    }
+
+    fn tonapi_receipt(transaction: &Value) -> bool {
+        transaction["success"]
+            .as_bool()
+            .or_else(|| {
+                transaction["description"]["aborted"]
+                    .as_bool()
+                    .map(|aborted| !aborted)
+            })
+            .unwrap_or(true)
+    }
+
+    /// Recent transactions of one account, in both endpoint dialects.
+    async fn toncenter_account_transactions(
+        &self,
+        endpoint: &str,
+        owner: &str,
+    ) -> Result<Vec<Value>> {
+        let body: Value = self
+            .http
+            .get(format!("{}/api/v3/transactions", Self::ton_base(endpoint)))
+            .query(&[("account", owner), ("limit", "32")])
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        Ok(body["transactions"].as_array().cloned().unwrap_or_default())
+    }
+
+    async fn tonapi_account_transactions(&self, endpoint: &str, owner: &str) -> Result<Vec<Value>> {
+        let Some(body) = self
+            .ton_get(
+                endpoint,
+                &format!("/v2/accounts/{owner}/transactions?limit=32"),
+            )
+            .await?
+        else {
+            return Ok(Vec::new());
+        };
+        Ok(body["transactions"].as_array().cloned().unwrap_or_default())
+    }
+
+    fn ton_transaction_carries(transaction: &Value, hash: &str) -> bool {
+        transaction["in_msg"]["hash"].as_str() == Some(hash)
+            || transaction["out_msgs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|message| message["hash"].as_str() == Some(hash))
+    }
+
     /// `None` while the message is not indexed yet, otherwise whether the
-    /// wallet transaction that carried it succeeded.
+    /// wallet transaction that carried it succeeded. External messages are also
+    /// matched against the sending wallet's own history, because some indexers
+    /// do not serve them by message hash.
     pub(crate) async fn ton_message_confirmed(
         &self,
         endpoints: &[String],
         hash: &str,
+        owner: &str,
     ) -> Result<Option<bool>> {
         let mut last = None;
+        let mut answered = false;
         for endpoint in endpoints.iter().take(2) {
             if Self::is_toncenter(endpoint) {
                 match self.toncenter_transaction(endpoint, hash).await {
                     Ok(Some(transaction)) => return Ok(Some(Self::toncents_receipt(&transaction))),
-                    Ok(None) => return Ok(None),
-                    Err(error) => {
-                        last = Some(error);
-                        continue;
-                    }
+                    Ok(None) => answered = true,
+                    Err(error) => last = Some(error),
                 }
+                match self.toncenter_account_transactions(endpoint, owner).await {
+                    Ok(transactions) => {
+                        answered = true;
+                        if let Some(transaction) = transactions
+                            .iter()
+                            .find(|transaction| Self::ton_transaction_carries(transaction, hash))
+                        {
+                            return Ok(Some(Self::toncents_receipt(transaction)));
+                        }
+                    }
+                    Err(error) => last = Some(error),
+                }
+                continue;
             }
             match self.ton_transaction(endpoint, hash).await {
-                Ok(Some(transaction)) => {
-                    let success = transaction["success"]
-                        .as_bool()
-                        .or_else(|| {
-                            transaction["description"]["aborted"]
-                                .as_bool()
-                                .map(|aborted| !aborted)
-                        })
-                        .unwrap_or(true);
-                    return Ok(Some(success));
+                Ok(Some(transaction)) => return Ok(Some(Self::tonapi_receipt(&transaction))),
+                Ok(None) => answered = true,
+                Err(error) => last = Some(error),
+            }
+            match self.tonapi_account_transactions(endpoint, owner).await {
+                Ok(transactions) => {
+                    answered = true;
+                    if let Some(transaction) = transactions
+                        .iter()
+                        .find(|transaction| Self::ton_transaction_carries(transaction, hash))
+                    {
+                        return Ok(Some(Self::tonapi_receipt(transaction)));
+                    }
                 }
-                Ok(None) => return Ok(None),
                 Err(error) => last = Some(error),
             }
         }
+        if answered {
+            return Ok(None);
+        }
         Err(last.unwrap_or_else(|| invalid("TON message status read failed")))
+    }
+
+    /// A jetton transfer of at least `amount` to `recipient` in the account's
+    /// recent history. This is the on-chain fact a payout asserts, so a
+    /// confirmed payout can finalize even when the RPC cannot resolve the
+    /// external message by its hash.
+    pub(crate) async fn ton_jetton_payout_seen(
+        &self,
+        endpoints: &[String],
+        owner: &str,
+        recipient: &str,
+        amount: u128,
+    ) -> Result<bool> {
+        let recipient = canonical_address(recipient)
+            .ok_or_else(|| invalid("invalid TON payout recipient address"))?;
+        let mut last = None;
+        for endpoint in endpoints.iter().take(2) {
+            let history = if Self::is_toncenter(endpoint) {
+                self.toncenter_account_transactions(endpoint, owner).await
+            } else {
+                self.tonapi_account_transactions(endpoint, owner).await
+            };
+            match history {
+                Ok(transactions) => {
+                    let seen = transactions.iter().any(|transaction| {
+                        Self::ton_outgoing(transaction, "jetton_transfer").is_some_and(|message| {
+                            Self::ton_address_value(&message["decoded_body"]["destination"])
+                                .and_then(canonical_address)
+                                .as_deref()
+                                == Some(recipient.as_str())
+                                && body_amount(message).is_some_and(|value| value >= amount)
+                        })
+                    });
+                    if seen {
+                        return Ok(true);
+                    }
+                }
+                Err(error) => last = Some(error),
+            }
+        }
+        match last {
+            Some(error) => Err(error),
+            None => Ok(false),
+        }
     }
 
     pub(crate) async fn ton_jetton_wallet(
