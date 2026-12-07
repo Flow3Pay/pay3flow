@@ -133,7 +133,7 @@ impl Service {
         if number(&self.evm_agree(net, "eth_chainId", json!([])).await?)?
             != u128::from(net.chain_id)
         {
-            return Err(invalid("wrong Ethereum network"));
+            return Err(invalid("wrong EVM network"));
         }
         Ok(())
     }

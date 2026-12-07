@@ -285,6 +285,45 @@ fn components() -> Value {
                     "updated_at": { "type": "string", "format": "date-time", "nullable": true }
                 }
             },
+            "OtcWalletChallengeRequest": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["chain", "address"],
+                "properties": {
+                    "chain": { "type": "string", "description": "Canonical OTC wallet network id. EVM chains require two configured independent RPC endpoints for proof verification." },
+                    "address": { "type": "string", "minLength": 1, "maxLength": 256 }
+                }
+            },
+            "OtcWalletChallenge": {
+                "type": "object",
+                "required": ["id", "message", "expires_at"],
+                "properties": {
+                    "id": { "type": "string", "format": "uuid" },
+                    "message": { "type": "string", "description": "Origin- and account-bound, one-use challenge. Signing authorizes no transfer." },
+                    "expires_at": { "type": "string", "format": "date-time" },
+                    "everscale_data": { "type": "string", "description": "Base64-encoded challenge for the EVER Wallet signing method." },
+                    "withSignatureId": { "type": "boolean" }
+                }
+            },
+            "OtcWalletProofRequest": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["challenge_id", "signature"],
+                "properties": {
+                    "challenge_id": { "type": "string", "format": "uuid" },
+                    "signature": { "type": "string" },
+                    "public_key": { "type": "string", "description": "Required for Everscale wallet proofs." }
+                }
+            },
+            "OtcWalletProof": {
+                "type": "object",
+                "required": ["chain", "address", "verified"],
+                "properties": {
+                    "chain": { "type": "string" },
+                    "address": { "type": "string" },
+                    "verified": { "type": "boolean" }
+                }
+            },
             "Error": {
                 "type": "object",
                 "properties": {
@@ -989,6 +1028,24 @@ const OPERATIONS: &[Operation] = &[
         true,
     ),
     (
+        "/api/otc/wallet/challenge",
+        "post",
+        "Create an OTC wallet ownership challenge",
+        "Issue an origin-bound one-use challenge for a wallet attached to the authenticated OTC account. Ethereum, Everscale and configured EVM network proofs are supported; non-EVM proofs remain unavailable.",
+        "OTC",
+        true,
+        true,
+    ),
+    (
+        "/api/otc/wallet/proof",
+        "post",
+        "Prove an OTC wallet",
+        "Verify the signature for the challenge and attach its exact canonical network/address to the authenticated OTC account. Supports Ethereum, Everscale and configured EVM networks.",
+        "OTC",
+        true,
+        true,
+    ),
+    (
         "/api/otc/wallet/custody",
         "get",
         "Read wallet custody preference",
@@ -1570,6 +1627,12 @@ fn array_schema(name: &str) -> Value {
 }
 
 fn request_schema(path: &str, method: &str) -> Value {
+    if path == "/api/otc/wallet/challenge" && method == "post" {
+        return schema_ref("OtcWalletChallengeRequest");
+    }
+    if path == "/api/otc/wallet/proof" && method == "post" {
+        return schema_ref("OtcWalletProofRequest");
+    }
     if path == "/api/otc/wallet/custody" && method == "put" {
         return json!({"type":"object", "additionalProperties":false, "required":["network","address","custodial"], "properties":{
             "network":{"type":"string","minLength":1,"maxLength":64,"description":"Supported OTC network id; aliases are canonicalized."},
@@ -1612,6 +1675,8 @@ fn request_schema(path: &str, method: &str) -> Value {
 
 fn response_schema(path: &str, method: &str) -> Value {
     match (path, method) {
+        ("/api/otc/wallet/challenge", "post") => schema_ref("OtcWalletChallenge"),
+        ("/api/otc/wallet/proof", "post") => schema_ref("OtcWalletProof"),
         ("/api/otc/wallet/custody", "get" | "put") => schema_ref("OtcWalletCustodyPreference"),
         ("/api/auth/register", "post")
         | ("/api/auth/login", "post")
@@ -1877,9 +1942,20 @@ mod tests {
     #[test]
     fn documents_otc_wallet_custody_contract() {
         let document = api_document(true);
+        let challenge = &document["paths"]["/api/otc/wallet/challenge"]["post"];
+        let proof = &document["paths"]["/api/otc/wallet/proof"]["post"];
         let path = &document["paths"]["/api/otc/wallet/custody"];
         let get = &path["get"];
         let put = &path["put"];
+        assert!(challenge["security"][0]["bearerAuth"].is_array());
+        assert_eq!(
+            challenge["requestBody"]["content"]["application/json"]["schema"]["$ref"],
+            "#/components/schemas/OtcWalletChallengeRequest"
+        );
+        assert_eq!(
+            proof["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+            "#/components/schemas/OtcWalletProof"
+        );
         assert!(get["security"][0]["bearerAuth"].is_array());
         assert!(put["security"][0]["bearerAuth"].is_array());
         assert_eq!(get["parameters"].as_array().unwrap().len(), 2);

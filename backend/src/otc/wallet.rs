@@ -61,6 +61,16 @@ pub(crate) fn custody_wallet(network: &str, value: &str) -> Result<(String, Stri
     Ok((network, address))
 }
 
+fn proof_wallet(network: &str, value: &str) -> Result<(String, String)> {
+    if network == "everscale" {
+        return Ok((
+            network.to_string(),
+            address(network, value).map_err(|_| invalid("invalid wallet address or network"))?,
+        ));
+    }
+    custody_wallet(network, value)
+}
+
 pub(crate) fn hex(bytes: &[u8]) -> String {
     crate::core::hex::to_hex(bytes)
 }
@@ -176,19 +186,18 @@ impl Service {
         actor: &str,
         request: ChallengeRequest,
     ) -> Result<Value> {
-        let address = address(&request.chain, &request.address)?;
+        let (chain, address) = proof_wallet(&request.chain, &request.address)?;
+        if !matches!(chain.as_str(), "ethereum" | "everscale")
+            && !self.wallet_proof_chain_available(&chain)
+        {
+            return Err(Error::Unavailable);
+        }
         let id = Uuid::new_v4();
         let expires = Utc::now() + Duration::minutes(5);
-        let message=format!("Pay3flow OTC wallet ownership\nOrigin: {}\nActor: {actor}\nChain: {}\nAddress: {address}\nNonce: {id}\nExpires: {expires}\nThis authorizes no transfer.",self.cfg.origin,request.chain);
+        let message=format!("Pay3flow OTC wallet ownership\nOrigin: {}\nActor: {actor}\nChain: {chain}\nAddress: {address}\nNonce: {id}\nExpires: {expires}\nThis authorizes no transfer.",self.cfg.origin);
         let client = self.pool.get().await?;
         repo::login::insert_wallet_challenge(
-            &client,
-            &id,
-            &session,
-            &request.chain,
-            &address,
-            &message,
-            &expires,
+            &client, &id, &session, &chain, &address, &message, &expires,
         )
         .await?;
         Ok(
@@ -230,19 +239,32 @@ impl Service {
         message: &str,
         request: &ProofRequest,
     ) -> Result<()> {
-        if chain == "ethereum" {
+        if let Some(chain_id) = super::config::evm_chain_id(chain) {
             verify_evm(message, &request.signature, address)?;
+            let net = if chain == "ethereum" {
+                self.desk_evm()
+            } else {
+                let rpcs = self
+                    .cfg
+                    .p2p_evm_rpcs(chain)
+                    .filter(|rpcs| rpcs.len() >= 2)
+                    .ok_or(Error::Unavailable)?;
+                super::chain::EvmNet {
+                    rpcs: rpcs.to_vec(),
+                    chain_id,
+                    usdt: self.cfg.p2p_usdt().to_string(),
+                }
+            };
+            self.evm_chain_matches(&net).await?;
             let code = self
-                .evm_agree(
-                    &self.desk_evm(),
-                    "eth_getCode",
-                    json!([address, "finalized"]),
-                )
+                .evm_agree(&net, "eth_getCode", json!([address, "finalized"]))
                 .await?;
             if code.as_str() != Some("0x") {
-                return Err(invalid("Ethereum contract wallets are outside the MVP"));
+                return Err(invalid(
+                    "contract wallets are outside the OTC ownership-proof MVP",
+                ));
             }
-        } else {
+        } else if chain == "everscale" {
             let public = unhex(request.public_key.as_deref().ok_or(Error::Unauthorized)?)?;
             let public: [u8; 32] = public.try_into().map_err(|_| Error::Unauthorized)?;
             let signature = STANDARD
@@ -254,8 +276,19 @@ impl Service {
                 .verify_strict(&sha2::Sha256::digest(message.as_bytes()), &signature)
                 .map_err(|_| Error::Unauthorized)?;
             self.verify_ever_key(address, &public).await?;
+        } else {
+            return Err(invalid(
+                "wallet ownership proof is not supported on this network",
+            ));
         }
         Ok(())
+    }
+    fn wallet_proof_chain_available(&self, chain: &str) -> bool {
+        super::config::evm_chain_id(chain).is_some_and(|_| {
+            self.cfg
+                .p2p_evm_rpcs(chain)
+                .is_some_and(|rpcs| rpcs.len() >= 2)
+        })
     }
     pub(super) async fn verify_ever_key(&self, address: &str, key: &[u8; 32]) -> Result<()> {
         // This exact immutable wallet's address commits to its signing key.
@@ -368,5 +401,18 @@ mod tests {
         assert!(custody_wallet("everscale", &format!("0:{}", "a".repeat(64))).is_err());
         assert!(custody_wallet("near", "Alice.near").is_ok());
         assert!(custody_wallet("sui", "0x1234").is_err());
+    }
+
+    #[test]
+    fn wallet_proof_uses_canonical_network_scoped_evm_addresses() {
+        let address = format!("0x{}", "CD".repeat(20));
+        assert_eq!(
+            proof_wallet("base", &address).unwrap(),
+            ("base".into(), address.to_ascii_lowercase())
+        );
+        assert_eq!(
+            proof_wallet("everscale", &format!("0:{}", "AB".repeat(32))).unwrap(),
+            ("everscale".into(), format!("0:{}", "ab".repeat(32)))
+        );
     }
 }

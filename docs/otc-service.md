@@ -104,11 +104,12 @@ Network aliases and address encodings are normalized before lookup. The server
 stores `created_at` and `updated_at` and rejects unknown networks or invalid
 addresses.
 
-The current wallet ownership proof flow supports Ethereum and Everscale only,
-while custody preferences are limited to OTC stablecoin receiving networks.
-Consequently, only Ethereum preferences can currently be used; chain-specific
-proof support is required before other network preferences can be read or
-changed. Missing preference is non-custodial. The saved setting is for
+Custody preferences are limited to OTC stablecoin receiving networks. Wallet
+ownership challenges currently verify Ethereum, Everscale, and configured EVM
+networks with two independent RPC endpoints; non-EVM signature verification
+has not been implemented. The current frontend initiates ownership proof only
+for Ethereum and Everscale, so other network preferences are not yet usable
+through the UI. Missing preference is non-custodial. The saved setting is for
 subsequent accepted deals; the route choice for an accepted deal must be frozen
 in that deal's terms.
 
