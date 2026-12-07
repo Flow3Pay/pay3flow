@@ -111,13 +111,33 @@ wallet family as proof-capable or every proven address as an eligible receiving
 network.
 
 Custody preferences are limited to OTC stablecoin receiving networks. Wallet
-ownership challenges currently verify Ethereum, Everscale, and configured EVM
-networks with two independent RPC endpoints; non-EVM signature verification
-has not been implemented. The frontend exposes proof-capable networks from
-`wallet_proof_chains` and lets a verified connected wallet read/update its
-preference. Missing preference is non-custodial. The saved setting is for
-subsequent accepted deals; the route choice for an accepted deal must be frozen
-in that deal's terms.
+ownership challenges are origin-, session-, address-, and network-bound,
+expire after five minutes, and are consumed once. EVM externally-owned
+accounts, Everscale, and non-EVM wallet signatures are verified before the
+address is attached to the account:
+
+- NEAR uses NEP-413 with a server-derived 32-byte nonce and the configured
+  application host as recipient. The signing key must be a full-access key for
+  the challenged account, confirmed by both configured NEAR RPC endpoints.
+- TRON verifies the TRON-specific `signMessageV2` Keccak digest and recovers
+  the Base58Check address from the signature.
+- Solana verifies the exact challenge bytes with the Ed25519 key encoded by
+  the canonical base58 account address.
+- Sui verifies the Wallet Standard personal-message intent and accepts only
+  the native Ed25519 signature scheme whose public key derives the challenged
+  Sui address.
+- Aptos verifies the exact AIP-62 full message and native Ed25519 account
+  derivation. Derived-key and non-Ed25519 account variants are not accepted.
+- TON verifies TON Connect `signData` text signatures, the configured domain,
+  mainnet network ID, timestamp, payload, and the address derived from a
+  recognized standard wallet version and public key. Custom wallet contracts
+  or non-default wallet IDs are not accepted.
+
+The frontend exposes proof-capable networks from `wallet_proof_chains` and
+lets a verified connected wallet read/update its preference. Missing
+preference is non-custodial. The saved setting is for subsequent accepted
+deals; the route choice for an accepted deal must be frozen in that deal's
+terms.
 
 The pinned, immutable single-key Broxus EVER Wallet supports ownership proof
 before deployment: the backend reconstructs its StateInit from the public key,

@@ -1,6 +1,8 @@
 import { apiUrl } from "$lib/api";
 import { connectWallet } from "$lib/wallet-session";
 import { chainIdForNetwork } from "$lib/wallet-execution";
+import { ensureTronMainnet } from "$lib/tron-wallet";
+import { Buffer } from "buffer";
 import { evmNetworkFor, p2pEvmNetworkFor, walletNetworkName } from "./network";
 import type { RouteExecution } from "$lib/exchange";
 import { sameWalletAddress } from "$lib/wallet-amount";
@@ -128,9 +130,27 @@ export function rate(terms: Terms): string {
   const usdt = BigInt(terms.fee_policy.basis_units);
   return decimal((usdt * 1_000_000_000n / ever).toString(), 6);
 }
-interface WalletChallenge { id: string; message: string; everscale_data: string }
+interface WalletChallenge {
+  id: string;
+  message: string;
+  everscale_data: string;
+  near_nonce?: string;
+  near_recipient?: string;
+  ton_network?: string;
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+  return [...bytes].map(byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+
 async function walletProof(wallet: Awaited<ReturnType<typeof connectWallet>>, challenge: WalletChallenge, chain: string, expectedEvmChainId?: number) {
-  let signature: string, public_key: string | undefined;
+  let signature: string, public_key: string | undefined, proof: Record<string, unknown> | undefined;
   if (wallet.family === "evm") {
     const chainId = expectedEvmChainId ?? chainIdForNetwork(chain);
     if (chainId === null || chainId === undefined || wallet.chainId !== chainId) throw new Error(`Switch to ${chain}.`);
@@ -144,8 +164,127 @@ async function walletProof(wallet: Awaited<ReturnType<typeof connectWallet>>, ch
     if (!public_key) throw new Error("EVER Wallet did not expose the account public key.");
     const signed = await wallet.provider.request({ method: "signData", params: { publicKey: public_key, data: challenge.everscale_data, withSignatureId: false } });
     signature = signed.signature;
+  } else if (wallet.family === "near" && chain === "near") {
+    if (!challenge.near_nonce || !challenge.near_recipient) throw new Error("NEAR proof parameters are missing.");
+    const connected = await wallet.selector.wallet();
+    if (typeof connected.signMessage !== "function") throw new Error("The selected NEAR wallet cannot sign ownership messages.");
+    const signed = await connected.signMessage({
+      message: challenge.message,
+      recipient: challenge.near_recipient,
+      nonce: Buffer.from(challenge.near_nonce, "base64"),
+    });
+    if (!signed) throw new Error("The NEAR wallet did not return a signed message.");
+    if (signed.accountId !== wallet.address) throw new Error("The NEAR wallet account changed. Connect again.");
+    signature = signed.signature;
+    public_key = signed.publicKey;
+    proof = { kind: "near", account_id: signed.accountId, recipient: challenge.near_recipient, nonce: challenge.near_nonce };
+  } else if (wallet.family === "tron" && chain === "tron") {
+    const web = await ensureTronMainnet(wallet.provider);
+    if (web.defaultAddress.base58 !== wallet.address || typeof web.trx.signMessageV2 !== "function") {
+      throw new Error("The connected TRON wallet cannot sign ownership messages.");
+    }
+    signature = await web.trx.signMessageV2(challenge.message);
+  } else if (wallet.family === "solana" && chain === "solana") {
+    if (!wallet.provider.signMessage) throw new Error("The connected Solana wallet cannot sign messages.");
+    const message = new TextEncoder().encode(challenge.message);
+    const signed = await wallet.provider.signMessage(message, "utf8");
+    if (signed.signedMessage && bytesToBase64(signed.signedMessage) !== bytesToBase64(message)) {
+      throw new Error("The Solana wallet signed a different message.");
+    }
+    const { PublicKey } = await import("@solana/web3.js");
+    signature = bytesToHex(signed.signature);
+    public_key = bytesToHex(new PublicKey(wallet.address).toBytes());
+    proof = { kind: "solana", signed_message: bytesToBase64(message) };
+  } else if (wallet.family === "sui" && chain === "sui") {
+    const feature = wallet.wallet.features["sui:signPersonalMessage"];
+    const signPersonalMessage = feature && typeof feature === "object"
+      ? (feature as { signPersonalMessage?: (input: {
+        account: { address: string; chains?: string[] };
+        message: Uint8Array;
+        chain: string;
+      }) => Promise<{ signature: string; bytes: string }> }).signPersonalMessage
+      : undefined;
+    if (typeof signPersonalMessage !== "function") {
+      throw new Error("The connected Sui wallet cannot sign personal messages.");
+    }
+    const result = await signPersonalMessage({
+      account: wallet.account,
+      message: new TextEncoder().encode(challenge.message),
+      chain: "sui:mainnet",
+    });
+    signature = result.signature;
+    proof = { kind: "sui", bytes: result.bytes };
+  } else if (wallet.family === "aptos" && chain === "aptos") {
+    if (!wallet.provider.signMessage) throw new Error("The connected Aptos wallet cannot sign messages.");
+    const signed = await wallet.provider.signMessage({
+      message: challenge.message,
+      nonce: challenge.id,
+      address: true,
+      chainId: true,
+    });
+    const signerAddress = signed.address ?? (await wallet.provider.account()).address;
+    const canonicalAddress = (value: string) => {
+      const body = value.replace(/^0x/i, "");
+      if (!/^[\da-f]{1,64}$/i.test(body)) throw new Error("The Aptos wallet returned an invalid account.");
+      return `0x${body.padStart(64, "0").toLowerCase()}`;
+    };
+    if (canonicalAddress(signerAddress) !== canonicalAddress(wallet.address)) {
+      throw new Error("The Aptos wallet account changed. Connect again.");
+    }
+    if (signed.message !== challenge.message || signed.nonce !== challenge.id
+      || signed.chainId !== 1 || signed.prefix !== "APTOS") {
+      throw new Error("The Aptos wallet returned incomplete AIP-62 message bindings.");
+    }
+    const account = await wallet.provider.account();
+    const signerKey = signed.publicKey ?? account.publicKey;
+    if (!signerKey) throw new Error("The Aptos wallet did not expose its Ed25519 public key.");
+    public_key = typeof signerKey === "string" ? signerKey : bytesToHex(signerKey);
+    if (typeof signed.signature === "string") signature = signed.signature;
+    else {
+      if (signed.signature.type.toLowerCase() !== "ed25519") {
+        throw new Error("Only native Ed25519 Aptos accounts are supported.");
+      }
+      signature = signed.signature.data;
+    }
+    proof = {
+      kind: "aptos",
+      full_message: signed.fullMessage,
+      message: signed.message,
+      nonce: signed.nonce,
+      address: signerAddress,
+      chain_id: signed.chainId,
+      prefix: signed.prefix,
+    };
+  } else if (wallet.family === "ton" && chain === "ton") {
+    if (!challenge.ton_network || !wallet.ui.account?.publicKey) {
+      throw new Error("The TON wallet did not expose the network or public key required for ownership verification.");
+    }
+    const signed = await wallet.ui.signData({
+      type: "text",
+      text: challenge.message,
+      network: challenge.ton_network,
+      from: wallet.address,
+    });
+    if (signed.payload.type !== "text" || signed.payload.text !== challenge.message
+      || signed.payload.network !== challenge.ton_network || signed.payload.from !== wallet.address) {
+      throw new Error("The TON wallet signed a different message.");
+    }
+    const { Address } = await import("@ton/core");
+    if (Address.parse(signed.address).toRawString() !== Address.parse(wallet.address).toRawString()) {
+      throw new Error("The TON wallet account changed. Connect again.");
+    }
+    signature = signed.signature;
+    public_key = wallet.ui.account.publicKey;
+    proof = {
+      kind: "ton",
+      address: signed.address,
+      network: challenge.ton_network,
+      timestamp: signed.timestamp,
+      domain: signed.domain,
+      payload: signed.payload.text,
+    };
   } else throw new Error("Unsupported wallet.");
-  return { challenge_id: challenge.id, signature, public_key };
+  return { challenge_id: challenge.id, signature, public_key, proof };
 }
 export async function signInWallet(chain: LoginChain, progress: (message: string) => void = () => {}) {
   progress("Connecting wallet…");
@@ -167,7 +306,8 @@ export async function bindWallet(token: string, chain: LoginChain, progress: (me
 }
 export async function proveWalletOwnership(token: string, network: string, progress: (message: string) => void = () => {}) {
   const chainId = network === "ethereum" ? evmNetwork.chainId : chainIdForNetwork(network);
-  if (network !== "everscale" && chainId === null) {
+  if (network !== "everscale" && chainId === null
+    && !["near", "tron", "solana", "sui", "aptos", "ton"].includes(network)) {
     throw new Error("Wallet ownership proof is unavailable for this network.");
   }
   progress("Connecting wallet…");

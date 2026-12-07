@@ -7,6 +7,7 @@
   import { locale, t } from "$lib/i18n";
   import { hotkey } from "$lib/shortcuts";
   import { assetIcon } from "$lib/icons";
+  import { sameWalletAddress } from "$lib/wallet-amount";
   import { wallets, connectWallet, disconnectFamily, restoreWallets } from "$lib/wallet-session";
   import { avatarRevision, resolveAvatarTarget, type AvatarTarget } from "$lib/avatar-profile";
   import { getAnonymousUserId } from "$lib/anonymous-user";
@@ -76,7 +77,7 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
       if (!current.proofChains.includes(choice.network) || !current.custodyChains.includes(choice.network)) continue;
       const connected = $wallets[choice.family];
       const proven = current.bound.find(value => value.startsWith(`${choice.network}:`))?.slice(choice.network.length + 1).trim();
-      if (connected && proven?.toLowerCase() === connected.address.toLowerCase()) {
+      if (connected && proven && sameWalletAddress(choice.family, proven, connected.address)) {
         void loadCustody(token, choice.network, proven);
       }
     }
@@ -93,7 +94,6 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
   $: avatar = avatarTarget?.avatar ?? "";
   $: terms = query.normalize("NFKC").toLowerCase().trim().split(/\s+/).filter(Boolean);
   $: visibleChoices = choices.filter(choice => {
-    if ($walletDialogMode === "otc" && choice.network === "tron") return false;
     const text = `${choice.label} ${choice.network} ${choice.family} ${choice.keywords} ${$wallets[choice.family]?.address ?? ''}`.toLowerCase();
     return terms.every(term => text.includes(term));
   });
@@ -253,7 +253,7 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
     const canProve = !!(context?.session && (context.proofChains.includes(network) || (login && context.chains.includes(login))));
     if (context && (canSignIn || canProve)) {
       const proof = context.bound.find(value => value.startsWith(`${network}:`))?.slice(network.length + 1).trim();
-      if (wallet && proof?.toLowerCase() === wallet.address.toLowerCase()) {
+      if (wallet && proof && sameWalletAddress(family, proof, wallet.address)) {
         if (family === "evm") {
           if (wallet.family === "evm" && wallet.chainId === walletChainId(network)) return;
         } else {
@@ -358,7 +358,7 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
               {@const canVerify = !!(account && (account.session
                 ? account.proofChains.includes(choice.network) || (!!login && account.chains.includes(login))
                 : !!login && account.enabled && account.chains.includes(login)))}
-              {@const verified = !!(wallet && proof?.toLowerCase() === wallet.address.toLowerCase())}
+              {@const verified = !!(wallet && proof && sameWalletAddress(choice.family, proof, wallet.address))}
               {@const selected = !!wallet}
                       {@const activeEvmNetwork = wallet?.family === "evm" && wallet.chainId === walletChainId(choice.network)}
               {@const disconnectable = !!wallet && (choice.family === "evm" ? activeEvmNetwork : (!otcChain || verified || !canVerify))}

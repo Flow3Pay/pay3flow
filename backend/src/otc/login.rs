@@ -333,6 +333,7 @@ mod tests {
             challenge_id: Uuid::parse_str(challenge["id"].as_str().unwrap()).unwrap(),
             signature: super::super::wallet::hex(&bytes),
             public_key: None,
+            proof: None,
         }
     }
     fn ever_proof(challenge: &Value, key: &EverKey) -> ProofRequest {
@@ -345,6 +346,7 @@ mod tests {
                 .to_bytes(),
             ),
             public_key: Some(super::super::wallet::hex(key.verifying_key().as_bytes())),
+            proof: None,
         }
     }
     async fn challenge(service: &Service, chain: &str, address: &str) -> Value {

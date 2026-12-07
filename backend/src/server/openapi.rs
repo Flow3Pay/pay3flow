@@ -294,27 +294,6 @@ fn components() -> Value {
                     "address": { "type": "string", "minLength": 1, "maxLength": 256 }
                 }
             },
-            "OtcWalletChallenge": {
-                "type": "object",
-                "required": ["id", "message", "expires_at"],
-                "properties": {
-                    "id": { "type": "string", "format": "uuid" },
-                    "message": { "type": "string", "description": "Origin- and account-bound, one-use challenge. Signing authorizes no transfer." },
-                    "expires_at": { "type": "string", "format": "date-time" },
-                    "everscale_data": { "type": "string", "description": "Base64-encoded challenge for the EVER Wallet signing method." },
-                    "withSignatureId": { "type": "boolean" }
-                }
-            },
-            "OtcWalletProofRequest": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["challenge_id", "signature"],
-                "properties": {
-                    "challenge_id": { "type": "string", "format": "uuid" },
-                    "signature": { "type": "string" },
-                    "public_key": { "type": "string", "description": "Required for Everscale wallet proofs." }
-                }
-            },
             "OtcWalletProof": {
                 "type": "object",
                 "required": ["chain", "address", "verified"],
@@ -337,6 +316,9 @@ fn components() -> Value {
     let schemas = components["schemas"]
         .as_object_mut()
         .expect("OpenAPI schemas must be an object");
+    for (name, schema) in otc_wallet_proof_schemas() {
+        schemas.insert(name, schema);
+    }
     schemas.insert(
         "OtcConfig".into(),
         json!({
@@ -346,7 +328,7 @@ fn components() -> Value {
                 "wallet_proof_chains": {
                     "type": "array",
                     "items": { "type": "string" },
-                    "description": "Networks where the OTC service currently accepts wallet ownership proofs. Includes only configured EVM networks with independent RPC endpoints and supported Everscale wallets."
+                    "description": "Networks where the OTC service currently accepts protocol-specific wallet ownership proofs. NEAR requires two configured RPC endpoints; TON accepts only recognized standard wallet versions."
                 },
                 "wallet_custody_chains": {
                     "type": "array",
@@ -376,6 +358,126 @@ fn components() -> Value {
     schemas.insert("B2BWebhookEndpoint".into(), b2b_webhook_endpoint_schema());
     schemas.insert("B2BAnalytics".into(), b2b_analytics_schema());
     components
+}
+
+fn otc_wallet_proof_schemas() -> Vec<(String, Value)> {
+    vec![
+        (
+            "OtcWalletChallenge".into(),
+            json!({
+                "type": "object",
+                "required": ["id", "message", "expires_at"],
+                "properties": {
+                    "id": { "type": "string", "format": "uuid" },
+                    "message": { "type": "string", "description": "Origin- and account-bound, one-use challenge. Signing authorizes no transfer." },
+                    "expires_at": { "type": "string", "format": "date-time" },
+                    "everscale_data": { "type": "string", "description": "Base64-encoded challenge for the EVER Wallet signing method." },
+                    "withSignatureId": { "type": "boolean" },
+                    "near_nonce": { "type": "string", "description": "Base64-encoded 32-byte NEP-413 nonce derived from this challenge." },
+                    "near_recipient": { "type": "string", "description": "Configured application host for the NEP-413 recipient field." },
+                    "ton_network": { "type": "string", "example": "-239", "description": "TON mainnet global ID used by signData." }
+                }
+            }),
+        ),
+        (
+            "OtcWalletProofRequest".into(),
+            json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["challenge_id", "signature"],
+                "properties": {
+                    "challenge_id": { "type": "string", "format": "uuid" },
+                    "signature": { "type": "string", "description": "Family-specific wallet signature: hex recovery signature for EVM/TRON, base64 for Everscale/NEAR/TON/Sui, and hex Ed25519 for Solana/Aptos." },
+                    "public_key": { "type": "string", "description": "Protocol-encoded signing public key when required; TON and NEAR keys are checked against the canonical address or account." },
+                    "proof": { "$ref": "#/components/schemas/OtcWalletProtocolProof" }
+                }
+            }),
+        ),
+        (
+            "OtcWalletProtocolProof".into(),
+            json!({
+                "oneOf": [
+                    { "$ref": "#/components/schemas/OtcNearProof" },
+                    { "$ref": "#/components/schemas/OtcSolanaProof" },
+                    { "$ref": "#/components/schemas/OtcSuiProof" },
+                    { "$ref": "#/components/schemas/OtcAptosProof" },
+                    { "$ref": "#/components/schemas/OtcTonProof" }
+                ],
+                "description": "Family-specific data required by NEAR, Solana, Sui, Aptos, or TON. TRON uses a recoverable signMessageV2 signature."
+            }),
+        ),
+        (
+            "OtcNearProof".into(),
+            json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["kind", "account_id", "recipient", "nonce"],
+                "properties": {
+                    "kind": { "type": "string", "enum": ["near"] },
+                    "account_id": { "type": "string" },
+                    "recipient": { "type": "string" },
+                    "nonce": { "type": "string", "description": "Base64-encoded 32-byte NEP-413 nonce." }
+                }
+            }),
+        ),
+        (
+            "OtcSolanaProof".into(),
+            json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["kind", "signed_message"],
+                "properties": {
+                    "kind": { "type": "string", "enum": ["solana"] },
+                    "signed_message": { "type": "string", "description": "Base64-encoded exact UTF-8 challenge bytes." }
+                }
+            }),
+        ),
+        (
+            "OtcSuiProof".into(),
+            json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["kind", "bytes"],
+                "properties": {
+                    "kind": { "type": "string", "enum": ["sui"] },
+                    "bytes": { "type": "string", "description": "Base64-encoded exact message bytes returned by sui:signPersonalMessage." }
+                }
+            }),
+        ),
+        (
+            "OtcAptosProof".into(),
+            json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["kind", "full_message", "message", "nonce", "address", "chain_id", "prefix"],
+                "properties": {
+                    "kind": { "type": "string", "enum": ["aptos"] },
+                    "full_message": { "type": "string", "description": "Exact AIP-62 full message signed by the wallet." },
+                    "message": { "type": "string", "description": "Must equal the stored challenge." },
+                    "nonce": { "type": "string", "description": "Challenge UUID included in the signed message." },
+                    "address": { "type": "string", "description": "AIP-62 account address returned by the wallet." },
+                    "chain_id": { "type": "integer", "example": 1, "description": "Aptos mainnet chain ID." },
+                    "prefix": { "type": "string", "enum": ["APTOS"] }
+                }
+            }),
+        ),
+        (
+            "OtcTonProof".into(),
+            json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["kind", "address", "network", "timestamp", "domain", "payload"],
+                "properties": {
+                    "kind": { "type": "string", "enum": ["ton"] },
+                    "address": { "type": "string", "description": "Raw address returned by TON Connect signData." },
+                    "network": { "type": "string", "example": "-239" },
+                    "timestamp": { "type": "integer", "format": "int64" },
+                    "domain": { "type": "string" },
+                    "payload": { "type": "string", "description": "Exact text returned by signData; must equal the stored challenge." }
+                }
+            }),
+        ),
+    ]
 }
 
 fn b2b_quote_side_schema(with_amount: bool) -> Value {

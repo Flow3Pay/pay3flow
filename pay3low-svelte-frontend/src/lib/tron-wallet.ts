@@ -24,6 +24,7 @@ export interface TronWeb {
   };
   trx: {
     getBalance(address: string): Promise<number | string>;
+    signMessageV2?(message: string): Promise<string>;
     sign(transaction: Transaction): Promise<Transaction>;
     sendRawTransaction(transaction: Transaction): Promise<{ result: boolean; txid?: string; message?: string }>;
   };

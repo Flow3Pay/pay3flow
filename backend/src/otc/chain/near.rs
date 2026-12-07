@@ -1,5 +1,5 @@
 //! NEAR direct settlement readers and RPC helpers.
-use super::super::error::{invalid, Result};
+use super::super::error::{invalid, Error, Result};
 use super::super::model::{Evidence, Leg};
 use chrono::{DateTime, TimeZone, Utc};
 use serde_json::{json, Value};
@@ -44,6 +44,57 @@ impl super::super::Service {
             return Err(invalid("NEAR RPC failed"));
         }
         Ok(response)
+    }
+
+    /// Require both configured observers to report this exact key as a
+    /// full-access key before accepting a NEP-413 account proof.
+    pub(crate) async fn near_full_access_key_matches(
+        &self,
+        endpoints: &[String],
+        account: &str,
+        public_key: &str,
+    ) -> Result<bool> {
+        if endpoints.len() < 2 {
+            return Err(Error::Unavailable);
+        }
+        for endpoint in endpoints.iter().take(2) {
+            let body = json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "query",
+                "params": {
+                    "request_type": "view_access_key",
+                    "finality": "final",
+                    "account_id": account,
+                    "public_key": public_key
+                }
+            });
+            let response = self
+                .near_read_raw(endpoint, body)
+                .await
+                .map_err(|_| Error::Unavailable)?;
+            if let Some(error) = response.get("error") {
+                let name = error["cause"]["name"]
+                    .as_str()
+                    .or_else(|| error["data"].as_str())
+                    .unwrap_or_default();
+                if name.contains("UNKNOWN_ACCOUNT")
+                    || name.contains("UNKNOWN_ACCESS_KEY")
+                    || name.contains("ACCESS_KEY_NOT_FOUND")
+                    || name.contains("does not exist")
+                {
+                    return Ok(false);
+                }
+                return Err(Error::Unavailable);
+            }
+            let permission = &response["result"]["permission"];
+            let is_full_access =
+                permission.as_str() == Some("FullAccess") || permission.get("FullAccess").is_some();
+            if !is_full_access {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Reads a NEP-141 view function and decodes its JSON result.

@@ -13,16 +13,38 @@ interface SolanaProvider {
   connect(options?: { onlyIfTrusted?: boolean }): Promise<{ publicKey?: AddressLike }>;
   disconnect?(): Promise<void>;
   signTransaction(transaction: unknown): Promise<{ serialize(): Uint8Array }>;
+  signMessage?(message: Uint8Array, display?: string): Promise<{
+    signature: Uint8Array;
+    publicKey?: AddressLike;
+    signedMessage?: Uint8Array;
+  }>;
   on?(event: string, listener: (...args: unknown[]) => void): void;
   off?(event: string, listener: (...args: unknown[]) => void): void;
 }
 
-interface AptosAccount { address: string }
+interface AptosAccount { address: string; publicKey?: string | Uint8Array }
 interface AptosProvider {
   connect(): Promise<AptosAccount>;
   account(): Promise<AptosAccount>;
   disconnect?(): Promise<void>;
   network?(): Promise<{ chainId?: number | string; name?: string } | string>;
+  signMessage?(input: {
+    message: string;
+    nonce: string;
+    address?: boolean;
+    application?: boolean;
+    chainId?: boolean;
+  }): Promise<{
+    signature: string | { type: string; data: string };
+    fullMessage: string;
+    message: string;
+    nonce: string;
+    address?: string;
+    application?: string;
+    chainId?: number;
+    prefix?: string;
+    publicKey?: string;
+  }>;
   signAndSubmitTransaction(input: {
     data: { function: string; functionArguments: [string, string, string]; typeArguments: [] };
   }): Promise<{ hash: string }>;
@@ -55,7 +77,7 @@ interface SuiTransaction {
   object(id: string): unknown;
   transferObjects(objects: unknown[], address: string): void;
 }
-interface TonAccount { address: string; chain: string }
+interface TonAccount { address: string; chain: string; publicKey?: string }
 interface TonConnect {
   connected: boolean;
   account: TonAccount | null;
@@ -73,6 +95,18 @@ interface TonConnect {
     from: string;
     messages: { address: string; amount: string; payload?: string }[];
   }): Promise<{ boc: string }>;
+  signData(input: {
+    type: "text";
+    text: string;
+    network: string;
+    from: string;
+  }): Promise<{
+    address: string;
+    signature: string;
+    timestamp: number;
+    domain: string;
+    payload: { type: "text"; text: string; network?: string; from?: string };
+  }>;
   disconnect(): Promise<void>;
 }
 
@@ -215,6 +249,7 @@ function standardSolanaProvider(wallet: StandardWallet, initial: StandardAccount
   const connect = record(wallet.features["standard:connect"])?.connect;
   const disconnect = record(wallet.features["standard:disconnect"])?.disconnect;
   const sign = record(wallet.features["solana:signTransaction"])?.signTransaction;
+  const signMessage = record(wallet.features["solana:signMessage"])?.signMessage;
   return {
     get publicKey() { return publicKey(); },
     get isConnected() { return true; },
@@ -237,6 +272,24 @@ function standardSolanaProvider(wallet: StandardWallet, initial: StandardAccount
       if (!signed?.length) throw new Error("The Solana wallet did not return a signed transaction");
       return { serialize: () => signed };
     },
+    ...(typeof signMessage === "function" ? {
+      async signMessage(message) {
+        const output = await (signMessage as (input: {
+          account: StandardAccount;
+          chain: string;
+          message: Uint8Array;
+        }) => Promise<{ signedMessage?: Uint8Array; signature?: Uint8Array }[]> )({
+          account,
+          chain: "solana:mainnet",
+          message,
+        });
+        const signed = output?.[0];
+        if (!signed?.signature?.length || !signed.signedMessage?.length) {
+          throw new Error("The Solana wallet did not return a signed message");
+        }
+        return { signature: signed.signature, signedMessage: signed.signedMessage };
+      },
+    } : {}),
   };
 }
 

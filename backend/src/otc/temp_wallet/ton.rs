@@ -62,6 +62,43 @@ pub(crate) fn address(public_key: &[u8]) -> Result<String> {
     Ok(wallet.address.to_base64_url_flags(true, false))
 }
 
+pub(crate) fn public_key_matches_address(public_key: &[u8], expected: &str) -> Result<bool> {
+    if public_key.len() != 32 {
+        return Ok(false);
+    }
+    let versions = [
+        WalletVersion::V1R1,
+        WalletVersion::V1R2,
+        WalletVersion::V1R3,
+        WalletVersion::V2R1,
+        WalletVersion::V2R2,
+        WalletVersion::V3R1,
+        WalletVersion::V3R2,
+        WalletVersion::V4R1,
+        WalletVersion::V4R2,
+        WalletVersion::V5R1,
+    ];
+    for version in versions {
+        let derived = TonWallet::new(
+            version,
+            KeyPair {
+                public_key: public_key.to_vec(),
+                secret_key: Vec::new(),
+            },
+        )
+        .map_err(|_| invalid("TON wallet address could not be derived"))?;
+        if super::super::chain::ton::canonical_address(
+            &derived.address.to_base64_url_flags(true, false),
+        )
+        .as_deref()
+            == Some(expected)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn comment_cell(comment: Option<&str>) -> Result<Option<Cell>> {
     let Some(text) = comment.filter(|text| !text.is_empty()) else {
         return Ok(None);
