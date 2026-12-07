@@ -363,6 +363,9 @@ impl Service {
         if balance >= required {
             return Ok(true);
         }
+        // Top up exactly what is missing instead of sending the whole reserve
+        // again, so a partially funded wallet is not overpaid.
+        let shortfall = required.saturating_sub(balance);
         match repo::temp_wallets::gas_funding(client, trade_id, role).await? {
             Some((state, reference)) if state == "submitted" => {
                 let reference =
@@ -400,12 +403,12 @@ impl Service {
         let funded = async {
             let material = self.treasury_material(&treasury)?;
             let signed = self
-                .evm_sign_temp_native_transfer(&material, net, address, required)
+                .evm_sign_temp_native_transfer(&material, net, address, shortfall)
                 .await?;
             let reference = super::chain::evm_transaction_hash(&signed);
             repo::temp_wallets::set_gas_signed(client, trade_id, role, &reference, &signed).await?;
             self.evm_send_raw(net, &signed).await?;
-            tracing::info!(trade=%trade_id, treasury=%treasury.address, to=%address, amount=required, reference, "otc.temp.gas_funded");
+            tracing::info!(trade=%trade_id, treasury=%treasury.address, to=%address, amount=shortfall, reference, "otc.temp.gas_funded");
             Ok::<(), super::error::Error>(())
         }
         .await;
@@ -2002,9 +2005,12 @@ impl Service {
         rpcs: &[String],
         treasury: &repo::temp_wallets::TreasuryWallet,
         address: &str,
+        amount: u128,
     ) -> Result<()> {
+        if amount == 0 {
+            return Ok(());
+        }
         let material = self.treasury_material(treasury)?;
-        let amount = chain.gas_reserve();
         let signed = match chain {
             TokenChain::Solana => {
                 let recent_blockhash = self.solana_recent_blockhash(rpcs).await?;
@@ -2235,15 +2241,22 @@ impl Service {
         chain: TokenChain,
         rpcs: &[String],
     ) -> Result<bool> {
+        let required = self.token_native_requirement(chain, rpcs).await?;
         let native = self.token_native_balance(chain, rpcs, &row.address).await?;
-        if native >= chain.gas_reserve() {
+        if native >= required {
             return Ok(true);
         }
+        // Ask the treasury for exactly the missing amount, priced from the chain
+        // (Solana rent and ATA creation included), never a fixed constant.
+        let shortfall = required.saturating_sub(native);
         let treasury = self.ensure_treasury(client, chain.id()).await?;
         // One in-flight top-up per deal wallet: the claim survives restarts, so
         // a slow chain cannot be funded twice a tick.
         if repo::temp_wallets::claim_gas(client, &row.trade_id, &row.role, &row.address).await? {
-            if let Err(error) = self.token_gas(chain, rpcs, &treasury, &row.address).await {
+            if let Err(error) = self
+                .token_gas(chain, rpcs, &treasury, &row.address, shortfall)
+                .await
+            {
                 repo::temp_wallets::note_gas_error(
                     client,
                     &row.trade_id,
@@ -2253,9 +2266,32 @@ impl Service {
                 .await?;
                 return Err(error);
             }
-            tracing::info!(trade=%row.trade_id, chain=chain.id(), "otc.temp.token_gas_funded");
+            tracing::info!(trade=%row.trade_id, chain=chain.id(), required, shortfall, "otc.temp.token_gas_funded");
         }
         Ok(false)
+    }
+
+    /// Native gas a deal wallet must hold before it signs. Solana is priced from
+    /// the live rent-exempt minimums: the wallet keeps its own rent-exempt
+    /// balance and a payout may also create an associated token account (the
+    /// Intents deposit address or the payee's ATA), whose rent the sender pays.
+    async fn token_native_requirement(&self, chain: TokenChain, rpcs: &[String]) -> Result<u128> {
+        let reserve = chain.gas_reserve();
+        if chain != TokenChain::Solana {
+            return Ok(reserve);
+        }
+        let account_rent = self
+            .solana_rent_exempt(rpcs, 0)
+            .await
+            .unwrap_or(SOLANA_ACCOUNT_RENT_FALLBACK);
+        let ata_rent = self
+            .solana_rent_exempt(rpcs, SOLANA_TOKEN_ACCOUNT_BYTES)
+            .await
+            .unwrap_or(SOLANA_TOKEN_ACCOUNT_RENT_FALLBACK);
+        Ok(account_rent
+            .saturating_add(ata_rent)
+            .saturating_add(SOLANA_FEE_BUFFER_LAMPORTS)
+            .max(reserve))
     }
 
     /// Returns a deposit once its deal closes without a payout. The envelope is
@@ -2868,6 +2904,19 @@ impl TokenChain {
 
 /// Usual NEP-141 storage cost for one account (0.00125 NEAR).
 const NEAR_STORAGE_DEPOSIT_YOCTO: u128 = 1_250_000_000_000_000_000_000;
+
+/// Data bytes in an SPL token account, i.e. the rent a deal wallet pays when it
+/// creates the associated token account of a payout recipient or Intents
+/// deposit address.
+const SOLANA_TOKEN_ACCOUNT_BYTES: usize = 165;
+/// Rent-exempt minimum of a wallet account (~0.00089 SOL) used when the RPC
+/// cannot price it.
+const SOLANA_ACCOUNT_RENT_FALLBACK: u128 = 890_880;
+/// Rent-exempt minimum of a token account (~0.00204 SOL) used when the RPC
+/// cannot price it.
+const SOLANA_TOKEN_ACCOUNT_RENT_FALLBACK: u128 = 2_039_280;
+/// Signature fee plus headroom for the payout's compute budget.
+const SOLANA_FEE_BUFFER_LAMPORTS: u128 = 10_000;
 
 fn unix_now() -> u32 {
     std::time::SystemTime::now()

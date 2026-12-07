@@ -291,6 +291,37 @@ impl Service {
         Err(last.unwrap_or_else(|| invalid("Solana native balance read failed")))
     }
 
+    /// Rent-exempt minimum for an account holding `bytes` of data. A deal wallet
+    /// pays this rent when it creates the associated token account for a payout
+    /// or a NEAR Intents deposit, so gas funding has to price it from the chain
+    /// instead of assuming a fixed reserve.
+    pub(crate) async fn solana_rent_exempt(
+        &self,
+        endpoints: &[String],
+        bytes: usize,
+    ) -> Result<u128> {
+        let mut last = None;
+        for endpoint in endpoints.iter().take(2) {
+            match self
+                .solana_read(
+                    endpoint,
+                    "getMinimumBalanceForRentExemption",
+                    json!([bytes]),
+                )
+                .await
+            {
+                Ok(value) => {
+                    let lamports = value
+                        .as_u64()
+                        .ok_or_else(|| invalid("Solana rent-exempt minimum is missing"))?;
+                    return Ok(u128::from(lamports));
+                }
+                Err(error) => last = Some(error),
+            }
+        }
+        Err(last.unwrap_or_else(|| invalid("Solana rent-exempt minimum read failed")))
+    }
+
     /// `None` while the signature is unknown or unfinalized, `Some(true)` once
     /// it is confirmed without error, `Some(false)` when it is confirmed but
     /// reverted. Confirmation is read from chain state, never assumed.
