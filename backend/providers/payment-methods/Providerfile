@@ -146,7 +146,7 @@ payment_methods = [
   { id = "global-usdt", name = "Tether", country = "GLOBAL", currency = "USDT", kind = "wallet", color = "#26a17b", initials = "USDT", icon_url = "/icons/assets/usdt.webp", p2p_query = "USDT" },
   { id = "global-usdc", name = "USD Coin", country = "GLOBAL", currency = "USDC", kind = "wallet", color = "#2775ca", initials = "USDC", icon_url = "/icons/assets/usdc.webp", p2p_query = "USDC" },
   { id = "global-btc", name = "Bitcoin", country = "GLOBAL", currency = "BTC", kind = "wallet", color = "#f7931a", initials = "BTC", icon_url = "/icons/assets/btc.webp", p2p_query = "BTC" },
-  { id = "global-eth", name = "Ethereum", country = "GLOBAL", currency = "ETH", kind = "wallet", color = "#627eea", initials = "ETH", icon_url = "/icons/assets/eth.webp", p2p_query = "ETH" },
+  { id = "global-eth", name = "Ethereum", country = "GLOBAL", currency = "ETH", kind = "wallet", color = "#627eea", initials = "ETH", icon_url = "/icons/assets/eth.png", p2p_query = "ETH" },
   { id = "global-bnb", name = "BNB", country = "GLOBAL", currency = "BNB", kind = "wallet", color = "#f3ba2f", initials = "BNB", icon_url = "/icons/assets/bnb.webp", p2p_query = "BNB" },
   { id = "global-sol", name = "Solana", country = "GLOBAL", currency = "SOL", kind = "wallet", color = "#14f195", initials = "SOL", icon_url = "/icons/assets/sol.webp", p2p_query = "SOL" },
   { id = "global-trx", name = "TRON", country = "GLOBAL", currency = "TRX", kind = "wallet", color = "#ef0027", initials = "TRX", icon_url = "/icons/assets/trx.webp", p2p_query = "TRX" },
