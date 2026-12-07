@@ -126,11 +126,11 @@
       <div class="otcNetworkRow">
         <div class="otcNetworkGroup">
           <h3>{say('Live in OTC now', 'Уже работает в OTC')}</h3>
-          <div class="otcChips live">{#each liveOtcNetworks as network}<span>{network}</span>{/each}</div>
+          <div class="otcChips live">{#each liveOtcNetworks as network}<span><img src={networkIcon(network)} alt="" width="16" height="16" loading="lazy" decoding="async" />{network}</span>{/each}</div>
         </div>
         <div class="otcNetworkGroup">
           <h3>{say('Coming next', 'Скоро подключим')}</h3>
-          <div class="otcChips soon">{#each upcomingOtcNetworks as network}<span>{network}</span>{/each}</div>
+          <div class="otcChips soon">{#each upcomingOtcNetworks as network}<span><img src={networkIcon(network)} alt="" width="16" height="16" loading="lazy" decoding="async" />{network}</span>{/each}</div>
         </div>
       </div>
       <a class="otcOpen" href="/#/otc">{say('Open OTC', 'Открыть OTC')} →</a>
@@ -138,14 +138,14 @@
     <div class="otcWallets">
       <h3>{say('Wallet networks we connect', 'Сети кошельков, которые мы подключаем')}</h3>
       <p>{say('One wallet dialog, many chains. New networks are added without changing the exchange flow.', 'Один диалог кошелька, много сетей. Новые сети подключаются без изменения процесса обмена.')}</p>
-      <div class="walletChips">{#each supportedWalletNetworks as network}<span>{network}</span>{/each}</div>
+      <div class="walletChips">{#each supportedWalletNetworks as network}<span><img src={networkIcon(network)} alt="" width="14" height="14" loading="lazy" decoding="async" />{network}</span>{/each}</div>
     </div>
   </section>
 
   <section id="project" class="project" aria-labelledby="project-heading">
     <div class="projectCopy"><h2 id="project-heading">{copy.projectTitle}</h2><p>{copy.project}</p></div>
     <div class="projectLinks">
-      <a class="primaryLink" href={PROJECT_URL} target="_blank" rel="noreferrer noopener"><span class="projectLinkLabel"><svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M12 .7a11.3 11.3 0 0 0-3.58 22.02c.57.1.78-.25.78-.55v-2.16c-3.18.7-3.85-1.34-3.85-1.34-.52-1.32-1.27-1.67-1.27-1.67-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.02 1.75 2.68 1.24 3.34.95.1-.74.4-1.24.73-1.53-2.54-.29-5.2-1.27-5.2-5.65 0-1.25.45-2.26 1.18-3.06-.12-.29-.51-1.45.11-3.02 0 0 .96-.31 3.12 1.17a10.8 10.8 0 0 1 5.68 0c2.16-1.48 3.12-1.17 3.12-1.17.62 1.57.23 2.73.11 3.02.73.8 1.18 1.81 1.18 3.06 0 4.39-2.67 5.35-5.21 5.64.41.36.78 1.08.78 2.18v3.23c0 .3.2.65.79.54A11.3 11.3 0 0 0 12 .7Z" /></svg><span>{copy.github}</span></span><span aria-hidden="true">↗</span></a>
+      <a href={PROJECT_URL} target="_blank" rel="noreferrer noopener"><span class="projectLinkLabel"><svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M12 .7a11.3 11.3 0 0 0-3.58 22.02c.57.1.78-.25.78-.55v-2.16c-3.18.7-3.85-1.34-3.85-1.34-.52-1.32-1.27-1.67-1.27-1.67-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.02 1.75 2.68 1.24 3.34.95.1-.74.4-1.24.73-1.53-2.54-.29-5.2-1.27-5.2-5.65 0-1.25.45-2.26 1.18-3.06-.12-.29-.51-1.45.11-3.02 0 0 .96-.31 3.12 1.17a10.8 10.8 0 0 1 5.68 0c2.16-1.48 3.12-1.17 3.12-1.17.62 1.57.23 2.73.11 3.02.73.8 1.18 1.81 1.18 3.06 0 4.39-2.67 5.35-5.21 5.64.41.36.78 1.08.78 2.18v3.23c0 .3.2.65.79.54A11.3 11.3 0 0 0 12 .7Z" /></svg><span>{copy.github}</span></span><span aria-hidden="true">↗</span></a>
       <a href={COMMUNITY_URL} target="_blank" rel="noreferrer noopener"><span class="projectLinkLabel"><img src="/icons/assets/telegram-messenger.png" alt="" width="20" height="20" loading="lazy" decoding="async" /><span>{copy.telegram}</span></span><span aria-hidden="true">↗</span></a>
       <a href="/terms"><span class="projectLinkLabel"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9m-6-6 6 6m-6-6v6h6M8 13h8M8 17h6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /></svg><span>{copy.terms}</span></span><span aria-hidden="true">↗</span></a>
     </div>
@@ -234,7 +234,8 @@
   .otcNetworkRow { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-top: 22px; }
   .otcNetworkGroup h3 { margin: 0 0 10px; font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--color-text-soft); }
   .otcChips { display: flex; flex-wrap: wrap; gap: 8px; }
-  .otcChips span { padding: 6px 10px; border-radius: 999px; font-size: 12px; font-weight: 750; }
+  .otcChips span { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 999px; font-size: 12px; font-weight: 750; }
+  .otcChips span img { display: block; width: 16px; height: 16px; flex: 0 0 auto; object-fit: contain; }
   .otcChips.live span { background: var(--color-accent); color: #152016; }
   .otcChips.soon span { background: var(--color-panel); color: var(--color-text-faint); border: 1px dashed var(--color-border-strong); }
   .otcOpen { display: inline-flex; margin-top: 22px; min-height: 44px; align-items: center; padding: 10px 16px; border: 1px solid var(--color-accent-strong); border-radius: 8px; background: var(--color-accent); color: #152016; font-weight: 750; }
@@ -242,7 +243,8 @@
   .otcWallets h3 { margin: 0 0 8px; }
   .otcWallets p { margin-bottom: 16px; font-size: 14px; }
   .walletChips { display: flex; flex-wrap: wrap; gap: 8px; }
-  .walletChips span { padding: 5px 9px; border: 1px solid var(--color-border); border-radius: 6px; background: var(--color-paper); font-size: 11px; font-weight: 650; }
+  .walletChips span { display: inline-flex; align-items: center; gap: 5px; padding: 5px 9px; border: 1px solid var(--color-border); border-radius: 6px; background: var(--color-paper); font-size: 11px; font-weight: 650; }
+  .walletChips span img { display: block; width: 14px; height: 14px; flex: 0 0 auto; object-fit: contain; }
   @media (max-width: 980px) { .otcSpotlight { grid-template-columns: 1fr; } .otcNetworkRow { grid-template-columns: 1fr; } }
   @media (max-width: 640px) { .otcSpotlight { padding: 22px 18px; } }
 </style>
