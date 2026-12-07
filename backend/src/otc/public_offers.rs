@@ -58,7 +58,8 @@ pub(crate) fn fee_policy(basis: u128, basis_asset: &str) -> Value {
     json!({
         "version": P2P_FEE_VERSION, "rate": P2P_FEE_RATE, "floor": "0",
         "basis_units": basis.to_string(), "fee_units": fee.to_string(),
-        "net_units": basis.saturating_sub(fee).to_string(), "precision": P2P_FEE_PRECISION,
+        "net_units": basis.to_string(), "gross_units": basis.saturating_add(fee).to_string(),
+        "precision": P2P_FEE_PRECISION,
         "asset": "USDT", "basis_asset": basis_asset,
         "conversion": {"from": basis_asset, "to": "USDT", "rate": "1"},
         "payer": "stablecoin_sender", "withheld": true,
@@ -449,7 +450,8 @@ mod tests {
         assert_eq!(terms["fee_policy"]["precision"], 6);
         assert_eq!(terms["fee_policy"]["basis_units"], "30000000");
         assert_eq!(terms["fee_policy"]["fee_units"], "900000");
-        assert_eq!(terms["fee_policy"]["net_units"], "29100000");
+        assert_eq!(terms["fee_policy"]["net_units"], "30000000");
+        assert_eq!(terms["fee_policy"]["gross_units"], "30900000");
         assert_eq!(terms["fee_policy"]["asset"], "USDT");
         assert_eq!(terms["fee_policy"]["basis_asset"], "USDT");
         assert_eq!(terms["fee_policy"]["conversion"]["rate"], "1");
@@ -509,7 +511,8 @@ mod tests {
     fn p2p_fee_policy_rounds_up_at_six_decimals_without_a_floor() {
         let tiny = fee_policy(1, "USDT");
         assert_eq!(tiny["fee_units"], "1");
-        assert_eq!(tiny["net_units"], "0");
+        assert_eq!(tiny["net_units"], "1");
+        assert_eq!(tiny["gross_units"], "2");
         let usdc = fee_policy(11_889_000, "USDC");
         assert_eq!(usdc["asset"], "USDT");
         assert_eq!(usdc["basis_asset"], "USDC");
@@ -521,7 +524,8 @@ mod tests {
         let policy = fee_policy(11_889_000, "USDT");
         assert_eq!(policy["basis_units"], "11889000");
         assert_eq!(policy["fee_units"], "356670");
-        assert_eq!(policy["net_units"], "11532330");
+        assert_eq!(policy["net_units"], "11889000");
+        assert_eq!(policy["gross_units"], "12245670");
         assert_eq!(policy["floor"], "0");
     }
 

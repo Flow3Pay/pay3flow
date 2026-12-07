@@ -745,7 +745,10 @@ impl Service {
                     if temp.is_some() {
                         // The temporary wallet receives the gross amount; the
                         // worker withholds the fee and pays the net onward.
-                        text("usdt_units")
+                        body["fee_policy"]["gross_units"]
+                            .as_str()
+                            .map(str::to_string)
+                            .unwrap_or_else(|| text("usdt_units"))
                     } else {
                         body["fee_policy"]["net_units"]
                             .as_str()

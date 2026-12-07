@@ -216,12 +216,14 @@ mod tests {
             identicon("0:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
         assert!(validate_avatar(&avatar).is_ok());
         assert!(validate_avatar("https://example.com/a.png").is_err());
-        let injected = format!(
-            "{}",
-            avatar.replace("</g>", "</g><script>alert(1)</script>")
-        );
+        let encoded = avatar.strip_prefix(AVATAR_PREFIX).unwrap();
+        let decoded = STANDARD.decode(encoded).unwrap();
+        let svg = String::from_utf8(decoded).unwrap();
+        let injected_svg = svg.replace("</g>", "</g><script>alert(1)</script>");
+        let injected = format!("{}{}", AVATAR_PREFIX, STANDARD.encode(injected_svg));
         assert!(validate_avatar(&injected).is_err());
-        let foreign = format!("{}", avatar.replace("<g ", "<g onload=\"x\" "));
+        let foreign_svg = svg.replace("<g ", "<g onload=\"x\" ");
+        let foreign = format!("{}{}", AVATAR_PREFIX, STANDARD.encode(foreign_svg));
         assert!(validate_avatar(&foreign).is_err());
     }
 }

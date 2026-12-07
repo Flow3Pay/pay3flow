@@ -295,7 +295,7 @@ test("the modal names the exact token each viewer sends and receives", () => {
   assert.deepEqual(p2pViewerLegs(deal({
     fee_policy: {
       version: "v1", rate: "0.03", floor: "0", basis_units: "11889000",
-      fee_units: "356670", net_units: "11532330", precision: 6,
+      fee_units: "356670", net_units: "11889000", precision: 6,
     },
   })), {
     send: { asset: "USDT", amount: "11.889" },
@@ -331,7 +331,7 @@ test("fee collection status follows a verified fee attempt and formats exact USD
     fee_accrued: true,
     fee_policy: {
       version: "v1", rate: "0.03", floor: "5", basis_units: "10000000",
-      fee_units: "5000000", net_units: "9500000", precision: 6,
+      fee_units: "5000000", net_units: "10000000", precision: 6,
     },
   });
   assert.equal(p2pFeeStatus(completed), "accrued");

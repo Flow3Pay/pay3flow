@@ -141,5 +141,5 @@ export function p2pFeeSplit(usdt: string): { basis: string; fee: string; net: st
   const units = offerUnits(usdt, 6);
   if (units === null) return null;
   const fee = (units * 3n + 99n) / 100n;
-  return { basis: decimal(units.toString(), 6), fee: decimal(fee.toString(), 6), net: decimal((units - fee).toString(), 6) };
+  return { basis: decimal((units + fee).toString(), 6), fee: decimal(fee.toString(), 6), net: decimal(units.toString(), 6) };
 }

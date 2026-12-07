@@ -431,8 +431,9 @@ impl Service {
         }
         let net = self.temp_net(&row.chain, &row.body)?;
         let gross = amount::integer(
-            row.body["usdt_units"]
+            row.body["fee_policy"]["gross_units"]
                 .as_str()
+                .or_else(|| row.body["usdt_units"].as_str())
                 .ok_or_else(|| invalid("deal terms are malformed"))?,
         )?;
         let payout = amount::integer(
@@ -1585,8 +1586,9 @@ impl Service {
         chain: TokenChain,
     ) -> Result<()> {
         let gross = amount::integer(
-            row.body["usdt_units"]
+            row.body["fee_policy"]["gross_units"]
                 .as_str()
+                .or_else(|| row.body["usdt_units"].as_str())
                 .ok_or_else(|| invalid("deal terms are malformed"))?,
         )?;
         let payout = amount::integer(
@@ -3073,8 +3075,8 @@ mod tests {
 
     #[test]
     fn fee_is_withheld_from_the_gross_deposit() {
-        assert_eq!(fee_split(100_000_000, 97_000_000).unwrap(), 3_000_000);
-        assert_eq!(fee_split(30_000_000, 29_100_000).unwrap(), 900_000);
+        assert_eq!(fee_split(103_000_000, 100_000_000).unwrap(), 3_000_000);
+        assert_eq!(fee_split(30_900_000, 30_000_000).unwrap(), 900_000);
         assert!(fee_split(1_000, 0).is_err());
         assert!(fee_split(1_000, 1_001).is_err());
     }

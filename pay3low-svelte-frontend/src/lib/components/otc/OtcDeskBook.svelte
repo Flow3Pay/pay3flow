@@ -63,7 +63,7 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
   $: takerFee = selectedOffer ? p2pFeeSplit(selectedOffer.terms.usdt_amount) : null;
   $: takerPaysToken = takerSide === "sell";
   $: takerSymbol = selectedOffer && takerPaysToken ? offerStablecoin(selectedOffer) : "EVER";
-  $: takerAmount = selectedOffer ? (takerPaysToken ? takerFee?.net ?? selectedOffer.terms.usdt_amount : selectedOffer.terms.ever_amount) : "";
+  $: takerAmount = selectedOffer ? (takerPaysToken ? takerFee?.basis ?? selectedOffer.terms.usdt_amount : selectedOffer.terms.ever_amount) : "";
   $: takerPrecision = takerPaysToken ? 6 : 9;
   // The taker of a sell offer pays the stablecoin leg, so it can come from any
   // source network the provider can route to the seller's receiving network.

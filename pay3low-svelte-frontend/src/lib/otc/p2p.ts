@@ -97,6 +97,7 @@ export interface P2pFeePolicy {
   basis_units: string;
   fee_units: string;
   net_units: string;
+  gross_units?: string;
   precision: number;
 }
 

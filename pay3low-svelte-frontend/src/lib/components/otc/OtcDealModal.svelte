@@ -835,7 +835,7 @@
     <div class="flow" class:active={flowActive} class:done={paymentDone && payoutDone}>
       <span class="token usdt" class:done={paymentDone} class:active={p2pLegActive(deal, "payment")} class:failed={p2pLegFailed(deal, "payment")}>
         <img src={deal.terms.stablecoin === "USDC" ? "/icons/assets/usdc.png" : "/icons/assets/usdt.png"} alt="" width="24" height="24" />
-        <b>{deal.terms.usdt_amount}</b>
+        <b>{tempWalletDeal && deal.fee_policy?.gross_units ? p2pFormatUnits(deal.fee_policy.gross_units, deal.fee_policy.precision) : deal.terms.usdt_amount}</b>
       </span>
       <span class="rail" aria-hidden="true"><img src="/icons/assets/p2p-flow-icon.png" alt="" width="32" height="32" /></span>
       <span class="token ever" class:done={payoutDone} class:active={p2pLegActive(deal, "payout")} class:failed={p2pLegFailed(deal, "payout")}>
