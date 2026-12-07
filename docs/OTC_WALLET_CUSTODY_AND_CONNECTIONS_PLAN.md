@@ -55,6 +55,31 @@ Intents либо доставку через выходной временный
 - При изменении API или поведения обновить `backend/src/server/openapi.rs` и
   соответствующие документы в `docs/`.
 
+### Точные ссылки на ключевые участки кодовой базы
+
+| Область | Точный файл и фрагмент |
+| --- | --- |
+| Выбор временного кошелька OTC и создание settlement | [`backend/src/otc/p2p.rs`, строки 452-525](../backend/src/otc/p2p.rs#L452-L525) |
+| Обработка `intents_submitted` и переход к выходному payout | [`backend/src/otc/temp_settle.rs`, строки 549-678](../backend/src/otc/temp_settle.rs#L549-L678) |
+| Кросс-сетевой quote через NEAR Intents | [`backend/src/otc/temp_settle.rs`, строки 733-862](../backend/src/otc/temp_settle.rs#L733-L862) |
+| Выплата получателю после успешного вывода Intents | [`backend/src/otc/temp_settle.rs`, строки 864-1030](../backend/src/otc/temp_settle.rs#L864-L1030) |
+| Хранение состояний временных settlement и quote | [`backend/migrations/otc_temp_settlements.sql`, строки 1-64](../backend/migrations/otc_temp_settlements.sql#L1-L64) |
+| Реестр OTC-сессий и привязанных кошельков | [`backend/migrations/otc.sql`, строки 1-20 и 121-126](../backend/migrations/otc.sql#L1-L20) и [отдельный блок login-wallets](../backend/migrations/otc.sql#L121-L126) |
+| SQL-очередь и данные settlement worker | [`backend/src/db/repo/temp_wallets.rs`, строки 27-48](../backend/src/db/repo/temp_wallets.rs#L27-L48) |
+| Главный wallet picker и вложенные списки коннекторов | [`pay3low-svelte-frontend/src/lib/components/WalletMenu.svelte`, строки 185-235](../pay3low-svelte-frontend/src/lib/components/WalletMenu.svelte#L185-L235) и [разметка выбора, 309-350](../pay3low-svelte-frontend/src/lib/components/WalletMenu.svelte#L309-L350) |
+| Состояние и переключение modes wallet dialog | [`pay3low-svelte-frontend/src/lib/wallet-dialog.ts`, строки 1-32](../pay3low-svelte-frontend/src/lib/wallet-dialog.ts#L1-L32) |
+| Хранение активных wallet-сессий в frontend | [`pay3low-svelte-frontend/src/lib/wallet-session.ts`, строки 1-68](../pay3low-svelte-frontend/src/lib/wallet-session.ts#L1-L68) |
+| Reown/AppKit и выбор EVM connector | [`pay3low-svelte-frontend/src/lib/wallet-execution.ts`, строки 257-303](../pay3low-svelte-frontend/src/lib/wallet-execution.ts#L257-L303) и [подключение EVM, 465-470](../pay3low-svelte-frontend/src/lib/wallet-execution.ts#L465-L470) |
+| Solana/Sui/TON коннекторы и множественный выбор | [`pay3low-svelte-frontend/src/lib/wallet-multichain.ts`, строки 135-199](../pay3low-svelte-frontend/src/lib/wallet-multichain.ts#L135-L199), [TON Connect, 277-310](../pay3low-svelte-frontend/src/lib/wallet-multichain.ts#L277-L310) и [общий выбор, 355-390](../pay3low-svelte-frontend/src/lib/wallet-multichain.ts#L355-L390) |
+| Стабильные ID кошельковых коннекторов | [`pay3low-svelte-frontend/src/lib/wallet-connector-choice.ts`, строки 1-20](../pay3low-svelte-frontend/src/lib/wallet-connector-choice.ts#L1-L20) |
+| Unit-тесты выбора коннекторов | [`pay3low-svelte-frontend/tests/wallet-connector-choice.test.ts`](../pay3low-svelte-frontend/tests/wallet-connector-choice.test.ts) |
+| E2E-сценарии wallet и OTC | [`pay3low-svelte-frontend/tests/wallet-execution.spec.ts`](../pay3low-svelte-frontend/tests/wallet-execution.spec.ts) и [`pay3low-svelte-frontend/tests/otc.spec.ts`](../pay3low-svelte-frontend/tests/otc.spec.ts) |
+| Runtime-переменные WalletConnect/Reown | [`docs/configuration.md`, раздел frontend runtime configuration](configuration.md#L155-L189) |
+| Схема API backend | [`backend/src/server/openapi.rs`](../backend/src/server/openapi.rs) |
+| Требования OTC multi-chain | [`docs/OTC_MULTI_CHAIN_REQUIREMENTS.md`](OTC_MULTI_CHAIN_REQUIREMENTS.md) |
+| Архитектура временных multichain кошельков | [`docs/OTC_TEMP_MULTICHAIN_WALLETS.md`](OTC_TEMP_MULTICHAIN_WALLETS.md) |
+| Маршрутизация NEAR Intents | [`docs/near-intents-routes.md`](near-intents-routes.md) |
+
 ## Зафиксированное продуктовое поведение
 
 ### Custody и доставка Intents
@@ -120,10 +145,10 @@ Intents либо доставку через выходной временный
   Источники/пожелания пользователя:
   - Injected — существующая обычная иконка кошелька
     `/icons/ui/wallet-connect.svg`;
-  - WalletConnect — PNG по указанной пользователем ссылке Wikimedia;
-  - Trust Wallet — PNG по указанной пользователем ссылке UXWing;
-  - MetaMask — PNG по указанной пользователем ссылке Streamline;
-  - TON Connect — изображение по указанной пользователем ссылке ibb.co.
+  - [WalletConnect — PNG с Wikimedia](https://upload.wikimedia.org/wikipedia/commons/1/13/Walletconnect-logo.png);
+  - [Trust Wallet — PNG с UXWing](https://uxwing.com/wp-content/themes/uxwing/download/brands-and-social-media/trust-wallet-icon.png);
+  - [MetaMask — PNG с Streamline](https://assets.streamlinehq.com/image/private/w_300,h_300,ar_1/f_auto/v1/icons/4/metamask-icon-h78awpj8onqbljapxztu7.png/metamask-icon-0oc47ia2hoqlsp065oxwh.png);
+  - [TON Connect — источник с ibb.co](https://ibb.co/6Jn4T1GS).
 - Проверить доступность исходных изображений, лицензионные/брендовые
   требования, корректный формат и прозрачность; оптимизировать и сохранить в
   `static/` frontend. Если URL TON Connect ведёт на страницу, а не на файл,
