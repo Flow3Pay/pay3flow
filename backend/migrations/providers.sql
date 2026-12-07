@@ -4114,7 +4114,7 @@ source_file = EXCLUDED.source_file,
 updated_at = now();
 
 INSERT INTO banks (name, method_id, display_name, role, country, currency, domain, icon_url, schemes, status, kind, color, initials, popular, bank_fee_percent, p2p_query, currency_group, picker_visible, source_file)
-VALUES ('global-apt', 'global-apt', 'Aptos', 'both', 'GLOBAL', 'APT', '', '/icons/assets/apt.webp', '', 'enabled', 'wallet', '#111827', 'APT', false, NULL, 'APT', NULL, TRUE, 'payment-methods/Providerfile')
+VALUES ('global-apt', 'global-apt', 'Aptos', 'both', 'GLOBAL', 'APT', '', '/icons/assets/apt.png', '', 'enabled', 'wallet', '#111827', 'APT', false, NULL, 'APT', NULL, TRUE, 'payment-methods/Providerfile')
 ON CONFLICT (name) DO UPDATE SET
 method_id = EXCLUDED.method_id,
 display_name = EXCLUDED.display_name,

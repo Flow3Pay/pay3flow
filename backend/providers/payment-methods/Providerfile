@@ -170,7 +170,7 @@ payment_methods = [
   { id = "global-matic", name = "Polygon", country = "GLOBAL", currency = "MATIC", kind = "wallet", color = "#8247e5", initials = "MATIC", icon_url = "/icons/assets/matic.webp", p2p_query = "MATIC" },
   { id = "global-bch", name = "Bitcoin Cash", country = "GLOBAL", currency = "BCH", kind = "wallet", color = "#8dc351", initials = "BCH", icon_url = "/icons/assets/bch.webp", p2p_query = "BCH" },
   { id = "global-near", name = "NEAR Protocol", country = "GLOBAL", currency = "NEAR", kind = "wallet", color = "#111827", initials = "NEAR", icon_url = "/icons/assets/near.png", p2p_query = "NEAR" },
-  { id = "global-apt", name = "Aptos", country = "GLOBAL", currency = "APT", kind = "wallet", color = "#111827", initials = "APT", icon_url = "/icons/assets/apt.webp", p2p_query = "APT" },
+  { id = "global-apt", name = "Aptos", country = "GLOBAL", currency = "APT", kind = "wallet", color = "#111827", initials = "APT", icon_url = "/icons/assets/apt.png", p2p_query = "APT" },
   { id = "global-atom", name = "Cosmos", country = "GLOBAL", currency = "ATOM", kind = "wallet", color = "#2e3148", initials = "ATOM", icon_url = "/icons/assets/atom.webp", p2p_query = "ATOM" },
   { id = "global-uni", name = "Uniswap", country = "GLOBAL", currency = "UNI", kind = "wallet", color = "#ff007a", initials = "UNI", icon_url = "/icons/assets/uni.webp", p2p_query = "UNI" },
   { id = "global-sui", name = "Sui", country = "GLOBAL", currency = "SUI", kind = "wallet", color = "#6fbcf0", initials = "SUI", icon_url = "/icons/assets/sui.png", p2p_query = "SUI" },
