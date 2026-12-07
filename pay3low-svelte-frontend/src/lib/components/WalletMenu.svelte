@@ -30,7 +30,7 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
     { family: "evm", network: "ink", label: "Ink", icon: "/icons/assets/eth.png", keywords: "Kraken EVM" },
     { family: "evm", network: "sei", label: "Sei", icon: assetIcon("sei"), keywords: "SEI EVM" },
     { family: "near", network: "near", label: "NEAR", icon: assetIcon("near"), keywords: "NEAR Protocol нир" },
-    { family: "tron", network: "tron", label: "TRON", icon: "/icons/assets/trx.webp", keywords: "TRX трон" },
+    { family: "tron", network: "tron", label: "TRON", icon: "/icons/assets/trx.png", keywords: "TRX трон" },
     { family: "solana", network: "solana", label: "Solana", icon: "/icons/assets/sol.png", keywords: "SOL Solana солана" },
     { family: "sui", network: "sui", label: "Sui", icon: "/icons/assets/sui.webp", keywords: "SUI sui" },
     { family: "aptos", network: "aptos", label: "Aptos", icon: "/icons/assets/apt.webp", keywords: "APT aptos" },
