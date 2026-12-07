@@ -154,10 +154,6 @@ test("backend outage pauses new RFQs without collapsing the terminal", async ({ 
 test("navigation and public sharing retain the terminal without exposing private terms", async ({ page }, testInfo) => {
   const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
   await fixtures(page, { signedIn: true, state: "quoted" }); await open(page); await select(page, "quoted");
-  const sent = page.waitForRequest(request => new URL(request.url()).pathname === "/share-links" && request.method() === "POST");
-  await page.getByRole("button", { name: "Share OTC", exact: true }).click();
-  const payload = (await sent).postDataJSON(); expect(payload).toEqual({ target: "/#/otc?market=EVER-USDT&side=buy&lang=en" });
-  await expect(page.getByRole("dialog", { name: "Share OTC", exact: true })).toBeVisible(); await page.keyboard.press("Escape");
   await page.screenshot({ path: testInfo.outputPath("real-otc-terminal-simulation.png"), fullPage: true });
   await page.getByRole("link", { name: "SWAP", exact: true }).click(); await expect(page.getByTestId("otc-workspace")).toHaveCount(0);
   await page.getByRole("link", { name: "OTC EVER", exact: true }).click(); await expect(page.getByRole("heading", { name: "Buy EVER · quoted" })).toBeVisible();

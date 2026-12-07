@@ -30,7 +30,7 @@
 </svelte:head>
 
 <div class="appShell" use:localize>
-  <Header activePage="trends" shareUrl="/trends" />
+  <Header activePage="trends" />
   <main><TrendsWall /></main>
 </div>
 

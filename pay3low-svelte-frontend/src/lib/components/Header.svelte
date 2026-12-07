@@ -1,6 +1,4 @@
 <script lang="ts">
-  import { createShortShare, type OtcPreview } from "$lib/share-links";
-  import { exchangeShareImage, exchangeShareUrl, type ExchangeShareState } from "$lib/exchange-share";
   import WalletMenu from "./WalletMenu.svelte";
   import { tick, onDestroy } from "svelte";
   import { API_BASE_URL, apiUrl } from "$lib/api";
@@ -14,66 +12,10 @@
   const menuIcon = "/icons/ui/menu.svg";
 
 
-  export let shareState: ExchangeShareState | null = null;
   export let activePage: "swap" | "otc" | "futures" | "about" | "providers" | "trends" = "swap";
   export let swapHref = "/#/swap";
   export let otcHref = "/#/otc";
   export let onOtcNavigate: () => void = () => {};
-  export let otcPreview: OtcPreview | null = null;
-  export let shareUrl: string | null = null;
-  let shareMessage = "";
-  let shareMessageTimer: ReturnType<typeof setTimeout> | undefined;
-  let ShareDialog: typeof import("./ExchangeShareDialog.svelte").default | null = null;
-  let sharedState: ExchangeShareState | null = null;
-  let shareLink = "";
-  let shareImage: string | null = null;
-  let sharingOtc = false;
-  let sharingTrends = false;
-  $: shareTitle = activePage === "trends" ? "Share trends" : activePage === "otc" ? "Share OTC" : "Share exchange";
-  $: shareHasDialog = Boolean(shareState) || activePage === "otc" || activePage === "trends";
-  let shareOpen = false;
-  let shareLoading = false;
-  async function openShare() {
-    if (shareLoading) return;
-    sharingOtc = activePage === "otc" && Boolean(shareUrl);
-    sharingTrends = activePage === "trends" && Boolean(shareUrl);
-    if (!shareState && shareUrl && !sharingOtc && !sharingTrends) {
-      try { await navigator.clipboard.writeText(new URL(shareUrl, location.origin).toString()); shareMessage = t("Link copied", {}, activeLocale); }
-      catch { shareMessage = t("Could not copy link", {}, activeLocale); }
-      clearTimeout(shareMessageTimer);
-      shareMessageTimer = setTimeout(() => shareMessage = "", 3000);
-      return;
-    }
-    if (!shareState && !sharingOtc && !sharingTrends) return;
-    shareLoading = true;
-    try {
-      if (menuOpen) await closeMenu();
-      if (sharingTrends) {
-        sharedState = null;
-        const target = new URL(shareUrl!, location.origin);
-        target.searchParams.set("lang", activeLocale);
-        shareLink = target.toString();
-        shareImage = `${target.origin}/trends/preview.png?lang=${activeLocale}&v=1`;
-      } else if (sharingOtc) {
-        sharedState = null;
-        const target = `${shareUrl}&lang=${activeLocale}`;
-        shareLink = await createShortShare(target, otcPreview);
-        shareImage = `${shareLink}/preview.png?v=3`;
-      } else if (shareState) {
-        sharedState = { ...shareState, sources: [...shareState.sources], methods: [...shareState.methods], assets: [...shareState.assets] };
-        const fullUrl = exchangeShareUrl(location.origin, sharedState, activeLocale);
-        const parsed = new URL(fullUrl);
-        shareImage = exchangeShareImage(location.origin, sharedState.source, sharedState.target, parsed.searchParams);
-        shareLink = await createShortShare(`${parsed.pathname}${parsed.search}`);
-      }
-      ShareDialog ??= (await import("./ExchangeShareDialog.svelte")).default;
-      shareOpen = true;
-    } catch {
-      shareMessage = t("Could not create share link. Try again.", {}, activeLocale);
-      clearTimeout(shareMessageTimer);
-      shareMessageTimer = setTimeout(() => shareMessage = "", 5000);
-    } finally { shareLoading = false; }
-  }
   const apiDocsHref = API_BASE_URL ? apiUrl("/scalar").toString() : "/scalar";
   let menuOpen = false;
   let menuDuration = 180;
@@ -160,7 +102,6 @@
       items[next]?.focus();
     }
   }
-  onDestroy(() => clearTimeout(shareMessageTimer));
   function toggleTheme() {
     const root = document.documentElement;
     const theme = root.dataset.theme === "dark" ? "light" : "dark";
@@ -200,13 +141,9 @@
         {#if languageOpen}<div class="languageMenu" id="header-language-menu" role="listbox" aria-label={t("Switch language", {}, activeLocale)}>{#each languages as language}<button type="button" role="option" tabindex="-1" aria-selected={activeLocale === language.locale} on:click={() => selectLanguage(language.locale)}><img class="languageFlag" src={`/icons/flags/${language.flag}.svg`} alt="" width="22" height="22" /><span lang={language.locale}>{language.name}</span>{#if activeLocale === language.locale}<span class="languageCheck" aria-hidden="true">✓</span>{/if}</button>{/each}</div>{/if}
       </div>
       <button class="themeToggle" type="button" on:click={toggleTheme} aria-label={t("Switch theme", {}, activeLocale)} use:hotkey={{ keys: "alt+t", allowInInputs: true, global: true }}><img class="moonIcon" src={moonIcon} alt="" width="20" height="20" /><img class="sunIcon" src={sunIcon} alt="" width="20" height="20" /></button>
-      {#if shareState || shareUrl}<button type="button" class="shareButton" aria-label={t(shareTitle, {}, activeLocale)} title={t(shareTitle, {}, activeLocale)} aria-haspopup={shareHasDialog ? "dialog" : undefined} aria-expanded={shareHasDialog ? shareOpen : undefined} aria-busy={shareLoading} use:hotkey={{ keys: "alt+backspace", global: true }} on:click={openShare}><img src="/icons/ui/share.svg" alt="" width="20" height="20" /></button>{/if}
-      {#if shareMessage}<span class="shareMessage" role="status">{shareMessage}</span>{/if}
     </div>
   </div>
 </header>
-{#if shareOpen && ShareDialog}<svelte:component this={ShareDialog} state={sharedState} url={shareLink} imageUrl={shareImage} shareTitle={sharingTrends ? "Share trends" : sharingOtc ? "Share OTC" : "Share exchange"} shareDescription={sharingTrends ? "Send this link to open the exchange trend wall." : sharingOtc ? "Send this link to open the same OTC settings." : "Send this link to open the same exchange settings."} linkLabel={sharingTrends ? "Trends link" : sharingOtc ? "OTC link" : "Exchange link"} previewAlt={sharingTrends ? t("Exchange trend wall", {}, activeLocale) : sharingOtc ? "Pay3Flow OTC · Bridge · Chart · Orderbook" : ""} onClose={() => shareOpen = false} />{/if}
-
 <style>
 .header { position: relative; z-index: 50; padding: 16px var(--page-gutter) 8px; }
 .inner { display: flex; width: min(var(--layout-width), 100%); min-height: 58px; align-items: center; gap: 14px; margin: 0 auto; padding: 6px 8px; border: 1px solid var(--color-border); border-radius: 13px; background: var(--color-paper); }

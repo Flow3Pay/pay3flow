@@ -33,7 +33,7 @@
 </svelte:head>
 
 <div class="appShell" bind:this={shell} use:localize>
-  <Header activePage="about" shareUrl="/about" />
+  <Header activePage="about" />
   <main><HomeOverview {paymentMethods} {providerCatalog} /></main>
   <footer class="siteFooter"><span>Pay3Flow</span><span>{t("Live routing infrastructure · Public market estimates", {}, $locale)}</span><a href="/terms">{t("Usage policy", {}, $locale)}</a></footer>
 </div>
