@@ -22,6 +22,7 @@
   let copied = false;
   let loading = data.signedIn;
   let busy = false;
+  let walletReady = false;
   let walletStatus = "";
   let message = "";
   let mode: "project" | "token" | undefined;
@@ -97,7 +98,10 @@
     finally { loading = false; }
   }
 
-  onMount(() => { if (data.signedIn) void loadProjects(); });
+  onMount(() => {
+    walletReady = true;
+    if (data.signedIn) void loadProjects();
+  });
 
   async function openForm(next: "project" | "token") {
     mode = next;
@@ -173,7 +177,7 @@
     <section class="panel sign-in" aria-labelledby="sign-in-title">
       <h2 id="sign-in-title">Sign in to B2B Projects</h2>
       <p>Use your Ethereum wallet to manage projects and create API tokens. You’ll sign a message to prove wallet ownership.</p>
-      <button type="button" class="button primary" disabled={Boolean(walletStatus)} on:click={signInWithWallet}>Connect Ethereum wallet</button>
+      <button type="button" class="button primary" disabled={!walletReady || Boolean(walletStatus)} on:click={signInWithWallet}>Connect Ethereum wallet</button>
       {#if walletStatus}<p role="status">{walletStatus}</p>{/if}
       {#if message}<p class="error" role="alert">{message}</p>{/if}
       <details open={Boolean(form?.message)}>

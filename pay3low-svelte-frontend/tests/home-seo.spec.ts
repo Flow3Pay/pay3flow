@@ -174,7 +174,7 @@ test("B2B navigation opens the merchant Projects dashboard", async ({ page }) =>
   await expect(page).toHaveURL(/\/business\/projects$/);
   await expect(page.getByRole("heading", { level: 1, name: "Projects" })).toBeVisible();
   await expect(b2b).toHaveAttribute("aria-current", "page");
-  await expect(page.getByRole("button", { name: "Connect Ethereum wallet" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Connect Ethereum wallet" })).toBeEnabled();
   await page.getByText("Use an existing Pay3Flow session").click();
   await expect(page.getByLabel("Pay3Flow session token")).toBeVisible();
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
