@@ -151,7 +151,8 @@ pub async fn authenticate(pool: &DbPool, bearer: &str) -> Result<AuthenticatedKe
              FROM b2b_api_keys k \
              JOIN b2b_projects p ON p.id = k.project_id \
              JOIN b2b_merchants m ON m.id = p.merchant_id \
-             WHERE k.prefix = $1 AND p.status = 'active' AND m.status = 'active'",
+             WHERE k.prefix = $1 AND p.status = 'active' \
+               AND (m.status = 'active' OR (m.status = 'draft' AND k.env = 'test'))",
             &[&prefix],
         )
         .await?;
