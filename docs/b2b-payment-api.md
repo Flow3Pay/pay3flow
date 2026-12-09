@@ -9,6 +9,22 @@
 
 Status: phase 1 implemented · 2026-11-10 · scope: v1
 
+## Dashboard API tokens
+
+Open **B2B → Projects**, sign in with a Pay3Flow user session JWT, then
+choose or create a project. **Create API token** lets you name a test token and
+choose checkout creation, transfer reads, or both. Copy the full `sk_test_…`
+secret when shown. The dashboard lists its prefix and permissions afterward.
+Revocation immediately refuses subsequent requests with that token.
+
+Send the token as `Authorization: Bearer sk_test_…`. `orders:write` authorizes
+`POST /api/v1/payments`. `orders:read` authorizes `GET /api/v1/transfers` and
+`GET /api/v1/transfers/{id}` for the project's test checkouts. A test token pins
+the order's environment to `test`. That label does not switch the configured
+quote provider to a sandbox. Other B2B operations and project management use
+the existing user JWT. Token permissions never grant access to another project
+or merchant. This dashboard issues test tokens only.
+
 ## 1. Model
 
 A business asks Pay3Flow to move value from A to B: "send X, the recipient gets
@@ -17,9 +33,8 @@ executes, and the business makes no manual swap.
 
 - Visible commission for the business: **0%**.
 - Pay3Flow margin: embedded in the rate and collected by the platform.
-- V1 is described in OpenAPI first. Authentication reuses the existing user
-  Bearer token; merchant API keys are deferred until after the implementation
-  works (see §20–21).
+- V1 is described in OpenAPI first. It accepts a user Bearer token and supports
+  scoped project test tokens on hosted checkout and transfer read endpoints.
 - Sources: NEAR Intents now; Pay3Flow OTC when it becomes instant and covers the
   assets B2B needs.
 - Excluded: spot, P2P ads and ordinary exchangers (indicative only), and

@@ -593,6 +593,12 @@ Rules:
 
 ### 5.3 “Projects” — the folder for API keys
 
+The current dashboard at `/business/projects` implements merchant sign-in with
+an existing session JWT, project creation, and test token creation and
+revocation. The token scopes cover hosted checkout creation and project
+transfer reads. The remaining project tabs and production credentials below
+describe the planned portal.
+
 A **project** is the merchant's folder for keys: one product or token, its
 keys, its traffic and its revenue. Every API key belongs to exactly one project,
 so creating a key always starts with choosing or creating a project. Projects

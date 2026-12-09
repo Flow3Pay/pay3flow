@@ -12,6 +12,7 @@ pub mod key_coverage;
 pub mod keys;
 pub mod model;
 pub mod page;
+pub mod portal;
 pub mod qr;
 pub mod webhook;
 mod worker;
@@ -204,7 +205,7 @@ impl Service {
     /// Resolve the caller's merchant account, creating the v1 internal
     /// merchant on first use. API keys are deferred, so the user account is
     /// the merchant identity for now.
-    async fn merchant(&self, user_id: Uuid) -> Result<Uuid> {
+    pub(crate) async fn merchant(&self, user_id: Uuid) -> Result<Uuid> {
         let client = self.client().await?;
         if let Some(merchant_id) = repo::merchant_by_user(&client, user_id).await? {
             return Ok(merchant_id);
@@ -699,17 +700,50 @@ impl Service {
         request: &CreateCheckoutRequest,
         idempotency_key: Option<&str>,
     ) -> Result<CheckoutView> {
+        let merchant_id = self.merchant(user_id).await?;
+        self.create_merchant_checkout(merchant_id, None, request, idempotency_key)
+            .await
+    }
+
+    pub(crate) async fn create_key_checkout(
+        &self,
+        key: &keys::AuthenticatedKey,
+        request: &CreateCheckoutRequest,
+        idempotency_key: Option<&str>,
+    ) -> Result<CheckoutView> {
+        let mut request = request.clone();
+        if let Some(env) = request.quote.env.as_deref() {
+            if Self::env_value(Some(env))? != key.env.as_str() {
+                return Err(Error::Invalid(
+                    "Checkout environment must match the token".into(),
+                ));
+            }
+        }
+        request.quote.env = Some(key.env.as_str().into());
+        self.create_merchant_checkout(key.merchant_id, Some(key), &request, idempotency_key)
+            .await
+    }
+
+    async fn create_merchant_checkout(
+        &self,
+        merchant_id: Uuid,
+        api_key: Option<&keys::AuthenticatedKey>,
+        request: &CreateCheckoutRequest,
+        idempotency_key: Option<&str>,
+    ) -> Result<CheckoutView> {
         if let Some(url) = request.success_url.as_deref() {
             validate_http_url(url)?;
         }
-        let merchant_id = self.merchant(user_id).await?;
         let env = Self::env_value(request.quote.env.as_deref())?;
         let target = Self::validated_target(&request.quote)?;
         let request_hash = Self::request_hash(&request.quote)?;
         let key = idempotency_key
             .map(str::trim)
             .filter(|key| !key.is_empty())
-            .map(str::to_string);
+            .map(|value| match api_key {
+                Some(key) => format!("project:{}:{value}", key.project_id),
+                None => value.into(),
+            });
         if let Some(key) = &key {
             if let Some(existing) = self
                 .existing_checkout(
@@ -717,7 +751,7 @@ impl Service {
                     &env,
                     key,
                     &request_hash,
-                    request.success_url.as_deref(),
+                    api_key.map(|key| key.project_id),
                 )
                 .await?
             {
@@ -745,6 +779,8 @@ impl Service {
             request.quote.refund_address.trim(),
             &metadata,
             key.as_deref(),
+            api_key.map(|key| key.project_id),
+            api_key.map(|key| key.id),
         )
         .await?;
         let quote_id = self.insert_quote(&tx, order_id, &prepared).await?;
@@ -780,7 +816,7 @@ impl Service {
         env: &str,
         key: &str,
         request_hash: &str,
-        _success_url: Option<&str>,
+        project_id: Option<Uuid>,
     ) -> Result<Option<CheckoutView>> {
         let client = self.client().await?;
         let Some((order_id, stored, stored_status)) =
@@ -788,6 +824,13 @@ impl Service {
         else {
             return Ok(None);
         };
+        if let Some(project_id) = project_id {
+            if !repo::project_checkout_exists(&client, order_id, merchant_id, project_id, env)
+                .await?
+            {
+                return Err(Error::Conflict("Idempotency-Key is already in use".into()));
+            }
+        }
         if stored.as_deref() != Some(request_hash) {
             return Err(Error::Conflict(
                 "Idempotency-Key was already used with a different checkout".into(),
@@ -816,6 +859,49 @@ impl Service {
             success_url: stored_success_url,
             quote,
         }))
+    }
+
+    pub(crate) async fn key_transfer(
+        &self,
+        key: &keys::AuthenticatedKey,
+        order_id: Uuid,
+    ) -> Result<TransferView> {
+        let client = self.client().await?;
+        if !repo::project_checkout_exists(
+            &client,
+            order_id,
+            key.merchant_id,
+            key.project_id,
+            key.env.as_str(),
+        )
+        .await?
+        {
+            return Err(Error::NotFound);
+        }
+        drop(client);
+        self.load_transfer(key.merchant_id, order_id).await
+    }
+
+    pub(crate) async fn key_transfers(
+        &self,
+        key: &keys::AuthenticatedKey,
+        limit: i64,
+    ) -> Result<Vec<TransferView>> {
+        let client = self.client().await?;
+        let ids = repo::project_checkout_ids(
+            &client,
+            key.merchant_id,
+            key.project_id,
+            key.env.as_str(),
+            limit.clamp(1, 100),
+        )
+        .await?;
+        drop(client);
+        let mut views = Vec::with_capacity(ids.len());
+        for id in ids {
+            views.push(self.load_transfer(key.merchant_id, id).await?);
+        }
+        Ok(views)
     }
 
     async fn checkout_session(&self, token: &str) -> Result<(Uuid, Option<String>)> {

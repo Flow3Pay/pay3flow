@@ -74,7 +74,7 @@ impl KeyEnv {
 }
 
 /// Fresh key material ready to insert. `secret` is shown once and never stored.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct IssuedKey {
     pub secret: String,
     pub prefix: String,
@@ -134,7 +134,12 @@ fn verify_secret(secret: &str, encoded: &str) -> Result<bool, Error> {
 /// Look up an active key by the Bearer `sk_…` secret.
 pub async fn authenticate(pool: &DbPool, bearer: &str) -> Result<AuthenticatedKey, Error> {
     let secret = bearer.trim();
-    if !secret.starts_with("sk_") {
+    let body = secret
+        .strip_prefix("sk_test_")
+        .or_else(|| secret.strip_prefix("sk_live_"));
+    if !body
+        .is_some_and(|body| body.len() == 48 && body.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    {
         return Err(Error::Unauthorized("API key required".into()));
     }
     let prefix: String = secret.chars().take(16).collect();
@@ -145,10 +150,12 @@ pub async fn authenticate(pool: &DbPool, bearer: &str) -> Result<AuthenticatedKe
                     k.daily_request_limit, k.prefix, k.secret_hash, k.status \
              FROM b2b_api_keys k \
              JOIN b2b_projects p ON p.id = k.project_id \
-             WHERE k.prefix = $1",
+             JOIN b2b_merchants m ON m.id = p.merchant_id \
+             WHERE k.prefix = $1 AND p.status = 'active' AND m.status = 'active'",
             &[&prefix],
         )
         .await?;
+    drop(client);
     let Some(row) = row else {
         return Err(Error::Unauthorized("unknown or revoked API key".into()));
     };
@@ -157,7 +164,11 @@ pub async fn authenticate(pool: &DbPool, bearer: &str) -> Result<AuthenticatedKe
         return Err(Error::Unauthorized("unknown or revoked API key".into()));
     }
     let secret_hash: String = row.get("secret_hash");
-    if !verify_secret(secret, &secret_hash)? {
+    let secret = secret.to_owned();
+    if !tokio::task::spawn_blocking(move || verify_secret(&secret, &secret_hash))
+        .await
+        .map_err(|error| Error::Internal(error.into()))??
+    {
         return Err(Error::Unauthorized("unknown or revoked API key".into()));
     }
     let env = KeyEnv::parse(row.get::<_, String>("env").as_str())

@@ -1,7 +1,7 @@
 //! HTTP surface for the B2B crypto routing API and the hosted payment page.
 
 use axum::extract::{Path, Query, State};
-use axum::http::HeaderMap;
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
@@ -10,7 +10,7 @@ use uuid::Uuid;
 use crate::b2b::model::{
     CreateCheckoutRequest, CreateTransferRequest, CreateWebhookRequest, QuoteRequest,
 };
-use crate::b2b::Error;
+use crate::b2b::{keys, portal, Error};
 use crate::core::error::AppError;
 use crate::core::state::AppState;
 
@@ -73,8 +73,15 @@ pub async fn get_transfer(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<crate::b2b::model::TransferView>, AppError> {
-    let user_id = auth_user_id(&state, &headers)?;
-    let transfer = state.b2b.transfer(user_id, id).await?;
+    let transfer = match project_key(&state, &headers, keys::Scope::OrdersRead).await? {
+        Some(key) => state.b2b.key_transfer(&key, id).await?,
+        None => {
+            state
+                .b2b
+                .transfer(auth_user_id(&state, &headers)?, id)
+                .await?
+        }
+    };
     Ok(Json(transfer))
 }
 
@@ -90,11 +97,16 @@ pub async fn list_transfers(
     headers: HeaderMap,
     Query(query): Query<ListQuery>,
 ) -> Result<Json<Vec<crate::b2b::model::TransferView>>, AppError> {
-    let user_id = auth_user_id(&state, &headers)?;
-    let transfers = state
-        .b2b
-        .transfers(user_id, query.limit.unwrap_or(20))
-        .await?;
+    let limit = query.limit.unwrap_or(20);
+    let transfers = match project_key(&state, &headers, keys::Scope::OrdersRead).await? {
+        Some(key) => state.b2b.key_transfers(&key, limit).await?,
+        None => {
+            state
+                .b2b
+                .transfers(auth_user_id(&state, &headers)?, limit)
+                .await?
+        }
+    };
     Ok(Json(transfers))
 }
 
@@ -115,12 +127,139 @@ pub async fn create_checkout(
     headers: HeaderMap,
     Json(body): Json<CreateCheckoutRequest>,
 ) -> Result<Json<crate::b2b::model::CheckoutView>, AppError> {
-    let user_id = auth_user_id(&state, &headers)?;
-    let checkout = state
-        .b2b
-        .create_checkout(user_id, &body, idempotency_key(&headers).as_deref())
-        .await?;
+    let idempotency = idempotency_key(&headers);
+    let checkout = match project_key(&state, &headers, keys::Scope::OrdersWrite).await? {
+        Some(key) => {
+            state
+                .b2b
+                .create_key_checkout(&key, &body, idempotency.as_deref())
+                .await?
+        }
+        None => {
+            state
+                .b2b
+                .create_checkout(
+                    auth_user_id(&state, &headers)?,
+                    &body,
+                    idempotency.as_deref(),
+                )
+                .await?
+        }
+    };
     Ok(Json(checkout))
+}
+
+async fn project_key(
+    state: &AppState,
+    headers: &HeaderMap,
+    scope: keys::Scope,
+) -> Result<Option<keys::AuthenticatedKey>, AppError> {
+    let Some(secret) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .filter(|value| value.starts_with("sk_"))
+    else {
+        return Ok(None);
+    };
+    let key = keys::authenticate(&state.pool, secret).await?;
+    if key.env != keys::KeyEnv::Test || !key.allows(scope) {
+        return Err(AppError::Forbidden(format!(
+            "This operation requires a test token with {}",
+            scope.as_str()
+        )));
+    }
+    Ok(Some(key))
+}
+
+fn portal_error(error: Error) -> AppError {
+    match error {
+        Error::NotFound => AppError::NotFound("Project or token not found".into()),
+        other => other.into(),
+    }
+}
+
+fn private_json(status: StatusCode, value: impl serde::Serialize) -> Response {
+    (
+        status,
+        [(header::CACHE_CONTROL, "private, no-store")],
+        Json(value),
+    )
+        .into_response()
+}
+
+pub async fn projects(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    let user_id = auth_user_id(&state, &headers)?;
+    Ok(private_json(
+        StatusCode::OK,
+        state.b2b.projects(user_id).await.map_err(portal_error)?,
+    ))
+}
+
+pub async fn create_project(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<portal::CreateProject>,
+) -> Result<Response, AppError> {
+    let user_id = auth_user_id(&state, &headers)?;
+    Ok(private_json(
+        StatusCode::CREATED,
+        state
+            .b2b
+            .create_project(user_id, body)
+            .await
+            .map_err(portal_error)?,
+    ))
+}
+
+pub async fn project_tokens(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(project_id): Path<Uuid>,
+) -> Result<Response, AppError> {
+    let user_id = auth_user_id(&state, &headers)?;
+    Ok(private_json(
+        StatusCode::OK,
+        state
+            .b2b
+            .project_tokens(user_id, project_id)
+            .await
+            .map_err(portal_error)?,
+    ))
+}
+
+pub async fn create_project_token(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(project_id): Path<Uuid>,
+    Json(body): Json<portal::CreateToken>,
+) -> Result<Response, AppError> {
+    let user_id = auth_user_id(&state, &headers)?;
+    Ok(private_json(
+        StatusCode::CREATED,
+        state
+            .b2b
+            .create_token(user_id, project_id, body)
+            .await
+            .map_err(portal_error)?,
+    ))
+}
+
+pub async fn revoke_project_token(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((project_id, token_id)): Path<(Uuid, Uuid)>,
+) -> Result<StatusCode, AppError> {
+    let user_id = auth_user_id(&state, &headers)?;
+    state
+        .b2b
+        .revoke_token(user_id, project_id, token_id)
+        .await
+        .map_err(portal_error)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `GET /pay/:token` — the public hosted payment page.

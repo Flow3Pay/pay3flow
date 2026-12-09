@@ -36,7 +36,7 @@ fn api_document(b2b_enabled: bool) -> Value {
             { "name": "HEX", "description": "Read-only GNK/USDT market, account and simulation data. Wallets publish trading intents directly." },
             { "name": "Routing", "description": "P2P search, route execution and route reputation." },
             { "name": "OTC", "description": "Wallet sessions, profile avatars, public advertisements and peer-to-peer settlements." },
-            { "name": "B2B", "description": "Crypto routing for businesses: executable quotes, transfers, hosted checkout pages, webhooks and a fee ledger. V1 authenticates with the user bearer token; merchant API keys arrive in phase 1.1." },
+            { "name": "B2B", "description": "Crypto routing for businesses. Merchant sessions manage projects and issue scoped test tokens for hosted checkouts and transfer reads." },
             { "name": "Administration", "description": "Protected operational controls. These endpoints require the configured admin bearer token." },
             { "name": "WebSockets", "description": "Real-time rates, payment events and route updates." },
             { "name": "ActivityPub", "description": "Federation and marketplace discovery endpoints." },
@@ -55,6 +55,10 @@ fn components() -> Value {
                 "scheme": "bearer",
                 "bearerFormat": "JWT",
                 "description": "JWT returned by `/api/auth/register`, `/api/auth/login`, or an OTC wallet session proof."
+            },
+            "b2bTestToken": {
+                "type": "http", "scheme": "bearer", "bearerFormat": "sk_test_…",
+                "description": "A scoped test token issued from B2B Projects. Its secret is available only in the creation response."
             },
             "adminBearerAuth": {
                 "type": "http",
@@ -347,6 +351,44 @@ fn components() -> Value {
         submit_route_execution_schema(),
     );
     schemas.insert("RouteExecution".into(), route_execution_schema());
+    let project_schemas = json!({
+        "B2BProject": {
+                "type": "object", "required": ["id", "name"],
+                "properties": { "id": { "type": "string", "format": "uuid" }, "name": { "type": "string" } }
+            },
+            "B2BProjectRequest": {
+                "type": "object", "additionalProperties": false, "required": ["name"],
+                "properties": { "name": { "type": "string", "minLength": 2, "maxLength": 64 } }
+            },
+            "B2BTokenRequest": {
+                "type": "object", "additionalProperties": false, "required": ["name", "scopes"],
+                "properties": {
+                    "name": { "type": "string", "minLength": 2, "maxLength": 64 },
+                    "scopes": { "type": "array", "minItems": 1, "uniqueItems": true,
+                        "items": { "type": "string", "enum": ["orders:write", "orders:read"] } }
+                }
+            },
+            "B2BToken": {
+                "type": "object", "required": ["id", "name", "prefix", "env", "scopes", "created_at", "revoked_at"],
+                "properties": {
+                    "id": { "type": "string", "format": "uuid" }, "name": { "type": "string" },
+                    "prefix": { "type": "string" }, "env": { "type": "string" },
+                    "scopes": { "type": "array", "items": { "type": "string" } },
+                    "created_at": { "type": "string", "format": "date-time" },
+                    "revoked_at": { "type": "string", "format": "date-time", "nullable": true }
+                }
+            },
+            "B2BTokenCreated": {
+                "type": "object", "required": ["token", "secret"],
+                "properties": { "token": { "$ref": "#/components/schemas/B2BToken" }, "secret": { "type": "string" } }
+            },
+    });
+    schemas.extend(
+        project_schemas
+            .as_object()
+            .expect("B2B project schemas are an object")
+            .clone(),
+    );
     schemas.insert("B2BQuoteRequest".into(), b2b_quote_request_schema());
     schemas.insert("B2BTransferRequest".into(), b2b_transfer_request_schema());
     schemas.insert("B2BCheckoutRequest".into(), b2b_checkout_request_schema());
@@ -1603,7 +1645,7 @@ const OPERATIONS: &[Operation] = &[
         "/api/v1/transfers",
         "get",
         "List transfers",
-        "Return the caller's transfers, newest first.",
+        "Return the caller's transfers, newest first. A test token with `orders:read` lists its project's test checkouts.",
         "B2B",
         false,
         true,
@@ -1612,7 +1654,7 @@ const OPERATIONS: &[Operation] = &[
         "/api/v1/transfers/{id}",
         "get",
         "Get a transfer",
-        "Return one transfer with its quote and event timeline.",
+        "Return one transfer with its quote and event timeline. A test token with `orders:read` can read only its project's test checkouts.",
         "B2B",
         false,
         true,
@@ -1630,7 +1672,7 @@ const OPERATIONS: &[Operation] = &[
         "/api/v1/payments",
         "post",
         "Create a hosted checkout",
-        "Quote and accept an order in one step, returning a public `/pay/{token}` URL.",
+        "Quote and accept an order in one step, returning a public `/pay/{token}` URL. Test tokens require `orders:write` and pin the order to their project and the test environment.",
         "B2B",
         true,
         true,
@@ -1689,16 +1731,26 @@ const OPERATIONS: &[Operation] = &[
         false,
         true,
     ),
+    ("/api/b2b/projects", "get", "List projects", "List active projects for the signed-in merchant.", "B2B", false, true),
+    ("/api/b2b/projects", "post", "Create a project", "Create a named project for the signed-in merchant.", "B2B", true, true),
+    ("/api/b2b/projects/{project_id}/tokens", "get", "List project tokens", "List metadata for this merchant's project tokens.", "B2B", false, true),
+    ("/api/b2b/projects/{project_id}/tokens", "post", "Create a test token", "Create a scoped test token. The full secret appears only in this response.", "B2B", true, true),
+    ("/api/b2b/projects/{project_id}/tokens/{token_id}", "delete", "Revoke a token", "Revoke a token in the merchant's project. Requests with the token will fail after revocation.", "B2B", false, true),
 ];
 
 fn add_operation(paths: &mut Map<String, Value>, operation: Operation) {
     let (path, method, summary, description, tag, request_body, requires_auth) = operation;
+    let success_status = match (path, method) {
+        ("/api/b2b/projects" | "/api/b2b/projects/{project_id}/tokens", "post") => "201",
+        ("/api/b2b/projects/{project_id}/tokens/{token_id}", "delete") => "204",
+        _ => "200",
+    };
     let mut operation = json!({
         "summary": summary,
         "description": description,
         "tags": [tag],
         "responses": {
-            "200": success_response(path, method),
+            (success_status): success_response(path, method),
             "400": { "description": "Invalid request", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
             "401": { "description": "Authentication required" },
             "404": { "description": "Resource not found" }
@@ -1712,7 +1764,14 @@ fn add_operation(paths: &mut Map<String, Value>, operation: Operation) {
         });
     }
     if requires_auth {
-        operation["security"] = if path.starts_with("/api/admin/") {
+        operation["security"] = if matches!(
+            (path, method),
+            ("/api/v1/payments", "post") | ("/api/v1/transfers" | "/api/v1/transfers/{id}", "get")
+        ) {
+            operation["responses"]["403"] =
+                json!({"description": "The test token lacks the required scope"});
+            json!([{ "bearerAuth": [] }, { "b2bTestToken": [] }])
+        } else if path.starts_with("/api/admin/") {
             json!([{ "adminBearerAuth": [] }])
         } else {
             json!([{ "bearerAuth": [] }])
@@ -1798,6 +1857,8 @@ fn request_schema(path: &str, method: &str) -> Value {
         ("/api/v1/transfers", "post") => "B2BTransferRequest",
         ("/api/v1/payments", "post") => "B2BCheckoutRequest",
         ("/api/b2b/webhooks", "post") => "B2BWebhookRequest",
+        ("/api/b2b/projects", "post") => "B2BProjectRequest",
+        ("/api/b2b/projects/{project_id}/tokens", "post") => "B2BTokenRequest",
         _ => "JsonObject",
     };
     schema_ref(name)
@@ -1805,6 +1866,10 @@ fn request_schema(path: &str, method: &str) -> Value {
 
 fn response_schema(path: &str, method: &str) -> Value {
     match (path, method) {
+        ("/api/b2b/projects", "get") => array_schema("B2BProject"),
+        ("/api/b2b/projects", "post") => schema_ref("B2BProject"),
+        ("/api/b2b/projects/{project_id}/tokens", "get") => array_schema("B2BToken"),
+        ("/api/b2b/projects/{project_id}/tokens", "post") => schema_ref("B2BTokenCreated"),
         ("/api/otc/config", "get") => schema_ref("OtcConfig"),
         ("/api/otc/wallet/challenge", "post") => schema_ref("OtcWalletChallenge"),
         ("/api/otc/wallet/proof", "post") => schema_ref("OtcWalletProof"),
@@ -1858,6 +1923,9 @@ fn response_schema(path: &str, method: &str) -> Value {
 
 fn success_response(path: &str, method: &str) -> Value {
     match (path, method) {
+        ("/api/b2b/projects/{project_id}/tokens/{token_id}", "delete") => {
+            json!({"description": "Token revoked"})
+        }
         ("/health", "get") => json!({
             "description": "The backend is reachable.",
             "content": { "text/plain": { "schema": { "type": "string", "example": "ok" } } }

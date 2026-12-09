@@ -151,7 +151,7 @@ test("about page moves the overview off swap and preserves the shared header and
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Что такое Pay3Flow");
   await expect(page.getByTestId("home-overview")).toBeVisible();
   await expect(page.locator(".workspace")).toHaveCount(0);
-  await expect(page.locator(".header .productNav a")).toHaveText(["SWAP", "OTC EVER", "Площадки"]);
+  await expect(page.locator(".header .productNav a")).toHaveText(["SWAP", "OTC EVER", "Тренды", "ПЛОЩАДКИ", "B2B"]);
   await expect.poll(() => page.locator(".appShell").evaluate(node => getComputedStyle(node, "::before").backgroundImage)).not.toBe("none");
   expect(await page.locator(".appShell").evaluate(node => getComputedStyle(node).backgroundImage)).toBe(background);
   for (const width of [1280, 393, 320]) {
@@ -164,6 +164,18 @@ test("about page moves the overview off swap and preserves the shared header and
   await page.locator('.productNav a').first().click();
   await expect(page.locator(".workspace")).toBeVisible();
   await expect(page.getByTestId("home-overview")).toHaveCount(0);
+});
+
+test("B2B navigation opens the merchant Projects dashboard", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/about");
+  const b2b = page.getByRole("link", { name: "B2B", exact: true });
+  await b2b.click();
+  await expect(page).toHaveURL(/\/business\/projects$/);
+  await expect(page.getByRole("heading", { level: 1, name: "Projects" })).toBeVisible();
+  await expect(b2b).toHaveAttribute("aria-current", "page");
+  await expect(page.getByLabel("Pay3Flow session token")).toBeVisible();
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
 test("robots and sitemap expose canonical public URLs", async ({ request }) => {

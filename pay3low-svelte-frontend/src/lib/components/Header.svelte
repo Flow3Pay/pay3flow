@@ -12,7 +12,7 @@
   const menuIcon = "/icons/ui/menu.svg";
 
 
-  export let activePage: "swap" | "otc" | "futures" | "about" | "providers" | "trends" = "swap";
+  export let activePage: "swap" | "otc" | "futures" | "about" | "providers" | "trends" | "b2b" = "swap";
   export let swapHref = "/#/swap";
   export let otcHref = "/#/otc";
   export let onOtcNavigate: () => void = () => {};
@@ -133,7 +133,9 @@
       <!-- Futures navigation paused by product decision; retain draft link for later.
       <ScrambleLink href="/futures" label={activeLocale === "ru" ? "ФЬЮЧЕРСЫ" : activeLocale === "hy" ? "ՖՅՈՒՉԵՐՍՆԵՐ" : "FUTURES"} active={activePage === "futures"} current={activePage === "futures" ? "page" : undefined} />
       -->
-      <ScrambleLink href={otcHref} label="OTC EVER" shortcutIndex={2} active={activePage === "otc"} current={activePage === "otc" ? "page" : undefined} onNavigate={onOtcNavigate} /><ScrambleLink href="/trends" label={t("TRENDS", {}, activeLocale)} shortcutIndex={3} active={activePage === "trends"} current={activePage === "trends" ? "page" : undefined} /><ScrambleLink href="/providers" label={t("Platforms", {}, activeLocale).toLocaleUpperCase(activeLocale)} shortcutIndex={4} active={activePage === "providers"} current={activePage === "providers" ? "page" : undefined} /></nav>
+      <ScrambleLink href={otcHref} label="OTC EVER" shortcutIndex={2} active={activePage === "otc"} current={activePage === "otc" ? "page" : undefined} onNavigate={onOtcNavigate} /><ScrambleLink href="/trends" label={t("TRENDS", {}, activeLocale)} shortcutIndex={3} active={activePage === "trends"} current={activePage === "trends" ? "page" : undefined} /><ScrambleLink href="/providers" label={t("Platforms", {}, activeLocale).toLocaleUpperCase(activeLocale)} shortcutIndex={4} active={activePage === "providers"} current={activePage === "providers" ? "page" : undefined} />
+      <ScrambleLink href="/business/projects" label="B2B" shortcutIndex={5} active={activePage === "b2b"} current={activePage === "b2b" ? "page" : undefined} />
+    </nav>
     <div class="utilityActions">
       <WalletMenu />
       <div class="languageWrap" bind:this={languageWrap} on:focusout={languageFocus}>
@@ -203,7 +205,7 @@
   .utilityActions { gap: 6px; }
   .themeToggle, .languageToggle, .shareButton, .menuToggle { width: 44px; height: 44px; }
   .languageToggle { min-width: 44px; padding: 0; gap: 3px; }
-  .productNav { order: 3; width: 100%; margin: 0; border-top: 1px solid var(--color-border); padding-top: 6px; }
+  .productNav { order: 3; width: 100%; margin: 0; border-top: 1px solid var(--color-border); padding-top: 6px; flex-wrap: wrap; }
   .productNav :global(a) { flex: 1; padding: 8px; }
 }
 @media (prefers-reduced-motion: reduce) { .languageChevron, .languageMenu button { transition: none; } .languageMenu { animation: none; } }

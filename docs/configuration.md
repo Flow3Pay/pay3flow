@@ -172,6 +172,11 @@ Node server process, including when using a prebuilt Docker image:
 | `PUBLIC_REOWN_PROJECT_ID` | Optional shared Reown wallet picker project ID |
 | `PUBLIC_AURORA_INTENTS_API_KEY` | Aurora standalone NEAR Intents widget integration key |
 
+The B2B dashboard uses `B2B_API_URL` as a server-only backend origin. It falls
+back to `SHARE_API_URL`, then to `http://127.0.0.1:8080` in development or
+`http://pay3flow-backend:8080` on the built Node server. The dashboard holds the
+merchant session in an HTTP-only cookie and forwards it only to that backend.
+
 Use ignored `pay3low-svelte-frontend/.env.local` during local development. Local
 environment files are excluded from the frontend Docker context. The public
 Aurora widget key is delivered to the browser; backend credentials such as

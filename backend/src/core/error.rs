@@ -14,6 +14,7 @@ pub enum AppError {
     NotFound(String),
     Conflict(String),
     Unauthorized(String),
+    Forbidden(String),
     NotImplemented(String),
     Unavailable(String),
     Internal(anyhow::Error),
@@ -32,6 +33,7 @@ impl IntoResponse for AppError {
             AppError::NotFound(msg) => (StatusCode::NOT_FOUND, msg),
             AppError::Conflict(msg) => (StatusCode::CONFLICT, msg),
             AppError::Unauthorized(msg) => (StatusCode::UNAUTHORIZED, msg),
+            AppError::Forbidden(msg) => (StatusCode::FORBIDDEN, msg),
             AppError::NotImplemented(msg) => (StatusCode::NOT_IMPLEMENTED, msg),
             AppError::Unavailable(msg) => (StatusCode::SERVICE_UNAVAILABLE, msg),
             AppError::Internal(e) => {

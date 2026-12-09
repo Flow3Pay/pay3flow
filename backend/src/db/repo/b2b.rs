@@ -83,8 +83,8 @@ const INSERT_CHECKOUT_ORDER: &str = r#"
 INSERT INTO b2b_orders
     (merchant_id, env, kind, external_id, input_asset, input_network,
      output_asset, output_network, recipient, refund_address, status,
-     metadata, idempotency_key)
-VALUES ($1, $2, 'checkout', $3, $4, $5, $6, $7, $8, $9, 'awaiting_deposit', $10, $11)
+     metadata, idempotency_key, project_id, api_key_id)
+VALUES ($1, $2, 'checkout', $3, $4, $5, $6, $7, $8, $9, 'awaiting_deposit', $10, $11, $12, $13)
 RETURNING id
 "#;
 const SET_ACCEPTED_QUOTE: &str = "UPDATE b2b_orders SET accepted_quote_id = $2 WHERE id = $1";
@@ -572,6 +572,8 @@ pub(crate) async fn insert_checkout_order<C>(
     refund_address: &str,
     metadata: &Value,
     idempotency_key: Option<&str>,
+    project_id: Option<Uuid>,
+    api_key_id: Option<Uuid>,
 ) -> Result<Uuid>
 where
     C: Conn + Sync + ?Sized,
@@ -591,10 +593,48 @@ where
                 &refund_address,
                 &metadata,
                 &idempotency_key,
+                &project_id,
+                &api_key_id,
             ],
         )
         .await?;
     Ok(row.get(0))
+}
+
+pub(crate) async fn project_checkout_exists(
+    client: &impl Conn,
+    order_id: Uuid,
+    merchant_id: Uuid,
+    project_id: Uuid,
+    env: &str,
+) -> Result<bool> {
+    Ok(client
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM b2b_orders WHERE id = $1 AND merchant_id = $2 \
+         AND project_id = $3 AND env = $4 AND kind = 'checkout')",
+            &[&order_id, &merchant_id, &project_id, &env],
+        )
+        .await?
+        .get(0))
+}
+
+pub(crate) async fn project_checkout_ids(
+    client: &impl Conn,
+    merchant_id: Uuid,
+    project_id: Uuid,
+    env: &str,
+    limit: i64,
+) -> Result<Vec<Uuid>> {
+    Ok(client
+        .query(
+            "SELECT id FROM b2b_orders WHERE merchant_id = $1 AND project_id = $2 \
+         AND env = $3 AND kind = 'checkout' ORDER BY created_at DESC, id LIMIT $4",
+            &[&merchant_id, &project_id, &env, &limit],
+        )
+        .await?
+        .into_iter()
+        .map(first)
+        .collect())
 }
 
 pub(crate) async fn set_accepted_quote<C>(client: &C, order_id: Uuid, quote_id: Uuid) -> Result<()>

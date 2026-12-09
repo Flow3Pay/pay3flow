@@ -1,0 +1,20 @@
+import { dev } from "$app/environment";
+import { env } from "$env/dynamic/private";
+import { error } from "@sveltejs/kit";
+
+export const businessCookie = "pay3flow_business_session";
+export const projectsPath = "/api/b2b/projects";
+
+export async function businessApi(path: string, session: string, options: RequestInit = {}) {
+  const base = env.B2B_API_URL ?? env.SHARE_API_URL ?? (dev ? "http://127.0.0.1:8080" : "http://pay3flow-backend:8080");
+  const headers = new Headers(options.headers);
+  headers.set("Authorization", `Bearer ${session}`);
+  headers.set("Accept", "application/json");
+  try {
+    return await fetch(new URL(path, base), {
+      ...options, headers, redirect: "error", signal: AbortSignal.timeout(8000),
+    });
+  } catch {
+    error(503, "The Pay3Flow B2B service is temporarily unavailable");
+  }
+}
