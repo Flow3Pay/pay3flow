@@ -9,6 +9,7 @@
   type Project = { id: string; name: string };
   type Token = { id: string; name: string; env: string; prefix: string; scopes: string[]; revoked_at: string | null };
   type Issued = { token: Token; secret: string };
+  type WalletChallenge = { id: string; message: string; origin: string };
 
   const permissions = [
     { value: "orders:write", label: "Create checkouts" },
@@ -21,6 +22,7 @@
   let copied = false;
   let loading = data.signedIn;
   let busy = false;
+  let walletStatus = "";
   let message = "";
   let mode: "project" | "token" | undefined;
   let name = "";
@@ -43,6 +45,34 @@
 
   function failure(error: unknown) {
     message = error instanceof Error ? error.message : "Pay3Flow could not complete the request. Try again.";
+  }
+
+  async function signInWithWallet() {
+    if (walletStatus) return;
+    message = "";
+    walletStatus = "Connecting to your wallet…";
+    try {
+      const { connectWallet } = await import("$lib/wallet-session");
+      const wallet = await connectWallet("ethereum");
+      if (wallet.family !== "evm" || wallet.chainId !== 1) {
+        throw new Error("Switch your wallet to Ethereum and try again.");
+      }
+      const challenge = await api<WalletChallenge>("wallet/challenge", "POST", { address: wallet.address });
+      if (challenge.origin !== window.location.origin) {
+        throw new Error("Wallet sign-in is unavailable on this dashboard address.");
+      }
+      walletStatus = "Confirm the sign-in message in your wallet…";
+      const { getWalletClient } = await import("@wagmi/core");
+      const client = await getWalletClient(wallet.config as Parameters<typeof getWalletClient>[0], { chainId: 1 });
+      const signature = await client.signMessage({ account: wallet.address, message: challenge.message })
+        .catch(() => { throw new Error("The wallet didn’t sign the message. Try again when you’re ready."); });
+      await api("wallet/proof", "POST", { challenge_id: challenge.id, signature });
+      window.location.reload();
+      return;
+    } catch (error) {
+      failure(error);
+      walletStatus = "";
+    }
   }
 
   async function select(project: Project) {
@@ -141,14 +171,20 @@
 
   {#if !data.signedIn}
     <section class="panel sign-in" aria-labelledby="sign-in-title">
-      <h2 id="sign-in-title">Sign in to Pay3Flow</h2>
-      <p>Use your Pay3Flow session token to manage projects and create API tokens.</p>
-      <form class="form" method="POST" action="?/signIn">
-        <label for="merchant-session">Pay3Flow session token</label>
-        <input id="merchant-session" name="session" type="password" autocomplete="off" required maxlength="2048" />
-        {#if form?.message}<p class="error" role="alert">{form.message}</p>{/if}
-        <button class="button primary">Sign in</button>
-      </form>
+      <h2 id="sign-in-title">Sign in to B2B Projects</h2>
+      <p>Use your Ethereum wallet to manage projects and create API tokens. You’ll sign a message to prove wallet ownership.</p>
+      <button type="button" class="button primary" disabled={Boolean(walletStatus)} on:click={signInWithWallet}>Connect Ethereum wallet</button>
+      {#if walletStatus}<p role="status">{walletStatus}</p>{/if}
+      {#if message}<p class="error" role="alert">{message}</p>{/if}
+      <details open={Boolean(form?.message)}>
+        <summary>Use an existing Pay3Flow session</summary>
+        <form class="form" method="POST" action="?/signIn">
+          <label for="merchant-session">Pay3Flow session token</label>
+          <input id="merchant-session" name="session" type="password" autocomplete="off" required maxlength="2048" />
+          {#if form?.message}<p class="error" role="alert">{form.message}</p>{/if}
+          <button class="button secondary">Sign in</button>
+        </form>
+      </details>
     </section>
   {:else}
     <div class="project-layout">
@@ -259,6 +295,8 @@
   p { color: var(--color-text-soft); text-wrap: pretty; }
   .panel { background: var(--color-paper); border: 1px solid var(--color-border); border-radius: var(--radius-panel); padding: 24px; min-width: 0; }
   .sign-in { max-width: 480px; display: grid; gap: 12px; }
+  summary { cursor: pointer; color: var(--color-text-soft); }
+  details > .form { margin-top: 12px; }
   .project-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 3fr); gap: 16px; align-items: start; }
   .project-nav, .content, .form, .reveal { display: grid; gap: 12px; }
   .project-nav > button { border: 1px solid var(--color-border); border-radius: 8px; padding: 8px 12px; min-height: 44px; text-align: left; }

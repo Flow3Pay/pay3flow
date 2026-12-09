@@ -83,6 +83,7 @@ pub struct Config {
     pub b2b_quote_ttl_secs: u64,
     /// NEAR Intents account that receives the platform's `appFees`.
     pub b2b_fee_recipient: Option<String>,
+    pub b2b_wallet_origin: Option<String>,
 }
 
 /// The checked-in TOML surface deliberately contains no credentials. Unknown
@@ -136,6 +137,7 @@ struct FileConfig {
     b2b_margin_bps: u32,
     b2b_margin_cap_bps: u32,
     b2b_quote_ttl_secs: u64,
+    b2b_wallet_origin: Option<String>,
 }
 
 impl Default for FileConfig {
@@ -189,6 +191,7 @@ impl Default for FileConfig {
             b2b_margin_bps: 50,
             b2b_margin_cap_bps: 70,
             b2b_quote_ttl_secs: 900,
+            b2b_wallet_origin: None,
         }
     }
 }
@@ -257,6 +260,7 @@ impl Config {
             b2b_margin_cap_bps: file.b2b_margin_cap_bps,
             b2b_quote_ttl_secs: file.b2b_quote_ttl_secs,
             b2b_fee_recipient: optional_secret_env("B2B_FEE_RECIPIENT"),
+            b2b_wallet_origin: file.b2b_wallet_origin,
         })
     }
 

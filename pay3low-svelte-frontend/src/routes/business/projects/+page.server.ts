@@ -1,8 +1,6 @@
 import { fail, redirect } from "@sveltejs/kit";
-import { businessApi, businessCookie, projectsPath } from "$lib/server/business";
+import { businessApi, businessCookie, businessCookiePath, isWalletSession, projectsPath, setBusinessSession, walletSessionPath } from "$lib/server/business";
 import type { Actions, PageServerLoad } from "./$types";
-
-const cookiePath = "/business";
 
 export const load: PageServerLoad = ({ cookies, setHeaders }) => {
   setHeaders({ "Cache-Control": "private, no-store" });
@@ -20,13 +18,15 @@ export const actions: Actions = {
     if (response.status === 404) return fail(404, { message: "B2B is unavailable on this instance." });
     if (!response.ok) return fail(503, { message: "The B2B service is temporarily unavailable." });
 
-    cookies.set(businessCookie, token.trim(), {
-      path: cookiePath, httpOnly: true, secure: url.protocol === "https:", sameSite: "strict", maxAge: 3600,
-    });
+    setBusinessSession(cookies, url, token.trim());
     redirect(303, "/business/projects");
   },
-  signOut: ({ cookies }) => {
-    cookies.delete(businessCookie, { path: cookiePath });
+  signOut: async ({ cookies }) => {
+    const token = cookies.get(businessCookie);
+    cookies.delete(businessCookie, { path: businessCookiePath });
+    if (isWalletSession(token)) {
+      await businessApi(walletSessionPath, token, { method: "DELETE" }).catch(() => undefined);
+    }
     redirect(303, "/business/projects");
   },
 };

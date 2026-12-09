@@ -10,7 +10,7 @@ use uuid::Uuid;
 use crate::b2b::model::{
     CreateCheckoutRequest, CreateTransferRequest, CreateWebhookRequest, QuoteRequest,
 };
-use crate::b2b::{keys, portal, Error};
+use crate::b2b::{keys, portal, wallet_login, Error};
 use crate::core::error::AppError;
 use crate::core::state::AppState;
 
@@ -188,14 +188,69 @@ fn private_json(status: StatusCode, value: impl serde::Serialize) -> Response {
         .into_response()
 }
 
+fn wallet_bearer(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .filter(|value| wallet_login::is_wallet_session(value))
+}
+
+async fn portal_owner(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<portal::MerchantOwner, AppError> {
+    if let Some(token) = wallet_bearer(headers) {
+        return Ok(portal::MerchantOwner {
+            id: state.b2b.wallet_merchant(token).await?,
+            user_id: None,
+        });
+    }
+    let user_id = auth_user_id(state, headers)?;
+    Ok(portal::MerchantOwner {
+        id: state.b2b.merchant(user_id).await?,
+        user_id: Some(user_id),
+    })
+}
+
+pub async fn wallet_challenge(
+    State(state): State<AppState>,
+    Json(body): Json<wallet_login::WalletChallengeRequest>,
+) -> Result<Response, AppError> {
+    Ok(private_json(
+        StatusCode::OK,
+        state.b2b.wallet_challenge(body).await?,
+    ))
+}
+
+pub async fn wallet_proof(
+    State(state): State<AppState>,
+    Json(body): Json<wallet_login::WalletProof>,
+) -> Result<Response, AppError> {
+    Ok(private_json(
+        StatusCode::OK,
+        state.b2b.wallet_proof(body).await?,
+    ))
+}
+
+pub async fn revoke_wallet_session(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<StatusCode, AppError> {
+    let token = wallet_bearer(&headers)
+        .ok_or_else(|| AppError::Unauthorized("A B2B wallet session is required".into()))?;
+    state.b2b.revoke_wallet_session(token).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub async fn projects(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
-    let user_id = auth_user_id(&state, &headers)?;
+    let owner = portal_owner(&state, &headers).await?;
     Ok(private_json(
         StatusCode::OK,
-        state.b2b.projects(user_id).await.map_err(portal_error)?,
+        state.b2b.projects(owner).await.map_err(portal_error)?,
     ))
 }
 
@@ -204,12 +259,12 @@ pub async fn create_project(
     headers: HeaderMap,
     Json(body): Json<portal::CreateProject>,
 ) -> Result<Response, AppError> {
-    let user_id = auth_user_id(&state, &headers)?;
+    let owner = portal_owner(&state, &headers).await?;
     Ok(private_json(
         StatusCode::CREATED,
         state
             .b2b
-            .create_project(user_id, body)
+            .create_project(owner, body)
             .await
             .map_err(portal_error)?,
     ))
@@ -220,12 +275,12 @@ pub async fn project_tokens(
     headers: HeaderMap,
     Path(project_id): Path<Uuid>,
 ) -> Result<Response, AppError> {
-    let user_id = auth_user_id(&state, &headers)?;
+    let owner = portal_owner(&state, &headers).await?;
     Ok(private_json(
         StatusCode::OK,
         state
             .b2b
-            .project_tokens(user_id, project_id)
+            .project_tokens(owner, project_id)
             .await
             .map_err(portal_error)?,
     ))
@@ -237,12 +292,12 @@ pub async fn create_project_token(
     Path(project_id): Path<Uuid>,
     Json(body): Json<portal::CreateToken>,
 ) -> Result<Response, AppError> {
-    let user_id = auth_user_id(&state, &headers)?;
+    let owner = portal_owner(&state, &headers).await?;
     Ok(private_json(
         StatusCode::CREATED,
         state
             .b2b
-            .create_token(user_id, project_id, body)
+            .create_token(owner, project_id, body)
             .await
             .map_err(portal_error)?,
     ))
@@ -253,10 +308,10 @@ pub async fn revoke_project_token(
     headers: HeaderMap,
     Path((project_id, token_id)): Path<(Uuid, Uuid)>,
 ) -> Result<StatusCode, AppError> {
-    let user_id = auth_user_id(&state, &headers)?;
+    let owner = portal_owner(&state, &headers).await?;
     state
         .b2b
-        .revoke_token(user_id, project_id, token_id)
+        .revoke_token(owner, project_id, token_id)
         .await
         .map_err(portal_error)?;
     Ok(StatusCode::NO_CONTENT)

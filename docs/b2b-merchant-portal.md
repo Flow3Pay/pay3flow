@@ -8,6 +8,12 @@ Status: plan · 2026-11-11 · extends [`b2b-payment-api.md`](b2b-payment-api.md)
 UI designs: registration page received (Figma); “Для бизнеса” and other portal
 pages pending
 
+The private preview implements **B2B → Projects** with Ethereum wallet
+sign-in and scoped test API tokens. A signed Ethereum address owns its
+workspace and returning with that address opens the same projects. Existing
+Pay3Flow user sessions continue to open their own projects. See the
+[wallet sign-in and token API](b2b-payment-api.md#dashboard-api-tokens).
+
 Parent plan: [`b2b-payment-api.md`](b2b-payment-api.md) — this document inherits
 its model, money rules, delivery rules and security constraints. Where the two
 documents disagree, the parent plan wins for routing/settlement and this

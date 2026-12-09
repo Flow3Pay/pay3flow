@@ -1,10 +1,10 @@
 use std::time::Duration;
 
-use axum::extract::State;
+use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{header::CONTENT_TYPE, HeaderValue, Request, Response, StatusCode};
 use axum::middleware;
 use axum::response::IntoResponse;
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, post, put};
 use axum::Router;
 use scalar_api_reference::axum::scalar_response;
 use serde_json::json;
@@ -87,6 +87,15 @@ pub fn router(state: AppState) -> Router {
         .route("/api/b2b/webhooks", post(b2b::create_webhook))
         .route("/api/b2b/orders", get(b2b::list_orders))
         .route("/api/b2b/analytics", get(b2b::analytics))
+        .route(
+            "/api/b2b/session/challenge",
+            post(b2b::wallet_challenge).layer(DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            "/api/b2b/session/proof",
+            post(b2b::wallet_proof).layer(DefaultBodyLimit::max(4096)),
+        )
+        .route("/api/b2b/session", delete(b2b::revoke_wallet_session))
         .route(
             "/api/b2b/projects",
             get(b2b::projects).post(b2b::create_project),

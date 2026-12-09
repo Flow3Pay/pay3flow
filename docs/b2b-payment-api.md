@@ -11,8 +11,10 @@ Status: phase 1 implemented · 2026-11-10 · scope: v1
 
 ## Dashboard API tokens
 
-Open **B2B → Projects**, sign in with a Pay3Flow user session JWT, then
-choose or create a project. **Create API token** lets you name a test token and
+Open **B2B → Projects**, select **Connect Ethereum wallet**, and sign the
+displayed message. You can also sign in with an existing Pay3Flow user session
+JWT to access its projects. Choose or create a project. **Create API token**
+lets you name a test token and
 choose checkout creation, transfer reads, or both. Copy the full `sk_test_…`
 secret when shown. The dashboard lists its prefix and permissions afterward.
 Revocation immediately refuses subsequent requests with that token.
@@ -21,9 +23,29 @@ Send the token as `Authorization: Bearer sk_test_…`. `orders:write` authorizes
 `POST /api/v1/payments`. `orders:read` authorizes `GET /api/v1/transfers` and
 `GET /api/v1/transfers/{id}` for the project's test checkouts. A test token pins
 the order's environment to `test`. That label does not switch the configured
-quote provider to a sandbox. Other B2B operations and project management use
-the existing user JWT. Token permissions never grant access to another project
-or merchant. This dashboard issues test tokens only.
+quote provider to a sandbox. Project management accepts either a B2B wallet
+session or an existing Pay3Flow user JWT. Other authenticated B2B operations
+retain their user JWT requirements. Token permissions are limited to the
+issuing project. This dashboard issues test tokens only.
+
+### Wallet sign-in API
+
+1. Send `POST /api/b2b/session/challenge` with `{"address":"0x…"}`. The response
+   contains `id`, `message`, `origin`, and `expires_at`.
+2. Verify the origin matches the intended dashboard. Sign the exact message
+   from the response with the Ethereum account using `personal_sign` (EIP-191).
+   The challenge expires in five minutes and can be redeemed once.
+3. Send `POST /api/b2b/session/proof` with
+   `{"challenge_id":"…","signature":"0x…"}`. Use the returned `token` as a
+   bearer for `/api/b2b/projects` and its token routes. The session expires
+   after one hour. Revoke it with `DELETE /api/b2b/session`.
+
+The browser dashboard stores the session in a secure, HttpOnly cookie. The
+signed message authorizes sign-in only. Each Ethereum address gets its own
+workspace. The proof uses EIP-191 signer recovery for externally owned accounts.
+Set `b2b_wallet_origin` in the backend TOML when the dashboard uses a different
+origin from the hosted checkout. For mobile pairing, configure the frontend's
+`PUBLIC_REOWN_PROJECT_ID` and allow the dashboard origin in Reown.
 
 ## 1. Model
 

@@ -37,6 +37,7 @@ mod tests;
 mod transfers;
 mod volumes;
 mod wallet;
+pub(crate) use wallet::{address as wallet_address, verify_evm as verify_evm_message};
 mod workers;
 
 use crate::{

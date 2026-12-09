@@ -134,6 +134,10 @@ pub async fn apply_schema(pool: &DbPool) -> Result<()> {
         .batch_execute(include_str!("../../migrations/b2b_api_keys.sql"))
         .await
         .context("apply B2B API keys migration")?;
+    client
+        .batch_execute(include_str!("../../migrations/b2b_wallet_login.sql"))
+        .await
+        .context("apply B2B wallet login migration")?;
     Ok(())
 }
 

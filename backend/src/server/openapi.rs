@@ -317,6 +317,10 @@ fn components() -> Value {
             }
         }
     });
+    components["securitySchemes"]["b2bWalletSession"] = json!({
+        "type": "http", "scheme": "bearer",
+        "description": "One-hour Ethereum wallet session for managing B2B projects."
+    });
     let schemas = components["schemas"]
         .as_object_mut()
         .expect("OpenAPI schemas must be an object");
@@ -352,6 +356,30 @@ fn components() -> Value {
     );
     schemas.insert("RouteExecution".into(), route_execution_schema());
     let project_schemas = json!({
+        "B2BWalletChallengeRequest": {
+            "type": "object", "additionalProperties": false, "required": ["address"],
+            "properties": { "address": { "type": "string", "description": "Ethereum wallet address" } }
+        },
+        "B2BWalletChallenge": {
+            "type": "object", "required": ["id", "message", "origin", "expires_at"],
+            "properties": {
+                "id": { "type": "string", "format": "uuid" },
+                "message": { "type": "string", "description": "Sign this exact text with EIP-191 personal_sign." },
+                "origin": { "type": "string", "format": "uri" },
+                "expires_at": { "type": "string", "format": "date-time" }
+            }
+        },
+        "B2BWalletProof": {
+            "type": "object", "additionalProperties": false, "required": ["challenge_id", "signature"],
+            "properties": {
+                "challenge_id": { "type": "string", "format": "uuid" },
+                "signature": { "type": "string" }
+            }
+        },
+        "B2BWalletSession": {
+            "type": "object", "required": ["token"],
+            "properties": { "token": { "type": "string", "description": "B2B Projects bearer session" } }
+        },
         "B2BProject": {
                 "type": "object", "required": ["id", "name"],
                 "properties": { "id": { "type": "string", "format": "uuid" }, "name": { "type": "string" } }
@@ -1731,6 +1759,9 @@ const OPERATIONS: &[Operation] = &[
         false,
         true,
     ),
+    ("/api/b2b/session/challenge", "post", "Request a wallet sign-in challenge", "Get a five-minute, single-use Ethereum wallet sign-in challenge for the configured dashboard origin.", "B2B", true, false),
+    ("/api/b2b/session/proof", "post", "Sign in with an Ethereum wallet", "Exchange a signed challenge for a one-hour B2B Projects session.", "B2B", true, false),
+    ("/api/b2b/session", "delete", "Sign out of a wallet session", "Revoke the current B2B wallet session.", "B2B", false, true),
     ("/api/b2b/projects", "get", "List projects", "List active projects for the signed-in merchant.", "B2B", false, true),
     ("/api/b2b/projects", "post", "Create a project", "Create a named project for the signed-in merchant.", "B2B", true, true),
     ("/api/b2b/projects/{project_id}/tokens", "get", "List project tokens", "List metadata for this merchant's project tokens.", "B2B", false, true),
@@ -1742,7 +1773,9 @@ fn add_operation(paths: &mut Map<String, Value>, operation: Operation) {
     let (path, method, summary, description, tag, request_body, requires_auth) = operation;
     let success_status = match (path, method) {
         ("/api/b2b/projects" | "/api/b2b/projects/{project_id}/tokens", "post") => "201",
-        ("/api/b2b/projects/{project_id}/tokens/{token_id}", "delete") => "204",
+        ("/api/b2b/projects/{project_id}/tokens/{token_id}" | "/api/b2b/session", "delete") => {
+            "204"
+        }
         _ => "200",
     };
     let mut operation = json!({
@@ -1771,6 +1804,10 @@ fn add_operation(paths: &mut Map<String, Value>, operation: Operation) {
             operation["responses"]["403"] =
                 json!({"description": "The test token lacks the required scope"});
             json!([{ "bearerAuth": [] }, { "b2bTestToken": [] }])
+        } else if path.starts_with("/api/b2b/projects") {
+            json!([{ "bearerAuth": [] }, { "b2bWalletSession": [] }])
+        } else if path == "/api/b2b/session" {
+            json!([{ "b2bWalletSession": [] }])
         } else if path.starts_with("/api/admin/") {
             json!([{ "adminBearerAuth": [] }])
         } else {
@@ -1857,6 +1894,8 @@ fn request_schema(path: &str, method: &str) -> Value {
         ("/api/v1/transfers", "post") => "B2BTransferRequest",
         ("/api/v1/payments", "post") => "B2BCheckoutRequest",
         ("/api/b2b/webhooks", "post") => "B2BWebhookRequest",
+        ("/api/b2b/session/challenge", "post") => "B2BWalletChallengeRequest",
+        ("/api/b2b/session/proof", "post") => "B2BWalletProof",
         ("/api/b2b/projects", "post") => "B2BProjectRequest",
         ("/api/b2b/projects/{project_id}/tokens", "post") => "B2BTokenRequest",
         _ => "JsonObject",
@@ -1866,6 +1905,8 @@ fn request_schema(path: &str, method: &str) -> Value {
 
 fn response_schema(path: &str, method: &str) -> Value {
     match (path, method) {
+        ("/api/b2b/session/challenge", "post") => schema_ref("B2BWalletChallenge"),
+        ("/api/b2b/session/proof", "post") => schema_ref("B2BWalletSession"),
         ("/api/b2b/projects", "get") => array_schema("B2BProject"),
         ("/api/b2b/projects", "post") => schema_ref("B2BProject"),
         ("/api/b2b/projects/{project_id}/tokens", "get") => array_schema("B2BToken"),
@@ -1923,6 +1964,7 @@ fn response_schema(path: &str, method: &str) -> Value {
 
 fn success_response(path: &str, method: &str) -> Value {
     match (path, method) {
+        ("/api/b2b/session", "delete") => json!({"description": "Wallet session revoked"}),
         ("/api/b2b/projects/{project_id}/tokens/{token_id}", "delete") => {
             json!({"description": "Token revoked"})
         }

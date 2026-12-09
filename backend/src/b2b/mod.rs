@@ -14,6 +14,7 @@ pub mod model;
 pub mod page;
 pub mod portal;
 pub mod qr;
+pub mod wallet_login;
 pub mod webhook;
 mod worker;
 
@@ -117,6 +118,7 @@ pub struct Service {
     margin_cap_bps: u32,
     quote_ttl: Duration,
     public_origin: String,
+    wallet_origin: Option<String>,
     enabled: bool,
 }
 
@@ -167,6 +169,7 @@ impl Service {
             margin_cap_bps,
             quote_ttl: Duration::from_secs(quote_ttl.as_secs().clamp(60, MAX_QUOTE_TTL_SECS)),
             public_origin: public_origin.trim_end_matches('/').to_string(),
+            wallet_origin: None,
             enabled: false,
         }
     }
@@ -180,6 +183,13 @@ impl Service {
     pub fn with_enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
         self
+    }
+
+    pub fn with_wallet_origin(mut self, origin: Option<String>) -> anyhow::Result<Self> {
+        self.wallet_origin = origin
+            .map(|origin| wallet_login::origin(&origin))
+            .transpose()?;
+        Ok(self)
     }
 
     pub fn is_enabled(&self) -> bool {
@@ -1272,6 +1282,7 @@ mod tests {
             margin_cap_bps: 70,
             quote_ttl: Duration::from_secs(900),
             public_origin: "https://pay3flow.test".into(),
+            wallet_origin: None,
             enabled: true,
         };
         assert_eq!(service.margin_bps(), 0);
@@ -1287,6 +1298,7 @@ mod tests {
             margin_cap_bps: 70,
             quote_ttl: Duration::from_secs(ttl.as_secs().clamp(60, MAX_QUOTE_TTL_SECS)),
             public_origin: "https://pay3flow.test".into(),
+            wallet_origin: None,
             enabled: true,
         }
     }

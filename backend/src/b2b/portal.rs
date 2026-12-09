@@ -112,9 +112,15 @@ async fn require_project(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct MerchantOwner {
+    pub id: Uuid,
+    pub user_id: Option<Uuid>,
+}
+
 impl Service {
-    pub(crate) async fn projects(&self, user_id: Uuid) -> Result<Vec<Project>> {
-        let merchant_id = self.merchant(user_id).await?;
+    pub(crate) async fn projects(&self, owner: MerchantOwner) -> Result<Vec<Project>> {
+        let merchant_id = owner.id;
         Ok(self
             .client()
             .await?
@@ -131,17 +137,17 @@ impl Service {
 
     pub(crate) async fn create_project(
         &self,
-        user_id: Uuid,
+        owner: MerchantOwner,
         request: CreateProject,
     ) -> Result<Project> {
         let name = name(&request.name)?;
-        let merchant_id = self.merchant(user_id).await?;
+        let merchant_id = owner.id;
         self.client()
             .await?
             .query_opt(
                 "INSERT INTO b2b_projects (merchant_id, name, created_by) VALUES ($1, $2, $3) \
              ON CONFLICT (merchant_id, lower(name)) DO NOTHING RETURNING id, name",
-                &[&merchant_id, &name, &user_id],
+                &[&merchant_id, &name, &owner.user_id],
             )
             .await?
             .map(project)
@@ -150,10 +156,10 @@ impl Service {
 
     pub(crate) async fn project_tokens(
         &self,
-        user_id: Uuid,
+        owner: MerchantOwner,
         project_id: Uuid,
     ) -> Result<Vec<Token>> {
-        let merchant_id = self.merchant(user_id).await?;
+        let merchant_id = owner.id;
         let client = self.client().await?;
         require_project(&client, merchant_id, project_id).await?;
         Ok(client
@@ -172,13 +178,13 @@ impl Service {
 
     pub(crate) async fn create_token(
         &self,
-        user_id: Uuid,
+        owner: MerchantOwner,
         project_id: Uuid,
         request: CreateToken,
     ) -> Result<NewToken> {
         let name = name(&request.name)?;
         let scopes = token_scopes(&request.scopes)?;
-        let merchant_id = self.merchant(user_id).await?;
+        let merchant_id = owner.id;
         require_project(&self.client().await?, merchant_id, project_id).await?;
         let key = tokio::task::spawn_blocking(|| keys::issue(keys::KeyEnv::Test))
             .await
@@ -189,7 +195,7 @@ impl Service {
              WHERE id = $1 AND merchant_id = $2 AND status = 'active' \
              ON CONFLICT (project_id, lower(name)) DO NOTHING \
              RETURNING id, name, prefix, env, scopes, created_at, revoked_at",
-            &[&project_id, &merchant_id, &name, &key.prefix, &key.secret_hash, &scopes, &user_id],
+            &[&project_id, &merchant_id, &name, &key.prefix, &key.secret_hash, &scopes, &owner.user_id],
         ).await?.map(token).ok_or_else(|| Error::Conflict("A token with that name already exists in this project".into()))?;
         Ok(NewToken {
             token,
@@ -199,11 +205,11 @@ impl Service {
 
     pub(crate) async fn revoke_token(
         &self,
-        user_id: Uuid,
+        owner: MerchantOwner,
         project_id: Uuid,
         token_id: Uuid,
     ) -> Result<()> {
-        let merchant_id = self.merchant(user_id).await?;
+        let merchant_id = owner.id;
         self.client().await?.query_opt(
             "UPDATE b2b_api_keys k SET status = 'revoked', revoked_at = COALESCE(k.revoked_at, now()) \
              FROM b2b_projects p WHERE k.id = $1 AND k.project_id = p.id AND p.id = $2 \
