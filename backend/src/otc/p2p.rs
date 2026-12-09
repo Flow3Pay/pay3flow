@@ -449,11 +449,23 @@ impl Service {
             ));
         }
         let pay_by = Utc::now() + Duration::hours(DEAL_LIFETIME_HOURS);
+        // Cross-network Intents delivery is direct unless the payout wallet has
+        // opted into custody. The decision is frozen into the trade body so a
+        // later preference change cannot re-route an accepted deal.
+        let cross_network = payer_network != output_network;
+        let direct_delivery = if cross_network {
+            let (custody_network, custody_address) =
+                super::wallet::custody_wallet(&output_network, &usdt_payee)
+                    .unwrap_or((output_network.clone(), usdt_payee.clone()));
+            !repo::custody::custodial_for(&tx, &custody_network, &custody_address).await?
+        } else {
+            false
+        };
         let temp_plan = if self.cfg.temp_wallets
             && self.p2p_direct_network_available(&payer_network)
             && (payer_network == output_network || self.near_intents.is_some())
         {
-            super::temp_wallet::plan(&payer_network, &output_network)?
+            super::temp_wallet::plan(&payer_network, &output_network, direct_delivery)?
         } else {
             None
         };
@@ -521,6 +533,13 @@ impl Service {
             "ever_network_id": 42,
             "fee_policy": fee_policy,
         });
+        if cross_network {
+            body["intents_delivery"] = json!(if direct_delivery {
+                "direct"
+            } else {
+                "custodial"
+            });
+        }
         let id = Uuid::new_v4();
         let temp_wallet = match (temp_plan, temp_token) {
             (Some(plan), Some((token, asset_id))) => {

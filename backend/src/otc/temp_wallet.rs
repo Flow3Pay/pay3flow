@@ -160,11 +160,14 @@ impl Chain {
 /// The concrete wallet set Accept creates for one deal.
 ///
 /// A verified custodial route reserves the EVER wallet and either one USD
-/// wallet (same network) or separate input/output wallets. Chains without a
-/// settlement worker stay on the legacy execution path.
+/// wallet (same network) or separate input/output wallets. When the payout
+/// wallet prefers direct delivery (`direct`), the cross-network route keeps only
+/// the source USD wallet: Intents pays the payee directly, so no output temp is
+/// created. Chains without a settlement worker stay on the legacy path.
 pub(crate) fn plan(
     payer_network: &str,
     payout_network: &str,
+    direct: bool,
 ) -> Result<Option<Vec<(Role, Chain)>>> {
     let Some(send) = temp_source(payer_network)? else {
         return Ok(None);
@@ -172,20 +175,23 @@ pub(crate) fn plan(
     let Ok(get) = Chain::parse(payout_network) else {
         return Ok(None);
     };
-    if !send.custody_settlement() || !get.custody_settlement() {
+    // The source stablecoin wallet must be signable by a settlement worker.
+    if !send.custody_settlement() {
         return Ok(None);
     }
-    // A cross-network custodial payout runs through the EVM Intents leg, so the
-    // source side must be EVM. The destination may be any chain with a custody
-    // settlement worker; its payout is signed by that chain's temp wallet.
-    if send != get && (!send.custody_settlement() || !get.custody_settlement()) {
+    if send == get {
+        return Ok(Some(vec![
+            (Role::Ever, Chain::Everscale),
+            (Role::Usd, send),
+        ]));
+    }
+    // Cross-network: direct delivery only needs the source wallet; a custodial
+    // route also reserves an output wallet on a settleable destination chain.
+    if !direct && !get.custody_settlement() {
         return Ok(None);
     }
-    let mut wallets = vec![(Role::Ever, Chain::Everscale)];
-    if get == send {
-        wallets.push((Role::Usd, send));
-    } else {
-        wallets.push((Role::UsdIn, send));
+    let mut wallets = vec![(Role::Ever, Chain::Everscale), (Role::UsdIn, send)];
+    if !direct {
         wallets.push((Role::UsdOut, get));
     }
     Ok(Some(wallets))
@@ -773,12 +779,12 @@ mod tests {
 
     #[test]
     fn deal_shape_uses_only_supported_evm_wallets() {
-        let same = plan("ethereum", "ethereum").unwrap().unwrap();
+        let same = plan("ethereum", "ethereum", false).unwrap().unwrap();
         assert_eq!(
             same,
             vec![(Role::Ever, Chain::Everscale), (Role::Usd, Chain::Ethereum)]
         );
-        let different = plan("ethereum", "avalanche-c").unwrap().unwrap();
+        let different = plan("ethereum", "avalanche-c", false).unwrap().unwrap();
         assert_eq!(
             different,
             vec![
@@ -788,34 +794,34 @@ mod tests {
             ]
         );
         assert_eq!(
-            plan("polygon-pos", "polygon-pos").unwrap().unwrap(),
+            plan("polygon-pos", "polygon-pos", false).unwrap().unwrap(),
             vec![
                 (Role::Ever, Chain::Everscale),
                 (Role::Usd, Chain::PolygonPos)
             ]
         );
-        assert!(plan("base", "ethereum").unwrap().is_none());
-        assert!(plan("ethereum", "base").unwrap().is_none());
+        assert!(plan("base", "ethereum", false).unwrap().is_none());
+        assert!(plan("ethereum", "base", false).unwrap().is_none());
     }
 
     #[test]
     fn custody_is_same_network_only_outside_evm() {
         assert_eq!(
-            plan("solana", "solana").unwrap().unwrap(),
+            plan("solana", "solana", false).unwrap().unwrap(),
             vec![(Role::Ever, Chain::Everscale), (Role::Usd, Chain::Solana)]
         );
         assert_eq!(
-            plan("near", "near").unwrap().unwrap(),
+            plan("near", "near", false).unwrap().unwrap(),
             vec![(Role::Ever, Chain::Everscale), (Role::Usd, Chain::Near)]
         );
         assert_eq!(
-            plan("ton", "ton").unwrap().unwrap(),
+            plan("ton", "ton", false).unwrap().unwrap(),
             vec![(Role::Ever, Chain::Everscale), (Role::Usd, Chain::Ton)]
         );
         // Any two custody-enabled chains can now park funds and settle through
         // NEAR Intents, with separate input and output temporary wallets.
         assert_eq!(
-            plan("solana", "ton").unwrap().unwrap(),
+            plan("solana", "ton", false).unwrap().unwrap(),
             vec![
                 (Role::Ever, Chain::Everscale),
                 (Role::UsdIn, Chain::Solana),
@@ -823,7 +829,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            plan("solana", "ethereum").unwrap().unwrap(),
+            plan("solana", "ethereum", false).unwrap().unwrap(),
             vec![
                 (Role::Ever, Chain::Everscale),
                 (Role::UsdIn, Chain::Solana),
@@ -831,20 +837,20 @@ mod tests {
             ]
         );
         assert_eq!(
-            plan("ethereum", "near").unwrap().unwrap(),
+            plan("ethereum", "near", false).unwrap().unwrap(),
             vec![
                 (Role::Ever, Chain::Everscale),
                 (Role::UsdIn, Chain::Ethereum),
                 (Role::UsdOut, Chain::Near),
             ]
         );
-        assert!(plan("tron", "tron").unwrap().is_none());
+        assert!(plan("tron", "tron", false).unwrap().is_none());
     }
 
     #[test]
     fn deal_plan_reserves_two_or_three_wallets() {
         assert_eq!(
-            plan("ethereum", "polygon").unwrap().unwrap(),
+            plan("ethereum", "polygon", false).unwrap().unwrap(),
             vec![
                 (Role::Ever, Chain::Everscale),
                 (Role::UsdIn, Chain::Ethereum),
@@ -852,12 +858,41 @@ mod tests {
             ]
         );
         assert_eq!(
-            plan("ethereum", "ethereum").unwrap().unwrap(),
+            plan("ethereum", "ethereum", false).unwrap().unwrap(),
             vec![(Role::Ever, Chain::Everscale), (Role::Usd, Chain::Ethereum)]
         );
         // An unknown chain stays non-custodial.
-        assert!(plan("ethereum", "base").unwrap().is_none());
-        assert!(plan("base", "ethereum").unwrap().is_none());
+        assert!(plan("ethereum", "base", false).unwrap().is_none());
+        assert!(plan("base", "ethereum", false).unwrap().is_none());
+    }
+
+    #[test]
+    fn direct_delivery_plans_only_the_source_wallet() {
+        // Direct cross-network delivery keeps the source wallet but reserves no
+        // output wallet, since Intents pays the payee itself.
+        assert_eq!(
+            plan("ethereum", "ton", true).unwrap().unwrap(),
+            vec![
+                (Role::Ever, Chain::Everscale),
+                (Role::UsdIn, Chain::Ethereum),
+            ]
+        );
+        // The destination no longer needs a local settlement worker: a payee on
+        // Aptos is still reachable while the source side is signable.
+        assert_eq!(
+            plan("ethereum", "aptos", true).unwrap().unwrap(),
+            vec![
+                (Role::Ever, Chain::Everscale),
+                (Role::UsdIn, Chain::Ethereum),
+            ]
+        );
+        // Same-network deals keep the single wallet regardless of the flag.
+        assert_eq!(
+            plan("ethereum", "ethereum", true).unwrap().unwrap(),
+            vec![(Role::Ever, Chain::Everscale), (Role::Usd, Chain::Ethereum)]
+        );
+        // A source with no settlement worker cannot host a temp wallet.
+        assert!(plan("base", "ethereum", true).unwrap().is_none());
     }
 
     #[test]

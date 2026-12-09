@@ -957,6 +957,38 @@ async fn wallet_custody_preferences_are_defaulted_and_owner_scoped() {
     assert_eq!(disabled["custodial"], false);
     assert_eq!(disabled["created_at"], saved["created_at"]);
 
+    let client = service.pool.get().await.unwrap();
+    // Acceptance reads the frozen preference by (network, address); a missing
+    // row means direct delivery, so this must track the stored value.
+    assert!(
+        !super::repo::custody::custodial_for(&client, network, &address)
+            .await
+            .unwrap()
+    );
+    service
+        .set_wallet_custody(
+            &actor,
+            super::custody::SetWalletCustodyRequest {
+                network: network.into(),
+                address: address.clone(),
+                custodial: true,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        super::repo::custody::custodial_for(&client, network, &address)
+            .await
+            .unwrap()
+    );
+    assert!(!super::repo::custody::custodial_for(
+        &client,
+        network,
+        &format!("0x{}", "cd".repeat(20))
+    )
+    .await
+    .unwrap());
+
     cleanup(service, task).await;
 }
 #[tokio::test]

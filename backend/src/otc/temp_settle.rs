@@ -596,8 +596,14 @@ impl Service {
                             tracing::warn!(trade=%row.trade_id, delivered, payout, "otc.temp.intents_shortfall");
                             return Ok(());
                         }
-                        self.submit_intents_output_payout(&client, row, payout)
-                            .await?;
+                        if direct_delivery(&row.body) {
+                            // Intents already delivered to the payee: sweep the
+                            // withheld fee from the source wallet and finish.
+                            self.after_paid(&client, row).await?;
+                        } else {
+                            self.submit_intents_output_payout(&client, row, payout)
+                                .await?;
+                        }
                     }
                     "REFUNDED" => {
                         repo::temp_wallets::set_state(
@@ -772,11 +778,19 @@ impl Service {
         let output_network = row.body["stablecoin_network"]
             .as_str()
             .ok_or_else(|| invalid("deal network is missing"))?;
-        let output_temp = row.body["temp_wallets"]
-            .as_array()
-            .and_then(|wallets| wallets.iter().find(|wallet| wallet["role"] == "usd_out"))
-            .and_then(|wallet| wallet["address"].as_str())
-            .ok_or_else(|| invalid("cross-network USD temporary wallet is missing"))?;
+        // Direct delivery sends the output straight to the payee; the custodial
+        // route delivers to the output temporary wallet first.
+        let recipient = if direct_delivery(&row.body) {
+            row.body["usdt_payee"]
+                .as_str()
+                .ok_or_else(|| invalid("deal payee is missing"))?
+        } else {
+            row.body["temp_wallets"]
+                .as_array()
+                .and_then(|wallets| wallets.iter().find(|wallet| wallet["role"] == "usd_out"))
+                .and_then(|wallet| wallet["address"].as_str())
+                .ok_or_else(|| invalid("cross-network USD temporary wallet is missing"))?
+        };
         let symbol = row.body["stablecoin"].as_str().unwrap_or("USDT");
         let from = Asset::new(symbol, Some(&row.chain))?;
         let to = Asset::new(symbol, Some(output_network))?;
@@ -792,7 +806,7 @@ impl Service {
                     amount::decimal(payout, 6),
                     Asset::new(symbol, Some(output_network))?,
                 )?,
-                recipient: output_temp.to_string(),
+                recipient: recipient.to_string(),
                 refund_to: row.address.clone(),
                 slippage_bps: 100,
                 app_fees: Vec::new(),
@@ -1859,8 +1873,14 @@ impl Service {
                             tracing::warn!(trade=%row.trade_id, delivered, payout, "otc.temp.intents_shortfall");
                             return Ok(());
                         }
-                        self.submit_intents_output_payout(&client, row, payout)
-                            .await?;
+                        if direct_delivery(&row.body) {
+                            // Intents already delivered to the payee: sweep the
+                            // withheld fee from the source wallet and finish.
+                            self.token_after_paid(&client, row, chain, rpcs).await?;
+                        } else {
+                            self.submit_intents_output_payout(&client, row, payout)
+                                .await?;
+                        }
                     }
                     "REFUNDED" => {
                         repo::temp_wallets::set_state(
@@ -3253,6 +3273,12 @@ fn fee_split(gross: u128, payout: u128) -> Result<u128> {
     Ok(gross - payout)
 }
 
+/// Whether the deal routes Intents output straight to the payee. Older deals
+/// predate the field and keep the custodial output-wallet route.
+fn direct_delivery(body: &Value) -> bool {
+    body["intents_delivery"].as_str() == Some("direct")
+}
+
 /// Units swept to the fee/treasury recipient once the net is delivered.
 ///
 /// A direct or Intents payout leaves the withheld fee on the temporary wallet,
@@ -3296,7 +3322,10 @@ fn intents_output(status: &NearSwapStatus) -> Option<u128> {
 
 #[cfg(test)]
 mod tests {
-    use super::{fee_split, fee_sweep_required, gas_topup_assets, intents_output, sweep_amount};
+    use super::{
+        direct_delivery, fee_split, fee_sweep_required, gas_topup_assets, intents_output,
+        sweep_amount,
+    };
     use crate::route_engine::NearSwapStatus;
     use serde_json::json;
 
@@ -3319,6 +3348,14 @@ mod tests {
         assert_eq!(fee_split(30_900_000, 30_000_000).unwrap(), 900_000);
         assert!(fee_split(1_000, 0).is_err());
         assert!(fee_split(1_000, 1_001).is_err());
+    }
+
+    #[test]
+    fn direct_delivery_is_opt_in_and_legacy_deals_stay_custodial() {
+        assert!(direct_delivery(&json!({"intents_delivery": "direct"})));
+        assert!(!direct_delivery(&json!({"intents_delivery": "custodial"})));
+        // Deals that predate the field keep the output-wallet route.
+        assert!(!direct_delivery(&json!({})));
     }
 
     #[test]
