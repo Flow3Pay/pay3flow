@@ -60,7 +60,17 @@ interface StandardWallet {
   on?(event: "change", listener: () => void): () => void;
 }
 type SuiWallet = StandardWallet;
-export interface ExtraWalletChoice { id: string; name: string }
+export interface ExtraWalletChoice { id: string; name: string; icon?: string }
+
+const EXTRA_WALLET_ICONS: { match: RegExp; icon: string }[] = [
+  { match: /metamask/i, icon: "/icons/wallets/metamask.png" },
+  { match: /trust\s*wallet/i, icon: "/icons/wallets/trustwallet.png" },
+  { match: /rainbow/i, icon: "/icons/wallets/rainbow.png" },
+];
+
+function extraWalletIcon(name: string): string | undefined {
+  return EXTRA_WALLET_ICONS.find(brand => brand.match.test(name))?.icon;
+}
 interface SuiClient {
   getBalance(input: { owner: string; coinType: string }): Promise<{ totalBalance: string }>;
   getCoins(input: { owner: string; coinType: string; limit?: number; cursor?: string | null }): Promise<{
@@ -213,9 +223,9 @@ function rememberWallet(family: "solana" | "sui", id: string): void {
 export async function extraWalletChoices(network: string): Promise<ExtraWalletChoice[]> {
   if (network === "solana") {
     const choices: ExtraWalletChoice[] = [];
-    if (legacySolanaProvider()) choices.push({ id: "injected-solana", name: "Injected Solana wallet" });
+    if (legacySolanaProvider()) choices.push({ id: "injected-solana", name: "Injected Solana wallet", icon: "/icons/ui/wallet-connect.svg" });
     const wallets = await solanaStandardWallets();
-    choices.push(...wallets.map((wallet, index) => ({ id: standardWalletId(wallet, index), name: wallet.name })));
+    choices.push(...wallets.map((wallet, index) => ({ id: standardWalletId(wallet, index), name: wallet.name, icon: extraWalletIcon(wallet.name) })));
     return choices;
   }
   if (network === "sui") {
@@ -225,7 +235,7 @@ export async function extraWalletChoices(network: string): Promise<ExtraWalletCh
       .map(wallet => wallet as unknown as StandardWallet);
     const injected = injectedStandardWallet("sui:mainnet");
     if (injected && !wallets.some(wallet => wallet.name === injected.name)) wallets.push(injected);
-    return wallets.map((wallet, index) => ({ id: standardWalletId(wallet, index), name: wallet.name }));
+    return wallets.map((wallet, index) => ({ id: standardWalletId(wallet, index), name: wallet.name, icon: extraWalletIcon(wallet.name) }));
   }
   return [];
 }

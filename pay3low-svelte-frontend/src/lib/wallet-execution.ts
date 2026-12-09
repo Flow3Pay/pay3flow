@@ -397,6 +397,14 @@ const EVM_WALLET_BRANDING: Record<string, { name?: string; icon?: string }> = {
   "com.trust.wallet": { name: "TrustWallet", icon: "/icons/wallets/trustwallet.png" },
 };
 
+// Reown AppKit powers the WalletConnect relay. Without a project id the relay
+// cannot be reached, so the connector is only offered when it is configured.
+export const WALLETCONNECT_EVM_CONNECTOR_ID = "walletconnect";
+
+export function walletConnectEvmAvailable(): boolean {
+  return Boolean(env.PUBLIC_REOWN_PROJECT_ID?.trim());
+}
+
 export async function evmWalletChoices(): Promise<EvmWalletChoice[]> {
   const { config } = await injectedApp();
   const ordered = evmConnectorOrder(config);
@@ -404,7 +412,7 @@ export async function evmWalletChoices(): Promise<EvmWalletChoice[]> {
   // The legacy aggregated proxy is only a fallback; hide it when extensions
   // announce themselves so the picker lists real wallets.
   const visible = announced.length ? announced : ordered;
-  return visible.map(connector => {
+  const injected = visible.map(connector => {
     const id = connector.id ?? "";
     const brand = EVM_WALLET_BRANDING[id];
     return {
@@ -413,6 +421,14 @@ export async function evmWalletChoices(): Promise<EvmWalletChoice[]> {
       icon: brand?.icon,
     };
   });
+  if (walletConnectEvmAvailable()) {
+    // Without a real injected provider the legacy proxy would only surface a
+    // broken entry, so when WalletConnect is configured it stands alone.
+    const choices = announced.length || hasInjectedEvmProvider() ? injected : [];
+    choices.unshift({ id: WALLETCONNECT_EVM_CONNECTOR_ID, name: "WalletConnect", icon: "/icons/wallets/walletconnect.svg" });
+    return choices;
+  }
+  return injected;
 }
 
 export async function extraExecutionWalletChoices(network: string) {
@@ -462,7 +478,10 @@ async function connectInjectedEvm(config: unknown, chainId: number, connectorId?
 export async function connectEvm(network: string, connectorId?: string): Promise<EvmConnection> {
   const chainId = chainIdForNetwork(network);
   if (!chainId) throw new Error(`Embedded EVM execution is unavailable for ${network}`);
-  if (usesAppKitEvm()) {
+  if (connectorId === WALLETCONNECT_EVM_CONNECTOR_ID && !walletConnectEvmAvailable()) {
+    throw new Error("WalletConnect is not configured");
+  }
+  if (connectorId === WALLETCONNECT_EVM_CONNECTOR_ID || usesAppKitEvm()) {
     const { modal, config } = await appKit();
     await waitForEvmAddress(modal);
     const { getAccount } = await import("@wagmi/core");
