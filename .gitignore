@@ -79,3 +79,5 @@ backend/otc.local.json
 
 # === Move / Aptos build artifacts ===
 contracts/**/build/
+
+lefine.pro.ssh.privetkey
