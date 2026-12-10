@@ -354,7 +354,7 @@ async function tonUi(): Promise<TonConnect> {
           includeWallets: [{
             name: "Trust Wallet",
             appName: "trustwallet",
-            imageUrl: "https://pay3flow.lefine.pro/icons/assets/ton.svg",
+            imageUrl: "/icons/wallets/tonconnect.png",
             aboutUrl: "https://trustwallet.com",
             platforms: ["chrome", "brave", "edge", "ios", "android"],
             features: [{ name: "SendTransaction", maxMessages: 4, extraCurrencySupported: false }],
