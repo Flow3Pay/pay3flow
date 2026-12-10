@@ -339,10 +339,7 @@ p2p_search_cache_ttl_ms = 5000
 p2p_fmatch_stale_secs = 900
 p2p_search_assets = ["USDT", "USDC", "BTC", "ETH", "BNB", "SOL", "TRX"]
 wallet_execution_enabled = false
-playwright_chromium_executable = "/usr/bin/chromium"
 ```
-
-`p2p_workflow_debug_screenshot` can also be set in TOML for failure diagnostics.
 
 Sources, endpoint URLs, response mappings, and browser workflows are declared
 in `backend/providers/*/Providerfile`. Regenerate the provider migration and

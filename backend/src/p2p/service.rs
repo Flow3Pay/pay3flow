@@ -1,6 +1,5 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::Path;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -31,7 +30,6 @@ pub(crate) use crate::p2p::models::{
     Advertiser, FiatRouteQuote, P2pOffer, P2pSearchQuery, P2pSearchResponse, P2pSide, SourceStatus,
 };
 use crate::p2p::spot::{CryptoMarketSource, CryptoTicker};
-use crate::p2p::workflow::WorkflowP2pSource;
 use crate::route_engine::{Asset, PublicRouteProvider, PublicRouteQuote};
 
 const DEFAULT_LIMIT: usize = 20;
@@ -675,15 +673,6 @@ impl P2pSearchService {
         mut route_providers: Vec<Arc<dyn PublicRouteProvider>>,
         fiat_route_providers: Vec<Arc<dyn PublicFiatRouteProvider>>,
     ) -> Result<Self> {
-        if records.iter().any(|record| record.workflow.is_some()) {
-            playwright_rs::server::driver::get_driver_executable()
-                .map_err(|error| anyhow::anyhow!("Playwright driver is unavailable: {error}"))?;
-            if let Some(executable) = config.playwright_chromium_executable.as_deref() {
-                if !Path::new(&executable).is_file() {
-                    bail!("PLAYWRIGHT_CHROMIUM_EXECUTABLE points to missing file `{executable}`");
-                }
-            }
-        }
         let timeout = Duration::from_millis(config.p2p_search_timeout_ms.clamp(250, 30_000));
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
@@ -721,13 +710,6 @@ impl P2pSearchService {
                 DeclarativeMarketSource::from_futures_record(client.clone(), record)
             {
                 futures_market_sources.push(Arc::new(source));
-            }
-            if let Some(source) = WorkflowP2pSource::from_record(
-                record,
-                config.playwright_chromium_executable.clone(),
-                config.p2p_workflow_debug_screenshot.clone(),
-            ) {
-                sources.push(Arc::new(source));
             }
         }
         let default_assets = if config.p2p_search_assets.is_empty() {

@@ -41,8 +41,6 @@ pub struct Config {
     /// Maximum age of a persisted Fmatch answer used during an outage.
     pub p2p_fmatch_stale_secs: u64,
     pub p2p_search_assets: Vec<String>,
-    pub playwright_chromium_executable: Option<String>,
-    pub p2p_workflow_debug_screenshot: Option<String>,
     /// NEAR Intents 1-Click API configuration. The JWT is never logged or
     /// serialized into a capability.
     pub near_intents_url: String,
@@ -110,8 +108,6 @@ struct FileConfig {
     p2p_search_cache_ttl_ms: u64,
     p2p_fmatch_stale_secs: u64,
     p2p_search_assets: Vec<String>,
-    playwright_chromium_executable: Option<String>,
-    p2p_workflow_debug_screenshot: Option<String>,
     near_intents_url: String,
     near_intents_quote_recipient: Option<String>,
     near_intents_quote_refund_to: Option<String>,
@@ -160,8 +156,6 @@ impl Default for FileConfig {
             p2p_search_cache_ttl_ms: 5_000,
             p2p_fmatch_stale_secs: 15 * 60,
             p2p_search_assets: Vec::new(),
-            playwright_chromium_executable: None,
-            p2p_workflow_debug_screenshot: None,
             near_intents_url: "https://1click.chaindefuser.com".into(),
             near_intents_quote_recipient: None,
             near_intents_quote_refund_to: None,
@@ -228,8 +222,6 @@ impl Config {
             p2p_search_cache_ttl_ms: file.p2p_search_cache_ttl_ms,
             p2p_fmatch_stale_secs: file.p2p_fmatch_stale_secs,
             p2p_search_assets: normalize_assets(file.p2p_search_assets),
-            playwright_chromium_executable: clean_optional(file.playwright_chromium_executable),
-            p2p_workflow_debug_screenshot: clean_optional(file.p2p_workflow_debug_screenshot),
             near_intents_url: file.near_intents_url,
             near_intents_jwt: optional_secret_env("NEAR_INTENTS_JWT"),
             near_intents_quote_recipient: clean_optional(file.near_intents_quote_recipient),
