@@ -1,6 +1,7 @@
 export const walletMessages = {
   en: {},
   ru: {
+    "Connector selection": "Выбор кошелька",
     "Mobile wallet apps": "Мобильные кошельки",
     "Open Pay3Flow in a wallet app": "Откройте Pay3Flow в приложении кошелька",
     "Choose your wallet app. Pay3Flow will reopen inside its browser, where the wallet can connect directly.": "Выберите приложение кошелька. Pay3Flow откроется во встроенном браузере, где кошелёк подключится напрямую.",
@@ -75,6 +76,7 @@ export const walletMessages = {
     "Rates, limits, and offers can change. Check the provider, payment details, and network before sending money. Executable swaps are signed in your wallet. Other route steps are completed on the provider platform.": "Курсы, лимиты и предложения могут измениться. Перед отправкой проверьте поставщика, реквизиты и сеть. Доступные обмены подписываются в вашем кошельке. Остальные шаги выполняются на площадке поставщика.",
   },
   hy: {
+    "Connector selection": "Դրամապանակի ընտրություն",
     "Mobile wallet apps": "Բջջային դրամապանակներ",
     "Open Pay3Flow in a wallet app": "Բացեք Pay3Flow-ը դրամապանակի հավելվածում",
     "Choose your wallet app. Pay3Flow will reopen inside its browser, where the wallet can connect directly.": "Ընտրեք դրամապանակի հավելվածը։ Pay3Flow-ը կբացվի դրա ներկառուցված դիտարկիչում, որտեղ դրամապանակը կմիանա անմիջապես։",

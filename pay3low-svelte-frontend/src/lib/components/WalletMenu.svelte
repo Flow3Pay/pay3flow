@@ -312,14 +312,17 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
     if (busy) return;
     busy = family;
     error = "";
-    connectorStep = null;
-    // Selector UIs mount outside our dialog. Let them receive focus and input
-    // while keeping the underlying application locked until they return.
-    providerHandoff = family === "near" || family === "ton"
-      || (family === "evm" && (connectorId === WALLETCONNECT_EVM_CONNECTOR_ID || usesAppKitEvm()));
+    const hadConnectorStep = Boolean(connectorStep);
     try { await connectWallet(network, connectorId); }
     catch (cause) { error = cause instanceof Error ? copy(cause.message) : copy("Wallet connection failed"); }
-    finally { busy = null; providerHandoff = false; void focusChoice(network); }
+    finally {
+      busy = null;
+      void focusChoice(network);
+    }
+    // Drop the step only when the connection succeeded; keep it if it failed so the user can retry.
+    if (hadConnectorStep && !error) {
+      connectorStep = null;
+    }
   }
   async function disconnect(family: WalletFamily, network: string) {
     if (busy) return;
@@ -357,7 +360,7 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
 {/if}
 {#if open}
   <div class="walletBackdrop" class:handoff aria-hidden={handoff ? "true" : undefined} use:portal transition:fade={{ duration: motionDuration }} role="presentation" on:mousedown={(event) => { if (event.target === event.currentTarget) closeWalletDialog(); }}>
-    <div class="walletConnections" class:dragging id="wallet-connections" bind:this={dialog} role="dialog" aria-modal="true" aria-label={copy("Wallet connections")} transition:fly={{ y: 8, duration: motionDuration }}>
+    <div class="walletConnections" class:dragging id="wallet-connections" bind:this={dialog} role="dialog" aria-modal="true" aria-label={copy(connectorStep ? "Connector selection" : "Wallet connections")} transition:fly={{ y: 8, duration: motionDuration }}>
       <button type="button" class="sheetHandle" tabindex="-1" aria-label={copy("Close wallet dialog")} on:pointerdown={startSheetDrag} on:pointermove={moveSheetDrag} on:pointerup={endSheetDrag} on:pointercancel={cancelSheetDrag} on:click={(event) => { if (event.detail === 0 || dragDistance === 0) closeWalletDialog(); }}><span aria-hidden="true"></span></button>
       <div class="walletHeading">
         {#if connectorStep}
@@ -372,7 +375,7 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
           <section class="section">
             {#if connectorStep}
               {@const step = connectorStep}
-              <p class="stepTitle">{copy("Choose a wallet for {network}", { network: step.label })}</p>
+              <h3 class="stepTitle">{copy("Choose a wallet for {network}", { network: step.label })}</h3>
               {#each connectorResults as option (option.id)}
                 <PickerOptionCard
                   role="button"
@@ -455,7 +458,7 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
             {#if !visibleChoices.length}<div class="emptySearch" role="status"><strong>{copy("No wallets found")}</strong><span>{copy("Try a different search.")}</span></div>{/if}
             {/if}
           </section>
-          {#if mobile && !$wallets.evm}
+          {#if mobile && !$wallets.evm && !connectorStep}
             <section class="mobileWallets" aria-label={copy("Mobile wallet apps")}>
               <h3>{copy("Open Pay3Flow in a wallet app")}</h3>
               <p>{copy("Choose your wallet app. Pay3Flow will reopen inside its browser, where the wallet can connect directly.")}</p>
