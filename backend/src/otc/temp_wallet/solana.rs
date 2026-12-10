@@ -1,15 +1,12 @@
-//! Solana key material and SPL-token transfers built with `solana-sdk` and
-//! `spl-token` (spec §5.1.1). No instruction bytes are hand-encoded here.
+//! Solana key material and SPL-token transfers built with the split Solana
+//! crates (spec §5.1.1). No instruction bytes are hand-encoded here.
 use super::WalletMaterial;
 use crate::otc::error::{invalid, Result};
-use solana_sdk::hash::Hash;
-use solana_sdk::instruction::{AccountMeta, Instruction};
-use solana_sdk::message::Message;
-use solana_sdk::pubkey::Pubkey;
-use solana_sdk::signer::keypair::keypair_from_seed;
-use solana_sdk::transaction::Transaction;
-use spl_associated_token_account::solana_program::instruction::Instruction as AtaInstruction;
-use spl_associated_token_account::solana_program::pubkey::Pubkey as AtaPubkey;
+use solana_hash::Hash;
+use solana_keypair::keypair_from_seed;
+use solana_message::Message;
+use solana_pubkey::Pubkey;
+use solana_transaction::Transaction;
 
 /// An SPL-token transfer between two token accounts owned by the temp wallet
 /// and the payee. Token-account addresses are supplied by the caller because
@@ -32,9 +29,9 @@ pub(crate) struct SplTransfer {
 
 /// The associated token account of `owner` for `mint`.
 pub(crate) fn associated_token_address(owner: &[u8; 32], mint: &[u8; 32]) -> [u8; 32] {
-    spl_associated_token_account::get_associated_token_address(
-        &AtaPubkey::new_from_array(*owner),
-        &AtaPubkey::new_from_array(*mint),
+    spl_associated_token_account_interface::address::get_associated_token_address(
+        &Pubkey::new_from_array(*owner),
+        &Pubkey::new_from_array(*mint),
     )
     .to_bytes()
 }
@@ -64,44 +61,6 @@ pub(crate) fn address(public_key: &[u8]) -> Result<String> {
     Ok(Pubkey::new_from_array(bytes).to_string())
 }
 
-/// `spl-token` builds the instruction with its own `solana-instruction`
-/// version; this maps the already-encoded instruction into the SDK version the
-/// message builder consumes. Only the struct fields are copied, never the
-/// instruction data.
-fn instruction(ix: spl_token::solana_program::instruction::Instruction) -> Instruction {
-    Instruction {
-        program_id: Pubkey::new_from_array(ix.program_id.to_bytes()),
-        accounts: ix
-            .accounts
-            .into_iter()
-            .map(|meta| AccountMeta {
-                pubkey: Pubkey::new_from_array(meta.pubkey.to_bytes()),
-                is_signer: meta.is_signer,
-                is_writable: meta.is_writable,
-            })
-            .collect(),
-        data: ix.data,
-    }
-}
-
-/// The associated-token-account program is versioned separately from the SDK,
-/// so its instruction is mapped the same field-by-field way as `spl-token`'s.
-fn ata_instruction(ix: AtaInstruction) -> Instruction {
-    Instruction {
-        program_id: Pubkey::new_from_array(ix.program_id.to_bytes()),
-        accounts: ix
-            .accounts
-            .into_iter()
-            .map(|meta| AccountMeta {
-                pubkey: Pubkey::new_from_array(meta.pubkey.to_bytes()),
-                is_signer: meta.is_signer,
-                is_writable: meta.is_writable,
-            })
-            .collect(),
-        data: ix.data,
-    }
-}
-
 /// A native SOL transfer between two wallets.
 pub(crate) struct SolTransfer {
     pub from: [u8; 32],
@@ -124,20 +83,6 @@ impl WalletMaterial {
         let from = Pubkey::new_from_array(transfer.from);
         let to = Pubkey::new_from_array(transfer.to);
         let ix = solana_system_interface::instruction::transfer(&from, &to, transfer.lamports);
-        // Map from system-interface instruction to SDK instruction.
-        let ix = solana_sdk::instruction::Instruction {
-            program_id: solana_sdk::pubkey::Pubkey::new_from_array(ix.program_id.to_bytes()),
-            accounts: ix
-                .accounts
-                .into_iter()
-                .map(|meta| solana_sdk::instruction::AccountMeta {
-                    pubkey: solana_sdk::pubkey::Pubkey::new_from_array(meta.pubkey.to_bytes()),
-                    is_signer: meta.is_signer,
-                    is_writable: meta.is_writable,
-                })
-                .collect(),
-            data: ix.data,
-        };
         let blockhash = Hash::new_from_array(transfer.recent_blockhash);
         let message = Message::new_with_blockhash(&[ix], Some(&from), &blockhash);
         let mut transaction = Transaction::new_unsigned(message);
@@ -161,16 +106,17 @@ impl WalletMaterial {
         let owner = Pubkey::new_from_array(transfer.owner);
         let mut instructions = Vec::new();
         if transfer.create_recipient_account {
-            let account = spl_associated_token_account::instruction::create_associated_token_account_idempotent(
-                &AtaPubkey::new_from_array(transfer.owner),
-                &AtaPubkey::new_from_array(transfer.recipient_owner),
-                &AtaPubkey::new_from_array(transfer.mint),
-                &AtaPubkey::new_from_array(spl_token::id().to_bytes()),
+            instructions.push(
+                spl_associated_token_account_interface::instruction::create_associated_token_account_idempotent(
+                    &owner,
+                    &Pubkey::new_from_array(transfer.recipient_owner),
+                    &Pubkey::new_from_array(transfer.mint),
+                    &spl_token_interface::id(),
+                ),
             );
-            instructions.push(ata_instruction(account));
         }
-        let built = spl_token::instruction::transfer(
-            &spl_token::id(),
+        let built = spl_token_interface::instruction::transfer(
+            &spl_token_interface::id(),
             &source,
             &destination,
             &owner,
@@ -178,7 +124,7 @@ impl WalletMaterial {
             transfer.amount,
         )
         .map_err(|_| invalid("SPL transfer instruction could not be built"))?;
-        instructions.push(instruction(built));
+        instructions.push(built);
         let blockhash = Hash::new_from_array(transfer.recent_blockhash);
         let message = Message::new_with_blockhash(&instructions, Some(&owner), &blockhash);
         let mut transaction = Transaction::new_unsigned(message);
@@ -274,9 +220,12 @@ mod tests {
         assert_eq!(transaction.message.instructions.len(), 2);
         assert_eq!(
             transaction.message.account_keys
-                [transaction.message.instructions[0].program_id_index as usize]
-                .to_bytes(),
-            Pubkey::new_from_array(spl_associated_token_account::id().to_bytes()).to_bytes(),
+                [usize::from(transaction.message.instructions[0].program_id_index)]
+            .to_bytes(),
+            Pubkey::new_from_array(
+                spl_associated_token_account_interface::program::id().to_bytes()
+            )
+            .to_bytes(),
         );
         assert!(signature(&bytes).is_ok());
     }

@@ -13,8 +13,8 @@ use super::{
 };
 use chrono::{TimeZone, Utc};
 use serde_json::{json, Value};
-use spl_associated_token_account::get_associated_token_address;
-use spl_associated_token_account::solana_program::pubkey::Pubkey;
+use solana_pubkey::Pubkey;
+use spl_associated_token_account_interface::address::get_associated_token_address;
 use std::str::FromStr;
 
 pub(crate) fn reference_valid(reference: &str) -> bool {
