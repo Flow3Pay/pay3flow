@@ -1,5 +1,18 @@
 # Nix release commands
 
+## PowerShell deploy (Windows workstation)
+
+From Windows you can deploy the current committed revision without Nix:
+
+```powershell
+.\deploy\deploy.ps1
+.\deploy\powershell\verify.ps1
+.\deploy\powershell\rollback.ps1 -ImageTag live-YYYYMMDD-xxxxxxx
+```
+
+See [`powershell/README.md`](powershell/README.md). The production SSH key
+lives git-ignored at `deploy\powershell\ssh\lefine_pro`.
+
 The normal release workflow is defined in [`release.nix`](release.nix). Deploy,
 verification and rollback use Nix entry points with declared tool dependencies;
 they do not call the legacy Fish or Ruby deployment scripts.
