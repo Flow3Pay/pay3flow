@@ -81,3 +81,7 @@ backend/otc.local.json
 contracts/**/build/
 
 lefine.pro.ssh.privetkey
+
+# Local deploy SSH keys (PowerShell deploy keeps the production key here)
+deploy/powershell/ssh/*
+!deploy/powershell/ssh/.gitkeep
