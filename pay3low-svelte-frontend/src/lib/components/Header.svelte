@@ -156,9 +156,9 @@
 .productNav :global(a:hover) { background: var(--color-panel); }
 .productNav :global(a.active) { background: var(--color-accent-soft); color: var(--color-text); }
 .utilityActions { position: relative; display: flex; align-items: center; gap: 8px; margin-left: auto; }
-.shareButton, .aboutLink, .githubLink, .telegramLink, .themeToggle, .languageToggle, .apiDocsLink, .menuToggle { display: grid; width: 36px; height: 36px; flex: 0 0 auto; place-items: center; border: 1px solid var(--color-border); border-radius: 9px; background: var(--color-panel); transition: background .16s ease; }
-.shareButton:hover, .aboutLink:hover, .githubLink:hover, .telegramLink:hover, .themeToggle:hover, .languageToggle:hover, .apiDocsLink:hover, .menuToggle:hover { background: var(--color-accent-soft); }
-.shareButton img, .githubLink svg, .telegramLink img { display: block; width: 20px; height: 20px; }
+.aboutLink, .githubLink, .telegramLink, .themeToggle, .languageToggle, .apiDocsLink, .menuToggle { display: grid; width: 36px; height: 36px; flex: 0 0 auto; place-items: center; border: 1px solid var(--color-border); border-radius: 9px; background: var(--color-panel); transition: background .16s ease; }
+.aboutLink:hover, .githubLink:hover, .telegramLink:hover, .themeToggle:hover, .languageToggle:hover, .apiDocsLink:hover, .menuToggle:hover { background: var(--color-accent-soft); }
+.githubLink svg, .telegramLink img { display: block; width: 20px; height: 20px; }
 .languageToggle, .apiDocsLink { color: var(--color-text-soft); font-size: 12px; font-weight: 800; }
 .languageWrap { position: relative; flex: 0 0 auto; }
 .languageToggle { display: flex; width: auto; min-width: 52px; gap: 6px; align-items: center; justify-content: center; padding: 0 8px; }
@@ -171,8 +171,8 @@
 .languageMenu button:hover, .languageMenu button:focus-visible, .languageMenu button[aria-selected="true"] { background: var(--color-accent-soft); }
 .languageCheck { margin-left: auto; color: var(--color-accent-text); }
 @keyframes languageIn { from { opacity: 0; transform: translateY(-5px); } }
-.shareButton img, .menuToggle img { filter: brightness(0); }
-:global(html[data-theme="dark"]) .shareButton img, :global(html[data-theme="dark"]) .menuToggle img { filter: brightness(0) invert(1); }
+.menuToggle img { filter: brightness(0); }
+:global(html[data-theme="dark"]) .menuToggle img { filter: brightness(0) invert(1); }
 .themeToggle { position: relative; }
 .themeToggle img { position: absolute; }
 .moonIcon { filter: brightness(0); }
@@ -201,7 +201,7 @@
   .logo { width: 28px; height: 28px; }
   .wordmark { display: none; }
   .utilityActions { gap: 6px; }
-  .themeToggle, .languageToggle, .shareButton, .menuToggle { width: 44px; height: 44px; }
+  .themeToggle, .languageToggle, .menuToggle { width: 44px; height: 44px; }
   .languageToggle { min-width: 44px; padding: 0; gap: 3px; }
   .productNav { order: 3; width: 100%; margin: 0; border-top: 1px solid var(--color-border); padding-top: 6px; }
   .productNav :global(a) { flex: 1; padding: 8px; }
