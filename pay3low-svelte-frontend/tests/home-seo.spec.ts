@@ -156,9 +156,10 @@ test("about page moves the overview off swap and preserves the shared header and
     "/#/swap", "/#/otc", "/trends", "/providers",
   ]);
   await expect.poll(() => page.locator(".appShell").evaluate(node => getComputedStyle(node, "::before").backgroundImage)).not.toBe("none");
-  expect(await page.locator(".appShell").evaluate(node => getComputedStyle(node, "::before").display)).not.toBe("none");
   for (const width of [1280, 393, 320]) {
     await page.setViewportSize({ width, height: 900 });
+    const patternVisible = await page.locator(".appShell").evaluate(node => getComputedStyle(node, "::before").display !== "none");
+    expect(patternVisible).toBe(width === 1280);
     expect(await page.locator("body").evaluate(node => node.scrollWidth <= innerWidth)).toBe(true);
   }
   await page.locator('.productNav a[href="/#/otc"]').click();
