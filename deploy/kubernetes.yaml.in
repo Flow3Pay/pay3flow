@@ -495,6 +495,12 @@ spec:
                   name: pay3flow-secrets
                   key: PUBLIC_HOT_KIT_API_KEY
                   optional: true
+            - name: PUBLIC_REOWN_PROJECT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: pay3flow-secrets
+                  key: PUBLIC_REOWN_PROJECT_ID
+                  optional: true
           readinessProbe:
             httpGet:
               path: /
