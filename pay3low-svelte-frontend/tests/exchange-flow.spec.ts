@@ -3248,6 +3248,7 @@ test("desktop navigation stays on the left and narrow header controls remain rea
     }
     expect(Math.abs(layout.footer.left - layout.workspace.left)).toBeLessThan(1);
     expect(Math.abs(layout.footer.right - layout.workspace.right)).toBeLessThan(1);
+    await expect(page.locator(".productNav .scrambleLabel").first()).toHaveCSS("font-size", "12px");
     await expect(page.locator(".header .inner")).toHaveCSS("box-shadow", "none");
     await expect(page.locator(".card")).toHaveCSS("box-shadow", "none");
     if (isMobile) {

@@ -121,8 +121,9 @@ test("saved language restores after hydration and updates page metadata", async 
   await page.locator(".languageToggle").click();
   await page.getByRole("option", { name: "Հայերեն" }).click();
   await expect(page.locator("html")).toHaveAttribute("lang", "hy");
-  await expect(page.locator(".languageToggle img")).toHaveAttribute("src", "/icons/flags/am.svg");
   await page.locator(".languageToggle").click();
+  await expect(languages.getByRole("option", { name: "Հայերեն" })).toHaveAttribute("aria-selected", "true");
+  await expect(languages.getByRole("option", { name: "Հայերեն" }).locator("img")).toHaveAttribute("src", "/icons/flags/am.svg");
   await page.locator("#about-heading").click();
   await expect(page.getByRole("listbox")).toHaveCount(0);
   await expect(page).toHaveTitle("Pay3Flow — Ի՞նչ է Pay3Flow-ը");

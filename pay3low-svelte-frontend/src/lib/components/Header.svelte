@@ -359,7 +359,8 @@
     .wordmark { font-size: 17px; }
     .utilityActions { gap: 2px; }
     .utilityActions :global(.walletToggle) { padding-inline: 8px; }
-    .productNav :global(a) { padding-inline: 4px; font-size: 11px; }
+    .productNav { grid-template-columns: repeat(4, auto); }
+    .productNav :global(a) { padding-inline: 2px; }
   }
 
   @media (max-width: 355px) {
