@@ -115,13 +115,13 @@
   <div class="inner">
     <a class="brand" href={swapHref} aria-label="Pay3Flow"><img class="logo" src="/icons/assets/pay3flow-mark.svg" alt="" width="34" height="34" /><span class="wordmark">Pay3Flow</span></a>
     <nav class="productNav" aria-label={t("Exchange mode", {}, activeLocale)}>
-      <ScrambleLink href={swapHref} label="SWAP" shortcutIndex={1} active={activePage === "swap"} current={activePage === "swap" ? "page" : undefined} />
+      <ScrambleLink href={swapHref} label="SWAP" shortcutIndex={1} active={activePage === "swap"} current={activePage === "swap" ? "page" : undefined}><span slot="icon" class="railGlyph">⇄</span></ScrambleLink>
       <!-- Futures navigation paused by product decision; retain draft link for later.
       <ScrambleLink href="/futures" label={activeLocale === "ru" ? "ФЬЮЧЕРСЫ" : activeLocale === "hy" ? "ՖՅՈՒՉԵՐՍՆԵՐ" : "FUTURES"} active={activePage === "futures"} current={activePage === "futures" ? "page" : undefined} />
       -->
-      <ScrambleLink href={otcHref} label="OTC EVER" shortcutIndex={2} active={activePage === "otc"} current={activePage === "otc" ? "page" : undefined} onNavigate={onOtcNavigate} />
-      <ScrambleLink href="/trends" label={t("TRENDS", {}, activeLocale)} shortcutIndex={3} active={activePage === "trends"} current={activePage === "trends" ? "page" : undefined} />
-      <ScrambleLink href="/providers" label={t("Platforms", {}, activeLocale).toLocaleUpperCase(activeLocale)} shortcutIndex={4} active={activePage === "providers"} current={activePage === "providers" ? "page" : undefined} />
+      <ScrambleLink href={otcHref} label="OTC EVER" shortcutIndex={2} active={activePage === "otc"} current={activePage === "otc" ? "page" : undefined} onNavigate={onOtcNavigate}><img slot="icon" src="/icons/assets/ever.svg" width="20" height="20" alt="" /></ScrambleLink>
+      <ScrambleLink href="/trends" label={t("TRENDS", {}, activeLocale)} shortcutIndex={3} active={activePage === "trends"} current={activePage === "trends" ? "page" : undefined}><img slot="icon" class="trendsIcon" src="/icons/ui/search-activity.svg" width="20" height="20" alt="" /></ScrambleLink>
+      <ScrambleLink href="/providers" label={t("Platforms", {}, activeLocale).toLocaleUpperCase(activeLocale)} shortcutIndex={4} active={activePage === "providers"} current={activePage === "providers" ? "page" : undefined}><span slot="icon" class="railGlyph">▦</span></ScrambleLink>
     </nav>
     <div class="utilityActions">
       <WalletMenu />
@@ -288,11 +288,12 @@
       height: 100%;
       flex-direction: column;
       align-items: stretch;
-      gap: 24px;
-      padding: 16px 12px 12px;
+      gap: 12px;
+      padding: 12px 6px 8px;
     }
 
-    .brand { margin-inline: 8px; }
+    .brand { align-self: center; justify-content: center; }
+    .wordmark { display: none; }
 
     .productNav {
       grid-template-columns: minmax(0, 1fr);
@@ -301,20 +302,45 @@
       background: transparent;
     }
 
-    .productNav :global(a) { justify-items: start; }
+    .productNav :global(a) {
+      min-height: 56px;
+      align-content: center;
+      gap: 2px;
+      padding: 2px 3px;
+      border-radius: 12px;
+      text-align: center;
+      white-space: normal;
+    }
+
+    .productNav :global(.scrambleLabel) { white-space: normal; overflow-wrap: anywhere; }
+    .productNav :global(.railIcon) {
+      display: grid;
+      width: 56px;
+      height: 32px;
+      place-items: center;
+      border-radius: 999px;
+    }
+    .railGlyph { font-size: 22px; line-height: 1; }
+    :global(html[data-theme="dark"]) .trendsIcon { filter: invert(1); }
+    .productNav :global(a.active) { background: transparent; color: var(--md-sys-color-on-surface); }
+    .productNav :global(a.active .railIcon) { background: var(--md-sys-color-primary-container); }
 
     .utilityActions {
       position: relative;
       display: grid;
-      grid-template-columns: repeat(3, 1fr);
+      grid-template-columns: repeat(2, 1fr);
       justify-items: center;
+      gap: 2px;
       margin-block-start: auto;
     }
 
     .utilityActions :global(.walletMenu) { grid-column: 1 / -1; width: 100%; }
-    .utilityActions :global(.walletToggle) { flex: 1; justify-content: center; padding-inline: 6px; white-space: normal; }
+    .utilityActions :global(.walletToggle) { flex: 1; justify-content: center; gap: 2px; padding-inline: 0; }
+    .utilityActions :global(.walletToggle .walletLabel) { display: none; }
+    .utilityActions :global(.walletToggle .walletCount) { display: inline; }
 
     .languageWrap, .menuWrap { position: static; }
+    .menuWrap { grid-column: 1 / -1; }
     .languageMenu, .actionsPanel {
       top: auto;
       right: auto;

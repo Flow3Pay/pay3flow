@@ -114,6 +114,7 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
       })
     : [];
   $: copy = (key: string, params: Record<string, string | number> = {}) => t(key, params, $locale);
+  $: toggleLabel = count ? copy("Wallets ({count})", { count }) : copy("Connect wallet");
   onMount(() => {
     anonymousUserId = getAnonymousUserId() ?? "";
     const refreshAvatar = () => { if (anonymousUserId) avatarTarget = resolveAvatarTarget(anonymousUserId); };
@@ -398,9 +399,10 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
         <span class="avatarDot" class:verified={avatarTarget?.verified} aria-hidden="true"></span>
       </button>
     {/if}
-    <button class="walletToggle" type="button" bind:this={toggle} disabled={$venueWalletMenu?.disabled ?? false} aria-label={count ? copy("Wallets ({count})", { count }) : copy("Connect wallet")} aria-haspopup="dialog" aria-expanded={$venueWalletMenu ? undefined : open} aria-controls={$venueWalletMenu ? undefined : "wallet-connections"} use:hotkey={{ keys: "alt+w", allowInInputs: true, global: true, run: () => open ? closeWalletDialog() : toggle?.click() }} on:click={() => { error = ""; query = ""; if ($venueWalletMenu) $venueWalletMenu.onOpen(); else openWalletDialog($otcWalletDialog ? "otc" : "wallets"); }}>
+    <button class="walletToggle" type="button" bind:this={toggle} disabled={$venueWalletMenu?.disabled ?? false} aria-label={toggleLabel} title={toggleLabel} aria-haspopup="dialog" aria-expanded={$venueWalletMenu ? undefined : open} aria-controls={$venueWalletMenu ? undefined : "wallet-connections"} use:hotkey={{ keys: "alt+w", allowInInputs: true, global: true, run: () => open ? closeWalletDialog() : toggle?.click() }} on:click={() => { error = ""; query = ""; if ($venueWalletMenu) $venueWalletMenu.onOpen(); else openWalletDialog($otcWalletDialog ? "otc" : "wallets"); }}>
       <img class="walletIcon" src="/icons/ui/wallet-connect.svg" width="18" height="18" alt="" aria-hidden="true" />
-      <span>{count ? copy("Wallets ({count})", { count }) : copy("Connect wallet")}</span>
+      <span class="walletLabel">{toggleLabel}</span>
+      {#if count}<span class="walletCount" aria-hidden="true">{count}</span>{/if}
     </button>
   </div>
 </div>
@@ -590,6 +592,7 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
   button:hover { background: var(--color-accent-soft); }
   button:disabled { opacity: .6; cursor: not-allowed; }
   .walletToggle { display: flex; align-items: center; gap: 7px; padding: 0 10px; white-space: nowrap; font-size: 12px; font-weight: 750; }
+  .walletCount { display: none; }
   .walletToggle .walletIcon { width: 18px; height: 18px; flex: 0 0 auto; object-fit: contain; filter: brightness(0); }
   :global(html[data-theme="dark"]) .walletToggle .walletIcon { filter: brightness(0) invert(1); }
   .walletBackdrop { position: fixed; inset: 0; z-index: 2000; display: grid; place-items: center; padding: 24px; background: #11172255; backdrop-filter: blur(5px); touch-action: none; }

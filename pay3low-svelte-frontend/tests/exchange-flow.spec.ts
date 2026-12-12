@@ -3226,19 +3226,25 @@ test("desktop navigation stays on the left and narrow header controls remain rea
         wallet: rect(".walletToggle").toJSON(),
         firstLink: rect(".productNav a:first-child").toJSON(),
         lastLink: rect(".productNav a:last-child").toJSON(),
+        icon: rect(".productNav a:first-child .railIcon").toJSON(),
+        label: rect(".productNav a:first-child .scrambleLabel").toJSON(),
       };
     });
     if (width >= 1120) {
       expect(layout.rail.left).toBe(0);
+      expect(layout.rail.width).toBeLessThan(112);
       expect(layout.rail.height).toBe(900);
       expect(layout.rail.right).toBeLessThan(layout.workspace.left);
       expect(layout.firstLink.left).toBe(layout.lastLink.left);
       expect(layout.firstLink.bottom).toBeLessThan(layout.lastLink.top);
       expect(layout.lastLink.bottom).toBeLessThan(layout.wallet.top);
+      expect(layout.icon.bottom).toBeLessThan(layout.label.top);
+      expect(layout.icon.left + layout.icon.width / 2).toBeCloseTo(layout.label.left + layout.label.width / 2, 0);
     } else {
       expect(Math.abs(layout.header.left - layout.workspace.left)).toBeLessThan(1);
       expect(Math.abs(layout.header.right - layout.workspace.right)).toBeLessThan(1);
       expect(layout.brand.right).toBeLessThanOrEqual(layout.wallet.left);
+      expect(layout.icon.width).toBe(0);
     }
     expect(Math.abs(layout.footer.left - layout.workspace.left)).toBeLessThan(1);
     expect(Math.abs(layout.footer.right - layout.workspace.right)).toBeLessThan(1);
