@@ -1411,7 +1411,16 @@
 
       <div class="moneyStack">
       <div class="moneyPanel moneyPanelSource exchangeMoneyPanel">
-        <div class="panelCopy"><label for="exchange-amount">{t("You send", {}, activeLocale)}</label><input id="exchange-amount" class="amountInput" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" value={displayedSourceInput} on:focus={(event) => focusAmountInput(event, "source")} on:blur={() => blurAmountInput("source")} on:input={(event) => { sourceMaxActive = false; updateSourceAmount(event.currentTarget.value); }} aria-label={sourceAmountUsd && sourceUsdAvailable ? t("Amount to send in USD", {}, activeLocale) : t("Amount to send", {}, activeLocale)} /><div class="marketMeta"><span class="marketValue" aria-label={sourceAmountUsd && sourceUsdAvailable ? t("Approximate token amount", {}, activeLocale) : marketUsd.source === null ? undefined : t("Approximate USD market value", {}, activeLocale)}>{#if sourceAmountUsd && sourceUsdAvailable}{formatTokenMarketValue(Number(displayedSourceAmount.replace(",", ".")), selectedSourceCurrency)}{:else}{marketUsd.source === null ? "" : formatMarketUsd(marketUsd.source)}{/if}</span>{#if sourceMethod?.kind === "wallet"}<button type="button" class="usdToggle" class:usdToggleActive={sourceAmountUsd} aria-pressed={sourceAmountUsd} disabled={!sourceUsdAvailable} title={t("Toggle USD amount input", {}, activeLocale)} aria-label={t("Toggle USD amount input", {}, activeLocale)} use:hotkey={{ keys: "shift+$", allowInInputs: true }} on:click={toggleSourceUsd}>USD</button>{/if}{#if sourceMethod?.kind === "wallet" && sourceWalletBalance}<button type="button" class="usdToggle" class:usdToggleActive={sourceMaxActive} aria-pressed={sourceMaxActive} title={sourceMaxActive ? t("Clear max amount", {}, activeLocale) : t("Use full wallet balance", {}, activeLocale)} aria-label={sourceMaxActive ? t("Clear max amount", {}, activeLocale) : t("Use full wallet balance", {}, activeLocale)} use:hotkey={{ keys: "shift+*", allowInInputs: true }} on:click={applySourceMax}>Max</button>{/if}</div></div>
+        <div class="panelCopy"><label for="exchange-amount">{t("You send", {}, activeLocale)}</label><input id="exchange-amount" class="amountInput" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" value={displayedSourceInput} on:focus={(event) => focusAmountInput(event, "source")} on:blur={() => blurAmountInput("source")} on:input={(event) => { sourceMaxActive = false; updateSourceAmount(event.currentTarget.value); }} aria-label={sourceAmountUsd && sourceUsdAvailable ? t("Amount to send in USD", {}, activeLocale) : t("Amount to send", {}, activeLocale)} /></div>
+        <div class="marketMeta">
+          <span class="marketValue" aria-label={sourceAmountUsd && sourceUsdAvailable ? t("Approximate token amount", {}, activeLocale) : marketUsd.source === null ? undefined : t("Approximate USD market value", {}, activeLocale)}>{#if sourceAmountUsd && sourceUsdAvailable}{formatTokenMarketValue(Number(displayedSourceAmount.replace(",", ".")), selectedSourceCurrency)}{:else}{marketUsd.source === null ? "" : formatMarketUsd(marketUsd.source)}{/if}</span>
+          {#if sourceMethod?.kind === "wallet"}
+            <button type="button" class="usdToggle" class:usdToggleActive={sourceAmountUsd} aria-pressed={sourceAmountUsd} disabled={!sourceUsdAvailable} title={t("Toggle USD amount input", {}, activeLocale)} aria-label={t("Toggle USD amount input", {}, activeLocale)} use:hotkey={{ keys: "shift+$", allowInInputs: true }} on:click={toggleSourceUsd}>USD<md-ripple disabled={!sourceUsdAvailable}></md-ripple></button>
+          {/if}
+          {#if sourceMethod?.kind === "wallet" && sourceWalletBalance}
+            <button type="button" class="usdToggle" class:usdToggleActive={sourceMaxActive} aria-pressed={sourceMaxActive} title={sourceMaxActive ? t("Clear max amount", {}, activeLocale) : t("Use full wallet balance", {}, activeLocale)} aria-label={sourceMaxActive ? t("Clear max amount", {}, activeLocale) : t("Use full wallet balance", {}, activeLocale)} use:hotkey={{ keys: "shift+*", allowInInputs: true }} on:click={applySourceMax}>Max<md-ripple></md-ripple></button>
+          {/if}
+        </div>
         <div class="methodControls">
           <button type="button" class="methodTrigger" data-tooltip={sourceMethod?.kind === "wallet" ? `${sourceCurrencyChoice} · ${t(sourceMethod.name, {}, activeLocale)}` : t(methodTitle(sourceMethod), {}, activeLocale)} on:click={() => void openMethodPicker("source")} use:hotkey={{ keys: "shift+t", allowInInputs: true }} aria-label={`Select sending ${methodNoun(sourceMethod)}: ${sourceMethod ? methodTitle(sourceMethod) : "none"}`}>
             <span class="methodAvatar" style:background-color={paymentMethodFavicon(sourceMethod) ? "transparent" : sourceMethod?.color ?? "#171a17"} aria-hidden="true">{#if paymentMethodFavicon(sourceMethod)}<img src={paymentMethodFavicon(sourceMethod) ?? ""} alt="" width="48" height="48" loading="lazy" decoding="async" on:error={hideBrokenImage} /><span data-icon-fallback style="display:none">{sourceMethod?.initials ?? corridor?.source_country ?? "—"}</span>{:else}<span>{sourceMethod?.initials ?? corridor?.source_country ?? "—"}</span>{/if}</span>
@@ -2925,6 +2934,29 @@
   width: 100%;
 }
 
+.moneyPanel > .marketMeta {
+  grid-column: 1 / -1;
+  grid-row: 2;
+}
+
+.moneyPanel .usdToggle {
+  position: relative;
+  min-width: 44px;
+  min-height: 44px;
+  padding-inline: 10px;
+  border-color: var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface-container-lowest);
+  color: var(--md-sys-color-on-surface-variant);
+  font-family: inherit;
+  font-size: 12px;
+}
+
+.moneyPanel .usdToggleActive {
+  border-color: var(--md-sys-color-primary);
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+}
+
 .moneyPanel .panelCopy label {
   position: static;
   width: auto;
@@ -3157,13 +3189,12 @@
   z-index: 4;
   display: flex;
   min-width: 0;
-  max-width: none;
+  max-width: min(100%, 288px);
   grid-column: 2;
   grid-row: 1;
   align-items: center;
   justify-content: flex-end;
-  justify-self: stretch;
-  max-width: 256px;
+  justify-self: end;
   overflow: hidden;
   border: 1px solid var(--md-sys-color-outline-variant);
   border-radius: 999px;
@@ -3195,11 +3226,14 @@
 }
 
 .methodControls .networkControl {
+  min-width: 0;
+  max-width: 60%;
   margin-top: 0;
   border-left: 1px solid var(--md-sys-color-outline-variant);
 }
 
 .methodControls .networkButton {
+  max-width: 100%;
   min-height: 44px;
   padding: 6px 11px 6px 8px;
   border: 0;
@@ -3207,6 +3241,9 @@
   background: transparent;
   color: var(--md-sys-color-on-surface-variant);
 }
+
+.methodControls .networkCopy { min-width: 0; }
+.methodControls .networkName { overflow: hidden; text-overflow: ellipsis; }
 
 .methodControls .methodTrigger:hover,
 .methodControls .networkButton:hover {
@@ -3376,6 +3413,10 @@
     justify-self: stretch;
     width: 100%;
     max-width: none;
+  }
+
+  .moneyPanelSource > .methodControls {
+    grid-row: 3;
   }
 
   .methodControls .methodTrigger {

@@ -143,6 +143,7 @@
 <!-- The visible label is the accessible name, so the tooltip only adds the shortcut. -->
 <a {href} class:active aria-current={current} aria-label={label} data-tooltip="" use:hotkey={{ keys: shortcutIndex ? `alt+${shortcutIndex}` : "", allowInInputs: true, global: true }} on:mouseenter={trigger} on:focus={trigger} on:click={(event) => onNavigate?.(event)}>
   <span class="scrambleLabel" aria-hidden="true" bind:this={element}>{label}</span>
+  <md-ripple></md-ripple>
 </a>
 
 <style>

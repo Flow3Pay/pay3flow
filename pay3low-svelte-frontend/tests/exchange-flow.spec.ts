@@ -63,13 +63,33 @@ async function expectPeriodButtonBesidePair(chart: Locator) {
 
 test("Material Swap keeps the amount labels and header controls usable across layouts", async ({ page }) => {
   await mockBackend(page);
-  await page.addInitScript(() => localStorage.setItem("pay3flow-theme", "light"));
+  const tronAddress = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t";
+  await page.route("**/api/crypto-tokens", route => route.fulfill({ json: [
+    { network: "tron", symbol: "USDT", decimals: 6, contract_address: tronAddress },
+  ] }));
+  await page.route("**/api/p2p/routes**", route => route.fulfill({ json: { routes: [], routes_found: 0 } }));
+  await page.addInitScript((address) => {
+    localStorage.setItem("pay3flow-theme", "light");
+    const tronWeb = {
+      ready: true,
+      defaultAddress: { base58: address },
+      fullNode: { host: "https://api.trongrid.io" },
+      isAddress: (value: string) => value === address,
+      contract: async () => ({ balanceOf: () => ({ call: async () => "1000000000" }) }),
+    };
+    Object.assign(window, { tron: { tronWeb, request: async () => [address] } });
+  }, tronAddress);
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await openApp(page, "/#/swap");
+  await openApp(page, "/#/swap/USDT/USDC?from=global-usdt&to=global-usdc&fromNetwork=tron&toNetwork=ethereum&lang=en");
 
   const header = page.getByRole("banner");
   await expect(header.getByRole("link", { name: "SWAP", exact: true })).toHaveAttribute("aria-current", "page");
-  await expect(header.getByRole("button", { name: "Connect wallet" })).toBeVisible();
+  await header.getByRole("button", { name: "Connect wallet" }).click();
+  const dialog = page.getByRole("dialog", { name: "Wallet connections" });
+  await dialog.getByRole("button", { name: "Connect TRON wallet" }).click();
+  await expect(dialog.getByRole("button", { name: "Disconnect TRON wallet" }).first()).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Market routes" })).toBeVisible();
   await expect(page.locator("md-elevation:defined")).toHaveCount(1);
   await expect(page.locator("#routes md-divider:defined")).toHaveCount(1);
@@ -77,6 +97,27 @@ test("Material Swap keeps the amount labels and header controls usable across la
     const bounds = await page.locator("label").filter({ hasText: label }).boundingBox();
     expect(bounds?.height).toBeGreaterThan(10);
   }
+
+  const usd = page.getByRole("button", { name: "Toggle USD amount input" });
+  const max = page.getByRole("button", { name: "Use full wallet balance" });
+  await expect(usd).toBeEnabled();
+  await expect(max).toBeVisible();
+  const usdBox = (await usd.boundingBox())!;
+  const maxBox = (await max.boundingBox())!;
+  const selectorBox = (await page.locator(".moneyPanelSource .methodControls").boundingBox())!;
+  const ticker = page.getByRole("button", { name: "Select sending asset: USDT" }).locator("strong");
+  await expect(ticker).toHaveText("USDT");
+  expect(await ticker.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThan(1);
+  expect(maxBox.x + maxBox.width).toBeCloseTo(selectorBox.x + selectorBox.width, 0);
+  expect(usdBox.x + usdBox.width).toBeLessThan(maxBox.x);
+  expect(usdBox.y).toBeCloseTo(maxBox.y, 0);
+  await usd.click();
+  await expect(page.getByLabel("Amount to send in USD")).toBeVisible();
+  await usd.click();
+  await max.click();
+  const amount = page.getByLabel("Amount to send", { exact: true });
+  await amount.focus();
+  await expect(amount).toHaveValue("1000");
 
   await header.getByRole("button", { name: "Switch theme" }).click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
@@ -3168,7 +3209,7 @@ test("spot crypto cycles show three trades and wallet deposit and withdrawal ins
   await expect(instructions).not.toContainText("Bybit P2P results");
 });
 
-test("header and footer align with the workspace and mobile controls remain reachable", async ({ page, isMobile }) => {
+test("desktop navigation stays on the left and narrow header controls remain reachable", async ({ page, isMobile }) => {
   await mockBackend(page);
   await openApp(page);
   await settleEntrance(page);
@@ -3176,14 +3217,31 @@ test("header and footer align with the workspace and mobile controls remain reac
     await page.setViewportSize({ width, height: 900 });
     const layout = await page.evaluate(() => {
       const rect = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
-      const header = rect(".header .inner"), workspace = rect(".workspace"), footer = rect(".siteFooter");
-      return { headerLeft: header.left, headerRight: header.right, workspaceLeft: workspace.left, workspaceRight: workspace.right, footerLeft: footer.left, footerRight: footer.right, brandRight: rect(".wordmark").right, walletLeft: rect(".walletToggle").left };
+      return {
+        rail: rect(".header").toJSON(),
+        header: rect(".header .inner").toJSON(),
+        workspace: rect(".workspace").toJSON(),
+        footer: rect(".siteFooter").toJSON(),
+        brand: rect(".wordmark").toJSON(),
+        wallet: rect(".walletToggle").toJSON(),
+        firstLink: rect(".productNav a:first-child").toJSON(),
+        lastLink: rect(".productNav a:last-child").toJSON(),
+      };
     });
-    expect(Math.abs(layout.headerLeft - layout.workspaceLeft)).toBeLessThan(1);
-    expect(Math.abs(layout.headerRight - layout.workspaceRight)).toBeLessThan(1);
-    expect(Math.abs(layout.footerLeft - layout.workspaceLeft)).toBeLessThan(1);
-    expect(Math.abs(layout.footerRight - layout.workspaceRight)).toBeLessThan(1);
-    expect(layout.brandRight).toBeLessThanOrEqual(layout.walletLeft);
+    if (width >= 1120) {
+      expect(layout.rail.left).toBe(0);
+      expect(layout.rail.height).toBe(900);
+      expect(layout.rail.right).toBeLessThan(layout.workspace.left);
+      expect(layout.firstLink.left).toBe(layout.lastLink.left);
+      expect(layout.firstLink.bottom).toBeLessThan(layout.lastLink.top);
+      expect(layout.lastLink.bottom).toBeLessThan(layout.wallet.top);
+    } else {
+      expect(Math.abs(layout.header.left - layout.workspace.left)).toBeLessThan(1);
+      expect(Math.abs(layout.header.right - layout.workspace.right)).toBeLessThan(1);
+      expect(layout.brand.right).toBeLessThanOrEqual(layout.wallet.left);
+    }
+    expect(Math.abs(layout.footer.left - layout.workspace.left)).toBeLessThan(1);
+    expect(Math.abs(layout.footer.right - layout.workspace.right)).toBeLessThan(1);
     await expect(page.locator(".header .inner")).toHaveCSS("box-shadow", "none");
     await expect(page.locator(".card")).toHaveCSS("box-shadow", "none");
     if (isMobile) {
@@ -3211,8 +3269,14 @@ test("header context menu stays by its button and supports keyboard navigation",
       await Promise.all(node.getAnimations().map(animation => animation.finished));
     });
     const toggleBox = await toggle.boundingBox(), menuBox = await menu.boundingBox();
-    expect(menuBox!.x + menuBox!.width).toBeCloseTo(toggleBox!.x + toggleBox!.width, 0);
-    expect(menuBox!.y).toBeGreaterThan(toggleBox!.y + toggleBox!.height);
+    if (width >= 1120) {
+      const railBox = (await page.getByRole("banner").boundingBox())!;
+      expect(menuBox!.x).toBeGreaterThan(railBox.x + railBox.width);
+      expect(menuBox!.y + menuBox!.height).toBeLessThanOrEqual(900);
+    } else {
+      expect(menuBox!.x + menuBox!.width).toBeCloseTo(toggleBox!.x + toggleBox!.width, 0);
+      expect(menuBox!.y).toBeGreaterThan(toggleBox!.y + toggleBox!.height);
+    }
     expect(menuBox!.x + menuBox!.width).toBeLessThanOrEqual(width);
     expect(menuBox!.height).toBeLessThan(300);
     expect(await page.locator(".brand").boundingBox()).toEqual(before);

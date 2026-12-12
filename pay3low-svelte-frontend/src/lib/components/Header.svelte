@@ -271,6 +271,58 @@
   :global(html[data-theme="dark"]) .scalarMarkLight, :global(html[data-theme="dark"]) .moonIcon { display: none; }
   :global(html[data-theme="dark"]) .scalarMarkDark, :global(html[data-theme="dark"]) .sunIcon { display: block; }
 
+  @media (min-width: 1120px) and (min-height: 480px) {
+    .header {
+      position: fixed;
+      inset-block: 0;
+      inset-inline-start: 0;
+      width: var(--desktop-rail-width);
+      padding: 0;
+      border-bottom: 0;
+      border-inline-end: 1px solid var(--md-sys-color-outline-variant);
+    }
+
+    .inner {
+      display: flex;
+      width: 100%;
+      height: 100%;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 24px;
+      padding: 16px 12px 12px;
+    }
+
+    .brand { margin-inline: 8px; }
+
+    .productNav {
+      grid-template-columns: minmax(0, 1fr);
+      padding: 0;
+      border-radius: 0;
+      background: transparent;
+    }
+
+    .productNav :global(a) { justify-items: start; }
+
+    .utilityActions {
+      position: relative;
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      justify-items: center;
+      margin-block-start: auto;
+    }
+
+    .utilityActions :global(.walletMenu) { grid-column: 1 / -1; width: 100%; }
+    .utilityActions :global(.walletToggle) { flex: 1; justify-content: center; padding-inline: 6px; white-space: normal; }
+
+    .languageWrap, .menuWrap { position: static; }
+    .languageMenu, .actionsPanel {
+      top: auto;
+      right: auto;
+      bottom: 0;
+      left: calc(100% + 20px);
+    }
+  }
+
   @media (max-width: 860px) {
     .inner { grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; padding-block: 8px; }
     .productNav { grid-column: 1 / -1; grid-row: 2; justify-self: center; width: min(500px, 100%); }

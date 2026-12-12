@@ -487,10 +487,12 @@ Production builds run with `pnpm start`, which serves the adapter-node output
 through [`server.mjs`](../pay3low-svelte-frontend/server.mjs).
 
 The Swap workspace at `/#/swap` uses Material 3 color roles and Material Web
-ripple, elevation, and divider components. On wide screens the exchange form
-and market routes sit side by side. On phones the routes appear below the
-form, and the shared header puts product navigation on its own row. The
-amount, wallet, and navigation controls retain their native keyboard behavior.
+ripple, elevation, and divider components. On wide screens the shared header
+is a left navigation rail, with the exchange form and market routes side by
+side. On phones the routes appear below the form and product navigation has
+its own row in the top header. USD and Max share a row aligned to the end of
+the sending asset selector. The amount, wallet, and navigation controls
+retain their native keyboard behavior.
 
 [Desktop light theme](screenshots/material-swap-desktop.png) ·
 [Mobile dark theme](screenshots/material-swap-mobile.png)
