@@ -225,13 +225,13 @@ function Test-PublicVerify {
     Wait-HttpReady -PublicUrl $PublicUrl
     foreach ($currency in @("RUB", "AMD", "BYN", "UAH", "KZT")) {
         $rates = Invoke-RestMethod -Uri "$PublicUrl/api/reference-rates?from=USD&to=$currency&market=noncash" -TimeoutSec 30
-        if (-not $rates.rates -or @($rates.rates.PSObject.Properties).Count -eq 0) {
+        if (-not $rates.rates -or @($rates.rates).Count -eq 0) {
             throw "No USD->$currency reference rates at $PublicUrl."
         }
     }
     $pair = Invoke-RestMethod -Uri "$PublicUrl/api/reference-rates?from=RUB&to=AMD&market=noncash" -TimeoutSec 30
-    $rateCount = @($pair.rates.PSObject.Properties).Count
-    $unavailable = @($pair.unavailable_sources).Count
+    $rateCount = @($pair.rates).Count
+    $unavailable = if ($null -eq $pair.unavailable_sources) { 0 } else { @($pair.unavailable_sources).Count }
     if ($rateCount -ne 2 -or $unavailable -ne 0) {
         throw "RUB->AMD benchmark incomplete at $PublicUrl (rates=$rateCount unavailable=$unavailable)."
     }
