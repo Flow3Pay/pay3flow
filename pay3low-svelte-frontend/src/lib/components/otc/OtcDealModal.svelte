@@ -216,6 +216,8 @@
   $: feeAttempts = deal?.attempts?.filter(attempt => attempt.kind === "fee") || [];
   $: feeAttempt = feeAttempts[feeAttempts.length - 1] || null;
   $: feeAmount = deal?.fee_policy ? p2pFormatUnits(deal.fee_policy.fee_units, deal.fee_policy.precision) : "";
+  $: serviceFeeAmount = deal?.fee_policy?.service_fee_units ? p2pFormatUnits(deal.fee_policy.service_fee_units, deal.fee_policy.precision) : feeAmount;
+  $: connectionFeeAmount = deal?.fee_policy?.connection_fee_units ? p2pFormatUnits(deal.fee_policy.connection_fee_units, deal.fee_policy.precision) : "";
   $: netAmount = deal?.fee_policy ? p2pFormatUnits(deal.fee_policy.net_units, deal.fee_policy.precision) : deal?.terms.usdt_amount || "";
   $: tempWalletDeal = !!deal && ((Array.isArray(deal.temp_wallets) && deal.temp_wallets.length > 0) || !!deal.terms?.temp_wallet || (Array.isArray(deal.terms?.temp_wallets) && deal.terms.temp_wallets.length > 0));
   $: isFeePayer = !!deal && deal.terms.fee_payer_actor === session?.actor;
@@ -858,7 +860,7 @@
 
     {#if deal.fee_accrued}
       <section class="feeBox" data-testid="otc-p2p-fee">
-        <strong>{say(`Seller receives ${netAmount} ${deal.terms.stablecoin || "USDT"}; service fee ${feeAmount} USDT`, `Продавец получает ${netAmount} ${deal.terms.stablecoin || "USDT"}; комиссия сервиса ${feeAmount} USDT`, `Վաճառողը ստանում է ${netAmount} ${deal.terms.stablecoin || "USDT"}; ծառայության միջնորդավճար ${feeAmount} USDT`)}</strong>
+        <strong>{say(`Seller receives ${netAmount} ${deal.terms.stablecoin || "USDT"}; service fee ${serviceFeeAmount} USDT${connectionFeeAmount && connectionFeeAmount !== "0" ? ` + connection fee ${connectionFeeAmount} USDT` : ""}`, `Продавец получает ${netAmount} ${deal.terms.stablecoin || "USDT"}; комиссия сервиса ${serviceFeeAmount} USDT${connectionFeeAmount && connectionFeeAmount !== "0" ? ` + комиссия подключения ${connectionFeeAmount} USDT` : ""}`, `Վաճառողը ստանում է ${netAmount} ${deal.terms.stablecoin || "USDT"}; ծառայության միջնորդավճար ${serviceFeeAmount} USDT${connectionFeeAmount && connectionFeeAmount !== "0" ? ` + կապի միջնորդավճար ${connectionFeeAmount} USDT` : ""}`)}</strong>
         {#if feeStatus === "collected"}
           <small>{say(`Payment confirmed on ${outputNetwork}.`, `Платёж подтверждён в сети ${outputNetwork}.`, `Վճարումը հաստատվեց ${outputNetwork} ցանցում։`)}</small>
         {:else if isFeePayer && feeAttempt?.state === "prepared"}

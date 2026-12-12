@@ -70,10 +70,10 @@ test('market rate converts USD reference prices into an exact twelve-decimal USD
 });
 
 test('the 3% service fee is split exactly from the gross USDT total and rounds up',()=>{
-  assert.deepEqual(p2pFeeSplit('11.889'),{basis:'12.24567',fee:'0.35667',net:'11.889'});
-  assert.deepEqual(p2pFeeSplit('100'),{basis:'103',fee:'3',net:'100'});
-  assert.deepEqual(p2pFeeSplit('0.000001'),{basis:'0.000002',fee:'0.000001',net:'0.000001'});
-  assert.equal(p2pFeeSplit('0'),null);
+  assert.deepEqual(p2pFeeSplit('11.889'),{basis:'12.24567',serviceFee:'0.35667',connectionFee:'0',fee:'0.35667',net:'11.889'});
+  assert.deepEqual(p2pFeeSplit('100'),{basis:'103',serviceFee:'3',connectionFee:'0',fee:'3',net:'100'});
+  assert.deepEqual(p2pFeeSplit('0.000001'),{basis:'0.000002',serviceFee:'0.000001',connectionFee:'0',fee:'0.000001',net:'0.000001'});
+  assert.equal(p2pFeeSplit('0'),{basis:'0',serviceFee:'0',connectionFee:'0',fee:'0',net:'0'});
   assert.equal(p2pFeeSplit(''),null);
 });
 

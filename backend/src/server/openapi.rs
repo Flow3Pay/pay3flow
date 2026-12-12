@@ -334,6 +334,17 @@ fn components() -> Value {
                     "type": "array",
                     "items": { "type": "string" },
                     "description": "OTC receiving networks supported by wallet custody preferences."
+                },
+                "p2p_fee": {
+                    "type": "object",
+                    "description": "Per-deal fee terms for public offers and temporary-wallet settlement. fee_units in a frozen deal equals the 3% service fee plus the flat connection supplement; the supplement recovers the Reown/WalletConnect project cost, which is billed per monthly active user and RPC rather than per transfer.",
+                    "properties": {
+                        "rate": { "type": "string", "example": "0.03" },
+                        "payer": { "type": "string", "example": "stablecoin_sender" },
+                        "currency": { "type": "string", "example": "USDT" },
+                        "connection_fee_units": { "type": "string", "description": "Flat per-deal connection supplement in six-decimal USDT; \"0\" disables it." },
+                        "connection_fee": { "type": "string", "description": "Operator-configured supplement as a decimal USDT string." }
+                    }
                 }
             }
         }),

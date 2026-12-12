@@ -13,8 +13,9 @@ use uuid::Uuid;
 /// Wider than `escrow::MAX_EVER_UNITS` on purpose: offers settle peer-to-peer and never reach the escrow factory.
 const MAX_EVER_OFFER_UNITS: u128 = 1_000_000_000_000 * 1_000_000_000;
 const MAX_USDT_OFFER_UNITS: u128 = 1_000_000 * 1_000_000;
-/// One service fee per peer-to-peer deal, denominated in USDT and accrued for later collection.
-pub(crate) const P2P_FEE_VERSION: &str = "p2p-3pct-usdt-v1";
+/// One service fee plus a flat connection supplement per peer-to-peer deal,
+/// denominated in USDT and accrued for later collection.
+pub(crate) const P2P_FEE_VERSION: &str = "p2p-3pct-usdt-v2";
 pub(crate) const P2P_FEE_RATE: &str = "0.03";
 pub(crate) const P2P_FEE_PRECISION: u32 = 6;
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -50,14 +51,19 @@ impl Stablecoin {
 const MAX_HISTORY_ROWS: i64 = 500;
 
 /// Fee basis uses the six-decimal stablecoin amount; the obligation is always USDT.
-/// USDC counts at a nominal 1:1 USDT rate, so the fee is the same three percent
-/// of the deal in either token. Rounding up ensures the service never accrues
-/// less than three percent.
-pub(crate) fn fee_policy(basis: u128, basis_asset: &str) -> Value {
-    let fee = basis.saturating_mul(3).saturating_add(99) / 100;
+/// USDC counts at a nominal 1:1 USDT rate, so the service fee is the same three
+/// percent of the deal in either token. `connection_fee_units` is the flat
+/// per-deal supplement and is part of the collected `fee_units`. Rounding up
+/// ensures the service never accrues less than three percent.
+pub(crate) fn fee_policy(basis: u128, basis_asset: &str, connection_fee_units: u128) -> Value {
+    let service_fee = basis.saturating_mul(3).saturating_add(99) / 100;
+    let fee = service_fee.saturating_add(connection_fee_units);
     json!({
         "version": P2P_FEE_VERSION, "rate": P2P_FEE_RATE, "floor": "0",
-        "basis_units": basis.to_string(), "fee_units": fee.to_string(),
+        "basis_units": basis.to_string(),
+        "service_fee_units": service_fee.to_string(),
+        "connection_fee_units": connection_fee_units.to_string(),
+        "fee_units": fee.to_string(),
         "net_units": basis.to_string(), "gross_units": basis.saturating_add(fee).to_string(),
         "precision": P2P_FEE_PRECISION,
         "asset": "USDT", "basis_asset": basis_asset,
@@ -148,7 +154,7 @@ impl PublicOfferDraft {
                 amount::decimal(minimum, 6)
             )));
         }
-        let policy = fee_policy(usdt, self.stablecoin.symbol());
+        let policy = fee_policy(usdt, self.stablecoin.symbol(), cfg.connection_fee_units()?);
         Ok(json!({
             "direction":self.direction, "ever_amount":amount::decimal(ever,9),
             "stablecoin":self.stablecoin.symbol(),
@@ -449,9 +455,11 @@ mod tests {
         assert_eq!(terms["fee_policy"]["floor"], "0");
         assert_eq!(terms["fee_policy"]["precision"], 6);
         assert_eq!(terms["fee_policy"]["basis_units"], "30000000");
-        assert_eq!(terms["fee_policy"]["fee_units"], "900000");
+        assert_eq!(terms["fee_policy"]["service_fee_units"], "900000");
+        assert_eq!(terms["fee_policy"]["connection_fee_units"], "500000");
+        assert_eq!(terms["fee_policy"]["fee_units"], "1400000");
         assert_eq!(terms["fee_policy"]["net_units"], "30000000");
-        assert_eq!(terms["fee_policy"]["gross_units"], "30900000");
+        assert_eq!(terms["fee_policy"]["gross_units"], "31400000");
         assert_eq!(terms["fee_policy"]["asset"], "USDT");
         assert_eq!(terms["fee_policy"]["basis_asset"], "USDT");
         assert_eq!(terms["fee_policy"]["conversion"]["rate"], "1");
@@ -462,7 +470,7 @@ mod tests {
         assert_eq!(usdc_terms["stablecoin"], "USDC");
         assert_eq!(usdc_terms["fee_policy"]["asset"], "USDT");
         assert_eq!(usdc_terms["fee_policy"]["basis_asset"], "USDC");
-        assert_eq!(usdc_terms["fee_policy"]["fee_units"], "900000");
+        assert_eq!(usdc_terms["fee_policy"]["fee_units"], "1400000");
         assert_eq!(usdc_terms["fee_policy"]["conversion"]["rate"], "1");
         assert_eq!(terms["fee_policy"]["asset"], "USDT");
         assert_eq!(terms["fee_policy"]["payer"], "stablecoin_sender");
@@ -509,11 +517,13 @@ mod tests {
 
     #[test]
     fn p2p_fee_policy_rounds_up_at_six_decimals_without_a_floor() {
-        let tiny = fee_policy(1, "USDT");
+        let tiny = fee_policy(1, "USDT", 0);
         assert_eq!(tiny["fee_units"], "1");
+        assert_eq!(tiny["service_fee_units"], "1");
+        assert_eq!(tiny["connection_fee_units"], "0");
         assert_eq!(tiny["net_units"], "1");
         assert_eq!(tiny["gross_units"], "2");
-        let usdc = fee_policy(11_889_000, "USDC");
+        let usdc = fee_policy(11_889_000, "USDC", 0);
         assert_eq!(usdc["asset"], "USDT");
         assert_eq!(usdc["basis_asset"], "USDC");
         assert_eq!(usdc["fee_units"], "356670");
@@ -521,12 +531,22 @@ mod tests {
             usdc["conversion"],
             json!({"from": "USDC", "to": "USDT", "rate": "1"})
         );
-        let policy = fee_policy(11_889_000, "USDT");
+        let policy = fee_policy(11_889_000, "USDT", 0);
         assert_eq!(policy["basis_units"], "11889000");
         assert_eq!(policy["fee_units"], "356670");
         assert_eq!(policy["net_units"], "11889000");
         assert_eq!(policy["gross_units"], "12245670");
         assert_eq!(policy["floor"], "0");
+    }
+
+    #[test]
+    fn connection_fee_is_added_on_top_of_the_service_fee() {
+        let policy = fee_policy(11_889_000, "USDT", 500_000);
+        assert_eq!(policy["service_fee_units"], "356670");
+        assert_eq!(policy["connection_fee_units"], "500000");
+        assert_eq!(policy["fee_units"], "856670");
+        assert_eq!(policy["net_units"], "11889000");
+        assert_eq!(policy["gross_units"], "12745670");
     }
 
     #[test]

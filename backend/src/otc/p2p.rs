@@ -278,8 +278,6 @@ impl Service {
             .as_str()
             .ok_or_else(|| invalid("offer terms are malformed"))?
             .to_string();
-        // The fee policy is frozen with the deal: republishing the offer later
-        // must never change what this trade agreed to pay.
         let stablecoin = super::public_offers::Stablecoin::from_terms(&terms)?;
         let token_contract = terms
             .get("stablecoin_contract")
@@ -291,11 +289,23 @@ impl Service {
                 .as_str()
                 .ok_or_else(|| invalid("offer terms are malformed"))?,
         )?;
+        // The fee policy is frozen with the deal. Offers published before the
+        // connection supplement existed are upgraded once at acceptance so the
+        // surcharge still applies to every deal; a policy that already carries
+        // the supplement keeps its published amounts.
+        let connection_fee_units = self.cfg.connection_fee_units()?;
         let mut fee_policy = terms
             .get("fee_policy")
             .filter(|policy| policy.is_object())
+            .filter(|policy| policy.get("connection_fee_units").is_some())
             .cloned()
-            .unwrap_or_else(|| super::public_offers::fee_policy(usdt_basis, stablecoin.symbol()));
+            .unwrap_or_else(|| {
+                super::public_offers::fee_policy(
+                    usdt_basis,
+                    stablecoin.symbol(),
+                    connection_fee_units,
+                )
+            });
         fee_policy["version"] = json!(super::public_offers::P2P_FEE_VERSION);
         fee_policy["asset"] = json!("USDT");
         fee_policy["payer"] = json!("stablecoin_sender");
@@ -2362,6 +2372,7 @@ impl Service {
                     .as_str()
                     .ok_or_else(|| invalid("deal terms are malformed"))?,
             )?;
+            let connection_fee_units = self.cfg.connection_fee_units()?;
             let policy = body
                 .get("fee_policy")
                 .filter(|policy| policy.is_object())
@@ -2370,7 +2381,7 @@ impl Service {
                     let stablecoin = super::public_offers::Stablecoin::from_terms(&body)
                         .map(|stablecoin| stablecoin.symbol())
                         .unwrap_or("USDT");
-                    super::public_offers::fee_policy(basis, stablecoin)
+                    super::public_offers::fee_policy(basis, stablecoin, connection_fee_units)
                 });
             let fee_asset = policy
                 .get("asset")
@@ -3155,7 +3166,7 @@ fn deal(row: &Row, actor: &str, avatars: &HashMap<String, String>, attempts: &[V
                     let stablecoin = super::public_offers::Stablecoin::from_terms(&body)
                         .map(|stablecoin| stablecoin.symbol())
                         .unwrap_or("USDT");
-                    super::public_offers::fee_policy(basis, stablecoin)
+                    super::public_offers::fee_policy(basis, stablecoin, 0)
                 })
         })
         .unwrap_or(Value::Null);

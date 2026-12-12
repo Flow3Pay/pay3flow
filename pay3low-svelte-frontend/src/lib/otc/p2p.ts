@@ -95,6 +95,11 @@ export interface P2pFeePolicy {
   rate: string;
   floor: string;
   basis_units: string;
+  /** 3% service component in six-decimal USDT. */
+  service_fee_units?: string;
+  /** Flat per-deal connection supplement in six-decimal USDT. */
+  connection_fee_units?: string;
+  /** Total withheld amount: service_fee_units + connection_fee_units. */
   fee_units: string;
   net_units: string;
   gross_units?: string;

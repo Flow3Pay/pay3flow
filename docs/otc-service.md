@@ -224,12 +224,20 @@ addresses for wallet tooling.
 `GET /api/otc/p2p/assets` returns the product floor as `min_stablecoin_amount`
 and per-network technical limits in `swap_minimums`.
 
-Each P2P deal accrues a 3% service fee exactly once from the gross USDT
+Each P2P deal accrues a service fee exactly once from the gross USDT
 leg (`otc_p2p_fees`; startup also applies `backend/migrations/otc_p2p_fees.sql`).
-The `otc_p2p_fee_basis.sql` migration records whether the deal basis was USDT
+The fee is the 3% service component plus a flat per-deal connection
+supplement (`OTC_CONNECTION_FEE_USDT`, default `0.50` USDT = 500000
+six-decimal units; set `0` to disable). The supplement recovers the
+Reown/WalletConnect project cost, which Reown bills per monthly active
+user and RPC rather than per transfer, so the platform passes a flat
+share of that bill to every deal. It is the platform's own fee, not a
+network cost owed to Reown by the end user. The `otc_p2p_fee_basis.sql` migration records whether the deal basis was USDT
 or USDC.
-The policy is frozen into the deal body at acceptance, so republishing the offer
-cannot change it. The stablecoin payment sends `gross - fee` to the seller; the
+The policy is frozen into the deal body at acceptance (version
+`p2p-3pct-usdt-v2`), so republishing the offer cannot change it; old
+policies without `connection_fee_units` are upgraded to the current
+amount when the offer is accepted. The stablecoin payment sends `gross - fee` to the seller; the
 fee payer separately authorizes an exact USDT transfer to the configured
 recipient. The fee is not a network cost. It is recorded as `accrued` only after
 payment verification, and the EVER payout remains blocked until fee collection

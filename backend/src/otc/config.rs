@@ -99,6 +99,13 @@ fn default_temp_gas_low_threshold() -> String {
 fn default_temp_gas_target() -> String {
     "0.005".into()
 }
+/// Flat per-deal connection supplement, in six-decimal USDT. Reown bills the
+/// project per monthly active user and RPC call rather than per transfer, so
+/// this is the operator's per-deal recovery amount, shown as a separate line
+/// in the frozen fee policy. Set `0` to disable it.
+fn default_connection_fee_usdt() -> String {
+    "0.50".into()
+}
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Config {
@@ -118,6 +125,10 @@ pub(crate) struct Config {
     /// How much native token to buy per automatic top-up swap.
     #[serde(default = "default_temp_gas_target")]
     pub temp_gas_target: String,
+    /// Flat per-deal connection supplement in USDT, six decimals. Covers the
+    /// Reown/WalletConnect project cost and is withheld with the service fee.
+    #[serde(default = "default_connection_fee_usdt")]
+    pub connection_fee_usdt: String,
     /// Deprecated compatibility setting. Custodial same-network payouts always
     /// use the permanent treasury when `temp_wallets` is enabled.
     #[serde(default)]
@@ -202,6 +213,7 @@ impl Default for Config {
             temp_gas_reserve: default_temp_gas_reserve(),
             temp_gas_low_threshold: default_temp_gas_low_threshold(),
             temp_gas_target: default_temp_gas_target(),
+            connection_fee_usdt: default_connection_fee_usdt(),
             temp_reserve_payout: false,
             demo: false,
             ethereum_chain_id: default_evm_chain(),
@@ -274,6 +286,11 @@ impl Config {
         cfg.temp_reserve_payout = match std::env::var("OTC_TEMP_RESERVE_PAYOUT") {
             Ok(value) => parse_flag("OTC_TEMP_RESERVE_PAYOUT", &value)?,
             Err(std::env::VarError::NotPresent) => cfg.temp_reserve_payout,
+            Err(error) => return Err(error.into()),
+        };
+        cfg.connection_fee_usdt = match std::env::var("OTC_CONNECTION_FEE_USDT") {
+            Ok(value) => value,
+            Err(std::env::VarError::NotPresent) => cfg.connection_fee_usdt,
             Err(error) => return Err(error.into()),
         };
         cfg.usdt_contract = cfg.usdt_contract.to_ascii_lowercase();
@@ -492,6 +509,11 @@ impl Config {
         super::amount::units(&self.min_usdt, 6)
     }
 
+    /// Flat per-deal connection supplement in six-decimal USDT. `0` disables it.
+    pub(crate) fn connection_fee_units(&self) -> Result<u128> {
+        super::amount::units_or_zero(&self.connection_fee_usdt, 6)
+    }
+
     pub fn validate(&self) -> Result<()> {
         if let Some(policy) = &self.escrow {
             policy.validate()?;
@@ -538,6 +560,7 @@ impl Config {
         if min > super::amount::units(&self.max_usdt, 6)? {
             return Err(invalid("invalid OTC trade limits"));
         }
+        self.connection_fee_units()?;
         super::amount::units(&self.ever_gas_reserve, 9)?;
         super::amount::units(&self.eth_gas_reserve, 18)?;
         super::amount::units(&self.temp_gas_reserve, 18)?;

@@ -1765,11 +1765,14 @@ async fn p2p_payment_verification_accrues_the_service_fee_once() {
         .unwrap();
     let id = deal_id(&deal).await;
     // The deal freezes the policy, so a later offer edit cannot change it.
-    assert_eq!(deal["fee_policy"]["version"], json!("p2p-3pct-usdt-v1"));
+    assert_eq!(deal["fee_policy"]["version"], json!("p2p-3pct-usdt-v2"));
     assert_eq!(deal["fee_policy"]["rate"], json!("0.03"));
     assert_eq!(deal["fee_policy"]["basis_units"], json!("30000000"));
-    assert_eq!(deal["fee_policy"]["fee_units"], json!("900000"));
+    assert_eq!(deal["fee_policy"]["service_fee_units"], json!("900000"));
+    assert_eq!(deal["fee_policy"]["connection_fee_units"], json!("500000"));
+    assert_eq!(deal["fee_policy"]["fee_units"], json!("1400000"));
     assert_eq!(deal["fee_policy"]["net_units"], json!("30000000"));
+    assert_eq!(deal["fee_policy"]["gross_units"], json!("31400000"));
     assert_eq!(deal["fee_accrued"], json!(false));
     assert_eq!(deal["fee_policy"]["asset"], json!("USDT"));
     assert_eq!(deal["fee_policy"]["payer"], json!("stablecoin_sender"));
@@ -1824,10 +1827,10 @@ async fn p2p_payment_verification_accrues_the_service_fee_once() {
         .await
         .unwrap();
     assert_eq!(row.get::<_, String>(0), "30000000");
-    assert_eq!(row.get::<_, String>(1), "900000");
+    assert_eq!(row.get::<_, String>(1), "1400000");
     assert_eq!(row.get::<_, String>(2), "29100000");
     assert_eq!(row.get::<_, String>(3), "0.03");
-    assert_eq!(row.get::<_, String>(4), "p2p-3pct-usdt-v1");
+    assert_eq!(row.get::<_, String>(4), "p2p-3pct-usdt-v2");
     assert_eq!(row.get::<_, String>(5), "accrued");
     assert_eq!(row.get::<_, String>(6), "USDT");
     assert_eq!(row.get::<_, String>(7), "USDC");
