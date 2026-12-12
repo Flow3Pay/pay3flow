@@ -19,14 +19,14 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
   import AvatarStudio from "./AvatarStudio.svelte";
 
   const choices: { family: WalletFamily; network: string; label: string; icon: string; keywords: string }[] = [
-    { family: "near", network: "near", label: "NEAR", icon: assetIcon("near"), keywords: "NEAR Protocol нир" },
-    { family: "tron", network: "tron", label: "TRON", icon: "/icons/assets/trx.webp", keywords: "TRX трон" },
-    { family: "solana", network: "solana", label: "Solana", icon: "/icons/assets/sol.png", keywords: "SOL Solana солана" },
-    { family: "sui", network: "sui", label: "Sui", icon: "/icons/assets/sui.png", keywords: "SUI sui" },
-    { family: "aptos", network: "aptos", label: "Aptos", icon: "/icons/assets/apt.png", keywords: "APT aptos" },
-    { family: "ton", network: "ton", label: "TON", icon: assetIcon("ton"), keywords: "Toncoin TON telegram" },
-    { family: "everscale", network: "everscale", label: "Everscale", icon: "/icons/assets/ever.svg", keywords: "EVER эверскейл" },
     { family: "evm", network: "", label: "EVM", icon: "/icons/assets/eth.png", keywords: "ETH EVM эфир этериум" },
+    { family: "everscale", network: "everscale", label: "Everscale", icon: "/icons/assets/ever.svg", keywords: "EVER эверскейл" },
+    { family: "solana", network: "solana", label: "Solana", icon: "/icons/assets/sol.png", keywords: "SOL Solana солана" },
+    { family: "ton", network: "ton", label: "TON", icon: assetIcon("ton"), keywords: "Toncoin TON telegram" },
+    { family: "tron", network: "tron", label: "TRON", icon: "/icons/assets/trx.webp", keywords: "TRX трон" },
+    { family: "aptos", network: "aptos", label: "Aptos", icon: "/icons/assets/apt.png", keywords: "APT aptos" },
+    { family: "sui", network: "sui", label: "Sui", icon: "/icons/assets/sui.png", keywords: "SUI sui" },
+    { family: "near", network: "near", label: "NEAR", icon: assetIcon("near"), keywords: "NEAR Protocol нир" },
   ];
   $: open = $walletDialogMode !== null;
   $: if (open && account && $otcWalletAutoNetwork) {
