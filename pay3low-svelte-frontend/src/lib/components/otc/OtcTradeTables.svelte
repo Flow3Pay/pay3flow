@@ -54,6 +54,15 @@
   // One list for both sides: the direction is a tag on each row, not a column.
   $: items = [...tradeItems, ...offerItems].sort((a, b) => (b.time ?? 0) - (a.time ?? 0));
   $: dealItems = deals ? [...deals].sort((a, b) => Date.parse(b.created_at || "") - Date.parse(a.created_at || "")) : [];
+  const PAGE_SIZE = 10;
+  let visibleCount = PAGE_SIZE;
+  $: {
+    // History starts paginated at PAGE_SIZE rows; each press reveals PAGE_SIZE more.
+    const count = items.length;
+    if (visibleCount > count && visibleCount > PAGE_SIZE) visibleCount = PAGE_SIZE;
+  }
+  $: visibleItems = deals === null ? items.slice(0, visibleCount) : items;
+  $: hasMore = deals === null && visibleItems.length < items.length;
   const labels: Record<string, string> = {
     open: "Open", quoted: "Open", booking_pending: "Booking pending", accepted: "Accepted", funded: "Funded",
     payment_confirming: "Confirming", payout_pending: "Payout pending", review: "Review",
@@ -89,9 +98,10 @@
     else onSelect(item.id);
   }
   function sideLabel(direction: Direction) { return direction === "buy" ? say("Buy", "Покупка") : say("Sell", "Продажа"); }
+  function loadMore() { visibleCount += PAGE_SIZE; }
 </script>
 
-{#snippet orderTable(items: Item[])}
+{#snippet orderTable(rows: Item[])}
   <section class="obTable" data-side="orders" aria-label={say("Open orders", "Открытые ордера")}>
     <div class="tableScroll">
       <table>
@@ -102,7 +112,7 @@
           <th>{say("Total", "Всего")}<small><img src="/icons/assets/usdt.png" alt="" width="12" height="12" />USDT / <img src="/icons/assets/usdc.png" alt="" width="12" height="12" />USDC</small></th>
         </tr></thead>
         <tbody>
-          {#each items as item (item.key)}
+          {#each rows as item (item.key)}
             <tr class:selected={item.kind === "trade" && item.id === selectedId} data-kind={item.kind} data-testid="otc-order-row" title={item.kind === "offer" && item.owner ? item.owner : `${datePart(item.time)} ${timePart(item.time)}`} on:click={() => !busy && open(item)}>
               <td class="obWhen"><button type="button" class="rowOpen" aria-label={`${sideLabel(item.direction)} ${item.kind === "offer" ? say("offer", "оффер") : "EVER"} ${item.id}`} on:click|stopPropagation={() => !busy && open(item)}><span class="rowHead"><span class="side {item.direction}">{sideLabel(item.direction)}</span><span class="status {statusClass(item.state)}"><i></i>{statusLabel(item.state)}</span></span><small>{datePart(item.time)} · {timePart(item.time)}</small></button></td>
               <td class="obPrice"><b>{formatPrice(item.price, numberLocale)}</b><small>{item.stablecoin}</small></td>
@@ -112,6 +122,9 @@
           {:else}
             <tr class="emptyRow"><td colspan="4"><strong>{emptyTitle || say("No open orders yet", "Открытых ордеров пока нет")}</strong>{#if emptyHint}<small>{emptyHint}</small>{/if}</td></tr>
           {/each}
+          {#if hasMore}
+            <tr class="moreRow"><td colspan="4"><button type="button" class="moreButton" data-testid="otc-history-load-more" aria-label={say("Show 10 more orders", "Показать ещё 10 ордеров")} on:click={loadMore}><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M18.0699 14.4297L11.9999 20.4997L5.92993 14.4297" stroke="currentColor" stroke-width="1.5" stroke-miterlimit="10" stroke-linecap="round" stroke-linejoin="round" /><path d="M12 3.5V20.33" stroke="currentColor" stroke-width="1.5" stroke-miterlimit="10" stroke-linecap="round" stroke-linejoin="round" /></svg><span>{say("Show 10 more", "Показать ещё 10")}</span></button></td></tr>
+          {/if}
         </tbody>
       </table>
     </div>
@@ -120,7 +133,7 @@
 
 <div class="tradeTables" class:withDeals={!!deals}>
   <!-- Both sides share one list; direction is a tag per row. -->
-  {@render orderTable(items)}
+  {@render orderTable(visibleItems)}
   {#if deals}
     <!-- Deals in flight read as the second column, each row with its own open button. -->
     <section class="obTable dealsTable" data-side="deals" aria-label={say("Active orders", "Активные ордера")}>
@@ -197,6 +210,12 @@
   .emptyRow td:first-child { padding:8px 12px; }
   .emptyRow strong { display:block; color:var(--color-text-soft); font-size:12px; font-weight:600; }
   .emptyRow small { display:block; margin-top:5px; font-family:var(--font-sans); font-size:11px; line-height:1.5; }
+  .moreRow { cursor:default; }
+  .moreRow td { border-style:dashed; background:transparent; text-align:center; }
+  .moreButton { display:inline-flex; align-items:center; gap:6px; padding:6px 14px 6px 10px; border:1px solid var(--color-border-strong); border-radius:8px; background:var(--color-paper); color:var(--color-text); font-family:var(--font-sans); font-size:11px; font-weight:650; white-space:nowrap; }
+  .moreButton svg { width:18px; height:18px; flex:0 0 auto; }
+  .moreButton:hover { border-color:var(--color-accent-strong); background:var(--color-accent-soft); }
+  .moreButton:focus-visible { outline:var(--focus-ring-width) solid var(--color-focus); outline-offset:2px; }
   @media (max-width:1180px) { .tradeTables.withDeals { grid-template-columns:minmax(0,1fr); } }
   @media (max-width:520px) { .tradeTables { padding-right:12px; padding-left:12px; } table { font-size:10.5px; } th,tbody td { padding-right:8px; padding-left:8px; } .rowOpen { padding-right:8px; padding-left:8px; } .obAction { width:62px; } }
   @media (prefers-reduced-motion:reduce) { tbody td { transition:none; } }
