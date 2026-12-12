@@ -393,8 +393,8 @@ export interface EvmWalletChoice {
 const EVM_WALLET_BRANDING: Record<string, { name?: string; icon?: string }> = {
   "io.metamask": { icon: "/icons/wallets/metamask.png" },
   "me.rainbow": { icon: "/icons/wallets/rainbow.png" },
-  "com.trustwallet.app": { name: "TrustWallet", icon: "/icons/wallets/trustwallet.png" },
-  "com.trust.wallet": { name: "TrustWallet", icon: "/icons/wallets/trustwallet.png" },
+  "com.trustwallet.app": { name: "Trust Wallet", icon: "/icons/wallets/trustwallet.png" },
+  "com.trust.wallet": { name: "Trust Wallet", icon: "/icons/wallets/trustwallet.png" },
 };
 
 // Reown AppKit powers the WalletConnect relay. Without a project id the relay
