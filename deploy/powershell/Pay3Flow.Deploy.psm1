@@ -103,30 +103,38 @@ function Invoke-Remote {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory = $true)]$Config,
+        [Parameter(ValueFromPipeline = $true)][string[]]$Script,
         [string[]]$Arguments,
         [switch]$Bash,
         [switch]$Interactive
     )
-    Test-DeployKey -KeyFile $Config.KeyFile
-    $ssh = "$env:WINDIR\System32\OpenSSH\ssh.exe"
-    if (-not (Test-Path -LiteralPath $ssh)) { $ssh = "ssh" }
-    $target = "$($Config.User)@$($Config.Host)"
-    $sshArgs = @("-i", $Config.KeyFile, "-o", "BatchMode=yes", "-o", "ConnectTimeout=15",
-        "-o", "StrictHostKeyChecking=accept-new", $target)
-    if ($Interactive) {
-        & $ssh @sshArgs
-        return $LASTEXITCODE
+    begin {
+        Test-DeployKey -KeyFile $Config.KeyFile
+        $ssh = "$env:WINDIR\System32\OpenSSH\ssh.exe"
+        if (-not (Test-Path -LiteralPath $ssh)) { $ssh = "ssh" }
+        $target = "$($Config.User)@$($Config.Host)"
+        $sshArgs = @("-i", $Config.KeyFile, "-o", "BatchMode=yes", "-o", "ConnectTimeout=15",
+            "-o", "StrictHostKeyChecking=accept-new", $target)
     }
-    # Route child output to the host instead of the success stream so the
-    # function returns only the exit code. Otherwise callers that capture the
-    # result get an array of stdout lines plus the int, and `-ne 0` tests the
-    # array (truthy whenever the remote command printed anything).
-    if ($Bash) {
-        & $ssh @sshArgs "bash -s" | ForEach-Object { Write-Host $_ }
+    process {
+        if ($Interactive) {
+            & $ssh @sshArgs
+            return [int]$LASTEXITCODE
+        }
+        # Route child output to the host instead of the success stream so the
+        # function returns only the exit code. Otherwise callers that capture
+        # the result get an array of stdout lines plus the int, and `-ne 0`
+        # tests the array (truthy whenever the remote command printed).
+        # The script is piped into ssh so it reaches the remote `bash -s`
+        # stdin; without this the native command reads the console and hangs.
+        if ($Bash) {
+            $text = ($Script -join "`n")
+            $text | & $ssh @sshArgs "bash -s" | ForEach-Object { Write-Host $_ }
+            return [int]$LASTEXITCODE
+        }
+        & $ssh @sshArgs @Arguments | ForEach-Object { Write-Host $_ }
         return [int]$LASTEXITCODE
     }
-    & $ssh @sshArgs @Arguments | ForEach-Object { Write-Host $_ }
-    return [int]$LASTEXITCODE
 }
 
 function Invoke-RemoteChecked {
