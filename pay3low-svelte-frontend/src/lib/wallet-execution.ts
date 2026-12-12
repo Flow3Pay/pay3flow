@@ -424,8 +424,8 @@ export async function evmWalletChoices(): Promise<EvmWalletChoice[]> {
   if (walletConnectEvmAvailable()) {
     // Without a real injected provider the legacy proxy would only surface a
     // broken entry, so when WalletConnect is configured it stands alone.
-    const choices = announced.length || hasInjectedEvmProvider() ? injected : [];
-    choices.unshift({ id: WALLETCONNECT_EVM_CONNECTOR_ID, name: "WalletConnect", icon: "/icons/wallets/walletconnect.svg" });
+    // WalletConnect goes last: an installed extension is the direct route.
+    const choices = announced.length || hasInjectedEvmProvider() ? [...injected, { id: WALLETCONNECT_EVM_CONNECTOR_ID, name: "WalletConnect", icon: "/icons/wallets/walletconnect.svg" }] : [{ id: WALLETCONNECT_EVM_CONNECTOR_ID, name: "WalletConnect", icon: "/icons/wallets/walletconnect.svg" }];
     return choices;
   }
   return injected;
@@ -481,7 +481,11 @@ export async function connectEvm(network: string, connectorId?: string): Promise
   if (connectorId === WALLETCONNECT_EVM_CONNECTOR_ID && !walletConnectEvmAvailable()) {
     throw new Error("WalletConnect is not configured");
   }
-  if (connectorId === WALLETCONNECT_EVM_CONNECTOR_ID || usesAppKitEvm()) {
+  // An explicit injected connector (a picked MetaMask/Trust Wallet) must
+  // never be rerouted through the AppKit/WalletConnect modal just because a
+  // Reown project id is configured; only an unpicked connect (mobile
+  // deep-link flow) goes through AppKit when there is no injected provider.
+  if (connectorId === WALLETCONNECT_EVM_CONNECTOR_ID || (!connectorId && usesAppKitEvm())) {
     const { modal, config } = await appKit();
     await waitForEvmAddress(modal);
     const { getAccount } = await import("@wagmi/core");

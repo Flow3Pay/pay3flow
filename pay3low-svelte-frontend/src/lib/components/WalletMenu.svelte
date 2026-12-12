@@ -11,7 +11,7 @@
   import { wallets, connectWallet, disconnectFamily, restoreWallets } from "$lib/wallet-session";
   import { avatarRevision, resolveAvatarTarget, type AvatarTarget } from "$lib/avatar-profile";
   import { getAnonymousUserId } from "$lib/anonymous-user";
-import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesAppKitEvm, WALLETCONNECT_EVM_CONNECTOR_ID, walletFamily, type WalletFamily } from "$lib/wallet-execution";
+import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesAppKitEvm, walletConnectEvmAvailable, WALLETCONNECT_EVM_CONNECTOR_ID, walletFamily, type WalletFamily } from "$lib/wallet-execution";
   import { getWalletCustody, otcEvmNetwork, setWalletCustody, type WalletCustodyPreference } from "$lib/otc/service";
   import { mobileWalletLinks, type MobileWalletLink } from "$lib/mobile-wallet-links";
   import { walletDialogMode, otcWalletDialog, otcWalletAutoNetwork, venueWalletMenu, openWalletDialog, closeWalletDialog } from "$lib/wallet-dialog";
@@ -259,6 +259,14 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
     else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
   }
 
+  function evmNeedsPicker(options: ConnectorOption[]): boolean {
+    // Open the connector step whenever an injected wallet competes with the
+    // WalletConnect route: more than one choice, or WalletConnect available
+    // alongside an installed extension. A single injected wallet with no
+    // project id connects directly; a bare WalletConnect-only list too.
+    if (options.length > 1) return true;
+    return walletConnectEvmAvailable() && options.some(option => option.id !== WALLETCONNECT_EVM_CONNECTOR_ID);
+  }
   async function selectChoice(family: WalletFamily, network: string) {
     if (working) return;
     if (family === "evm" && !network) {
@@ -292,7 +300,7 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
         // configured. Open the wallet picker first so the trader can pick
         // an installed extension instead; the step forwards the choice.
         const options = await evmWalletChoices().catch(() => []);
-        if (options.length > 1) {
+        if (evmNeedsPicker(options)) {
           openConnectorStep(family, network, options);
           return;
         }
@@ -308,7 +316,7 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
       // Several installed extensions share one window.ethereum proxy, so let the
       // trader pick which wallet should answer before opening its prompt.
       const options = await evmWalletChoices().catch(() => []);
-      if (options.length > 1) {
+      if (evmNeedsPicker(options)) {
         openConnectorStep(family, network, options);
         return;
       }
