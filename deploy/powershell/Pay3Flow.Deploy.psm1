@@ -117,12 +117,16 @@ function Invoke-Remote {
         & $ssh @sshArgs
         return $LASTEXITCODE
     }
+    # Route child output to the host instead of the success stream so the
+    # function returns only the exit code. Otherwise callers that capture the
+    # result get an array of stdout lines plus the int, and `-ne 0` tests the
+    # array (truthy whenever the remote command printed anything).
     if ($Bash) {
-        & $ssh @sshArgs "bash -s"
-        return $LASTEXITCODE
+        & $ssh @sshArgs "bash -s" | ForEach-Object { Write-Host $_ }
+        return [int]$LASTEXITCODE
     }
-    & $ssh @sshArgs @Arguments
-    return $LASTEXITCODE
+    & $ssh @sshArgs @Arguments | ForEach-Object { Write-Host $_ }
+    return [int]$LASTEXITCODE
 }
 
 function Invoke-RemoteChecked {
