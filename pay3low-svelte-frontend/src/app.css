@@ -61,6 +61,7 @@
   --color-border-strong: rgba(41, 67, 42, 0.18);
   --color-text-invert: #ffffff;
   --layout-width: 1300px;
+  --swap-layout-width: 1120px;
   --page-gutter: 24px;
   --border-highlight-width: 2px;
   --focus-ring-width: 3px;
@@ -84,6 +85,20 @@
   --shell-accent-glow: rgba(80, 80, 80, 0.035);
   --shell-gradient: linear-gradient(180deg, #fafafa 0%, #f3f3f2 58%, #ededec 100%);
   --puzzle-opacity: 0.1;
+  --md-sys-color-surface: #f5f8f5;
+  --md-sys-color-surface-container-lowest: #ffffff;
+  --md-sys-color-surface-container-low: #eff4f0;
+  --md-sys-color-surface-container: #e8efea;
+  --md-sys-color-surface-container-high: #dfeae3;
+  --md-sys-color-on-surface: #19251f;
+  --md-sys-color-on-surface-variant: #46564d;
+  --md-sys-color-outline: #697b71;
+  --md-sys-color-outline-variant: #ccd9d0;
+  --md-sys-color-primary: #21634e;
+  --md-sys-color-on-primary: #ffffff;
+  --md-sys-color-primary-container: #c3ecda;
+  --md-sys-color-on-primary-container: #103f31;
+  --md-sys-color-shadow: #1c362b;
 }
 
 html[data-theme="dark"] {
@@ -125,6 +140,20 @@ html[data-theme="dark"] {
   --shell-accent-glow: transparent;
   --shell-gradient: #101010;
   --puzzle-opacity: 0;
+  --md-sys-color-surface: #131b17;
+  --md-sys-color-surface-container-lowest: #16201b;
+  --md-sys-color-surface-container-low: #1c2821;
+  --md-sys-color-surface-container: #25342b;
+  --md-sys-color-surface-container-high: #304137;
+  --md-sys-color-on-surface: #e5eee7;
+  --md-sys-color-on-surface-variant: #b6c8bc;
+  --md-sys-color-outline: #91a599;
+  --md-sys-color-outline-variant: #44594c;
+  --md-sys-color-primary: #9bd6be;
+  --md-sys-color-on-primary: #103729;
+  --md-sys-color-primary-container: #294d3f;
+  --md-sys-color-on-primary-container: #c3ecda;
+  --md-sys-color-shadow: #000000;
 }
 
 html {
@@ -210,6 +239,31 @@ button {
   background: radial-gradient(ellipse, var(--shell-glow) 0%, transparent 70%);
   content: "";
   transform: translateX(-50%);
+}
+
+.appShell.materialSwap {
+  display: flex;
+  flex-direction: column;
+  background: var(--md-sys-color-surface);
+}
+
+.appShell.materialSwap::before,
+.appShell.materialSwap::after {
+  display: none;
+}
+
+.materialSwap > main {
+  flex: 1;
+}
+
+.materialSwap .siteFooter {
+  width: min(var(--swap-layout-width), calc(100% - 2 * var(--page-gutter)));
+  margin-top: 20px;
+  border-color: var(--md-sys-color-outline-variant);
+  color: var(--md-sys-color-on-surface-variant);
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
 }
 
 /* Browser zoom temporarily causes a full-page repaint. Decorative layers and
@@ -333,8 +387,6 @@ input { min-height: 32px; }
 html.introPlaying, html.introPlaying body { scrollbar-width: none; }
 html.introPlaying::-webkit-scrollbar, html.introPlaying body::-webkit-scrollbar { display: none; }
 
-.appShell.guideActive .header { padding-bottom: 0; }
-.appShell.guideActive .header .inner { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
 
 /* Swap and OTC share the amount field and asset/network controls. */
 .exchangeMoneyPanel {

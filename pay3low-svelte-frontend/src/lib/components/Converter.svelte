@@ -638,6 +638,7 @@
   $: targetNetworks = targetMethod?.kind === "wallet" ? networks.filter((network) => network.currencies.includes(targetMethod!.currency)) : [];
   $: sourceNetwork = sourceNetworks.find((network) => network.id === sourceNetworkId) ?? (sourceMethod?.kind === "wallet" ? preferredNetwork(sourceMethod.currency) : undefined);
   $: targetNetwork = targetNetworks.find((network) => network.id === targetNetworkId) ?? (targetMethod?.kind === "wallet" ? preferredNetwork(targetMethod.currency) : undefined);
+  $: primaryDisabled = !hasAmount || (!previewRoute && (searching || (!useDiscovery && !corridor)));
   $: availableCurrencies = [...new Set([...paymentMethods.filter((method) => method.kind !== "wallet").map((method) => method.currency), ...corridors.flatMap((corridor) => [corridor.source_currency, corridor.target_currency])])].sort();
   $: sourceCurrencyChoices = currencyChoicesFor(availableCurrencies);
   $: targetCurrencyChoices = currencyChoicesFor(availableCurrencies);
@@ -1335,21 +1336,25 @@
 <svelte:window on:resize={closeInlineActivityOnMobile} />
 
 <section hidden={guideRequested} class="shell" class:localeLong={activeLocale !== "en"} class:introReady={introCompleted} id="transfer">
-  <div class="hero"><ScrambleHeadline phrases={home.heroPhrases} active={introCompleted} /></div>
+  <div class="hero">
+    <ScrambleHeadline phrases={home.heroPhrases} active={introCompleted} />
+    <p>{home.swapSubtitle}</p>
+  </div>
   <noscript><p class="nojsNotice">{home.nojs}</p></noscript>
   <div class="workspace" class:activityExpanded class:routesCollapsed={!routesExpanded} style:--amount-digits={converterAmountDigits}>
     <div class="converterStack">
     <div class="card" class:modalOpen bind:this={converterCard}>
+      <md-elevation></md-elevation>
       <div class="cardTop">
         <h2 class="cardTitle">{t("Bridge", {}, activeLocale)}</h2>
         <div class="cardActions" bind:this={settingsElement}>
-          <button type="button" class="helpButton" disabled={!paymentMethods.some(method => method.kind === "bank" && (method.role === "sender" || method.role === "both")) || !paymentMethods.some(method => method.kind === "bank" && (method.role === "recipient" || method.role === "both"))} on:click={() => void openWalkthrough()} aria-label={t("How to find a route", {}, activeLocale)} title={t("How to find a route", {}, activeLocale)} data-testid="start-converter-walkthrough">?</button>
-          <button type="button" class="refreshButton" on:click={() => void startSearch()} disabled={!hasAmount || searching} aria-label={t("Refresh routes now", {}, activeLocale)} use:hotkey={{ keys: ["alt+f7", "alt+r"], allowInInputs: true }}><img class:refreshSpin={awaitingFirstRoute} src="/icons/ui/route-refresh.svg" alt="" width="18" height="18" aria-hidden="true" /></button>
+          <button type="button" class="helpButton" disabled={!paymentMethods.some(method => method.kind === "bank" && (method.role === "sender" || method.role === "both")) || !paymentMethods.some(method => method.kind === "bank" && (method.role === "recipient" || method.role === "both"))} on:click={() => void openWalkthrough()} aria-label={t("How to find a route", {}, activeLocale)} title={t("How to find a route", {}, activeLocale)} data-testid="start-converter-walkthrough">?<md-ripple></md-ripple></button>
+          <button type="button" class="refreshButton" on:click={() => void startSearch()} disabled={!hasAmount || searching} aria-label={t("Refresh routes now", {}, activeLocale)} use:hotkey={{ keys: ["alt+f7", "alt+r"], allowInInputs: true }}><img class:refreshSpin={awaitingFirstRoute} src="/icons/ui/route-refresh.svg" alt="" width="18" height="18" aria-hidden="true" /><md-ripple></md-ripple></button>
           <div class="settingsWrap">
-            <button type="button" class="exchangesButton" on:click={() => exchangesOpen ? closeSettings() : openExchanges()} aria-haspopup="dialog" aria-expanded={exchangesOpen} aria-label={t("Choose exchanges", {}, activeLocale)}><img src="/icons/ui/exchanges.svg" alt="" width="18" height="18" aria-hidden="true" /></button>
+            <button type="button" class="exchangesButton" on:click={() => exchangesOpen ? closeSettings() : openExchanges()} aria-haspopup="dialog" aria-expanded={exchangesOpen} aria-label={t("Choose exchanges", {}, activeLocale)}><img src="/icons/ui/exchanges.svg" alt="" width="18" height="18" aria-hidden="true" /><md-ripple></md-ripple></button>
           </div>
           <div class="settingsWrap">
-            <button type="button" class="settingsButton" on:click={() => settingsOpen ? closeSettings() : openSettings()} aria-haspopup="dialog" aria-expanded={settingsOpen} aria-label={t("Route refresh settings", {}, activeLocale)} use:hotkey={{ keys: "alt+s", allowInInputs: true }}><img src="/icons/ui/route-settings.svg" alt="" width="18" height="18" aria-hidden="true" /></button>
+            <button type="button" class="settingsButton" on:click={() => settingsOpen ? closeSettings() : openSettings()} aria-haspopup="dialog" aria-expanded={settingsOpen} aria-label={t("Route refresh settings", {}, activeLocale)} use:hotkey={{ keys: "alt+s", allowInInputs: true }}><img src="/icons/ui/route-settings.svg" alt="" width="18" height="18" aria-hidden="true" /><md-ripple></md-ripple></button>
           </div>
           {#if settingsOpen}
             <div class="settingsBackdrop" use:portalSettingsBackdrop on:mousedown={closeSettings} role="presentation">
@@ -1429,7 +1434,7 @@
       </div>
       {#if refreshSeconds > 0}<div class="marketBar"><div class="marketState"><span class="refreshProgress" role="img" aria-label={secondsUntilRefresh === null ? "Auto-refresh is off" : `Refresh in ${secondsUntilRefresh} seconds`}><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><circle class="refreshTrack" cx="9" cy="9" r="7" pathLength="100" /><circle class="refreshFill" cx="9" cy="9" r="7" pathLength="100" style:stroke-dashoffset={`${100 - refreshProgress}`} /></svg></span><div><span>{lastUpdatedAt ? `Updated ${refreshElapsedSeconds ?? 0}s ago` : t("Public P2P sources only · no order placement", {}, activeLocale)}</span></div></div>{#if secondsUntilRefresh !== null}<span class="nextRefresh">{secondsUntilRefresh}s</span>{/if}</div>{/if}
       <div class:swapActions={previewCanSwap}>
-        <button type="button" class="cta" disabled={!hasAmount || (!previewRoute && (searching || (!useDiscovery && !corridor)))} use:hotkey={{ keys: "shift+enter", allowInInputs: true }} on:click={runPrimaryAction} data-testid="start-search" aria-label={previewRoute ? previewCanSwap ? "SWAP" : t("Open route instructions", {}, activeLocale) : t("Find routes", {}, activeLocale)}><span class="ctaContent">{#if previewRoute}{previewCanSwap ? "SWAP" : t("Go", {}, activeLocale)}{:else if searching}<span class="spinner"></span>{t("Finding routes", {}, activeLocale)}{:else if hasAmount}{t("Find routes", {}, activeLocale)}{:else}{t("Enter an amount to begin", {}, activeLocale)}{/if}</span>{#if !searching}<span class="ctaArrow" aria-hidden="true">{" ↗"}</span>{/if}</button>
+        <button type="button" class="cta" disabled={primaryDisabled} use:hotkey={{ keys: "shift+enter", allowInInputs: true }} on:click={runPrimaryAction} data-testid="start-search" aria-label={previewRoute ? previewCanSwap ? "SWAP" : t("Open route instructions", {}, activeLocale) : t("Find routes", {}, activeLocale)}><span class="ctaContent">{#if previewRoute}{previewCanSwap ? "SWAP" : t("Go", {}, activeLocale)}{:else if searching}<span class="spinner"></span>{t("Finding routes", {}, activeLocale)}{:else if hasAmount}{t("Find routes", {}, activeLocale)}{:else}{t("Enter an amount to begin", {}, activeLocale)}{/if}</span>{#if !searching}<span class="ctaArrow" aria-hidden="true">{" ↗"}</span>{/if}<md-ripple disabled={primaryDisabled}></md-ripple></button>
         {#if previewCanSwap}<button type="button" class="cta guideCta" data-testid="open-swap-guide" use:hotkey={{ keys: "ctrl+shift+enter", allowInInputs: true }} on:click={() => openInstructions(previewRoute!, false, "guide")}>SWAP guide</button>{/if}
       </div>
       <ReferenceRates from={selectedSourceCurrency} to={selectedTargetCurrency} market={sourceMethod?.kind === "cash" || targetMethod?.kind === "cash" ? "cash" : "noncash"} crypto={CRYPTO_CURRENCIES.has(selectedSourceCurrency) || CRYPTO_CURRENCIES.has(selectedTargetCurrency)} ready={urlReady && selectedSourceCurrency !== "ANY" && selectedTargetCurrency !== "ANY"} routes={referenceRoutes} now={clock} locale={activeLocale} />
@@ -2418,8 +2423,8 @@
 .spinner {
   width: 17px;
   height: 17px;
-  border: 2px solid color-mix(in srgb, #152016 24%, transparent);
-  border-top-color: #152016;
+  border: 2px solid color-mix(in srgb, currentColor 24%, transparent);
+  border-top-color: currentColor;
   border-radius: 50%;
   animation: spin 0.7s linear infinite;
 }
@@ -2740,52 +2745,38 @@
   }
 }
 
-/* Calm bridge layout: a compact, paper-like workspace with lime route accents. */
 .shell {
-  padding-top: 34px;
+  padding-top: 48px;
 }
 
 .hero {
-  width: min(var(--layout-width), 100%);
-  margin: 0 auto 26px;
-  text-align: center;
+  width: min(var(--swap-layout-width), 100%);
+  margin: 0 auto 38px;
 }
-
-.hero h1 {
-  margin: 0 auto;
-  font-size: clamp(44px, 5.5vw, 72px);
-  letter-spacing: -0.065em;
-}
-
-
 
 .hero > p {
   max-width: 560px;
-  margin: 12px auto 0;
-  color: var(--color-text-soft);
+  margin: 16px auto 0;
+  color: var(--md-sys-color-on-surface-variant);
   font-size: 16px;
   line-height: 1.55;
+  text-wrap: pretty;
 }
 
-/* Translated slogans can be longer than the compact English slogan. */
-.hero h1 {
-  max-width: 100%;
-  text-wrap: balance;
-}
-
-
+.hero :global(.headline) { color: var(--md-sys-color-on-surface); }
+.hero :global(.accentLine) { color: var(--md-sys-color-primary); }
+.hero :global(.accentLine::after) { display: none; }
 
 .workspace {
   --workspace-gap: 32px;
-  width: min(var(--layout-width), 100%);
+  width: min(var(--swap-layout-width), 100%);
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: var(--workspace-gap);
 }
 
 @media (min-width: 981px) {
   .workspace:not(.routesCollapsed) {
-    width: min(var(--layout-width), 100%);
-    grid-template-columns: minmax(0, min(500px, 49%)) minmax(0, 1fr);
+    grid-template-columns: minmax(0, min(520px, 49%)) minmax(0, 1fr);
   }
 
   .workspace:not(.routesCollapsed) .amountInput {
@@ -2816,17 +2807,19 @@
 .chartToggleOpen span, .mobileRoutesToggleOpen span { transform: rotate(-90deg); }
 .routesToggleOpen span { transform: rotate(180deg); }
   .activityReveal, .chartToggle { display: none !important; }
-.activityReveal :global(.activityCard) { height: 100%; }
+.activityReveal :global(.activityCard) { height: 100%; background: var(--md-sys-color-surface-container-lowest); }
 @media (max-width: 980px) { .workspace { --workspace-gap: 22px; gap: 0; } .routesReveal { margin-top: 18px; } .workspace.routesCollapsed .converterStack { transform: none; } .activityReveal { display: none; } .routesToggle, .chartToggle { display: none; } .mobileRoutesToggle { display: grid; } }
 @media (prefers-reduced-motion: reduce) { .converterStack, .chartToggle span, .routesToggle span, .mobileRoutesToggle span { transition: none; } }
 
 .card {
   min-height: 0;
   gap: 14px;
-  padding: 16px 20px 20px;
-  border: 1px solid var(--color-border-strong);
-  border-radius: 10px;
-  background: var(--exchange-card-bg);
+  padding: 22px;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: 28px;
+  background: var(--md-sys-color-surface-container-lowest);
+  color: var(--md-sys-color-on-surface);
+  --md-elevation-level: 1;
   box-shadow: none;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
@@ -2836,6 +2829,8 @@
   display: none;
 }
 
+.card :global(.referenceRates:empty) { display: none; }
+
 .cardTop {
   min-height: 32px;
   padding: 0;
@@ -2843,11 +2838,11 @@
 
 .cardTitle {
   margin: 0;
-  color: var(--color-text);
-  font-size: 16px;
-  font-weight: 650;
-  letter-spacing: -0.02em;
-  line-height: 1.5;
+  color: var(--md-sys-color-on-surface);
+  font-size: 22px;
+  font-weight: 720;
+  letter-spacing: -0.035em;
+  line-height: 1.3;
 }
 
 .cardActions {
@@ -2859,18 +2854,14 @@
 .exchangesButton,
 .settingsButton {
   display: grid;
-  width: 40px;
-  height: 40px;
+  position: relative;
+  width: 44px;
+  height: 44px;
   place-items: center;
-  border: 1px solid var(--exchange-field-border);
-  background: var(--color-panel);
-  color: var(--color-text-soft);
-}
-
-.refreshButton,
-.exchangesButton,
-.settingsButton {
-  border-radius: 9px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--md-sys-color-surface-container-low);
+  color: var(--md-sys-color-on-surface-variant);
 }
 
 .helpButton {
@@ -2882,10 +2873,8 @@
 .refreshButton:hover:not(:disabled),
 .exchangesButton:hover,
 .settingsButton:hover {
-  border-color: var(--color-border-strong);
-  border-width: var(--border-highlight-width);
-  background: var(--color-paper);
-  color: var(--color-text);
+  background: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-on-surface);
 }
 
 .refreshButton img,
@@ -2900,23 +2889,30 @@
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 8px 12px;
-  padding: 12px;
-  border: 1px solid var(--exchange-field-border);
-  border-radius: 7px;
-  background: var(--exchange-field-bg);
+  min-height: 120px;
+  padding: 16px;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: 20px;
+  background: var(--md-sys-color-surface-container-low);
   box-shadow: none;
+}
+
+.moneyPanel:focus-within {
+  border-width: 1px;
+  border-color: var(--md-sys-color-primary);
+  outline: 1px solid var(--md-sys-color-primary);
+  outline-offset: 0;
 }
 
 .moneyStack {
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 14px;
 }
 
-.moneyPanelSource,
 .moneyPanelTarget {
-  background: var(--exchange-field-bg);
+  background: var(--md-sys-color-surface-container);
 }
 
 .moneyPanel::after {
@@ -2924,18 +2920,19 @@
 }
 
 .panelCopy {
-  grid-column: 1 / -1;
-  gap: 4px;
+  grid-column: 1;
+  gap: 3px;
   width: 100%;
 }
 
-.panelCopy label {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  white-space: nowrap;
+.moneyPanel .panelCopy label {
+  position: static;
+  width: auto;
+  height: auto;
+  clip: auto;
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 13px;
+  font-weight: 700;
 }
 
 .marketValue {
@@ -2954,12 +2951,27 @@
 .amountInput,
 .amountOutput,
 .amountOutputEmpty {
-  padding-block: 8px;
+  padding-block: 4px;
+  color: var(--md-sys-color-on-surface);
   font-family: var(--font-mono);
-  font-size: clamp(28px, 3.2vw, 32px);
+  font-size: clamp(28px, 3.2vw, 36px);
   font-weight: 500;
   letter-spacing: -0.04em;
 }
+
+.amountOutputEmpty { color: var(--md-sys-color-on-surface-variant); }
+
+.moneyStack :global(.bridgeIcon) {
+  width: 40px;
+  height: 40px;
+  border: 2px solid var(--md-sys-color-surface-container-lowest);
+  border-radius: 50%;
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+}
+.moneyStack :global(.bridgeIcon:hover) { background: var(--md-sys-color-surface-container-high); }
+.moneyStack :global(.bridgeIcon svg) { transform: rotate(90deg); }
+.moneyStack :global(.bridgeIconReversed svg) { transform: rotate(270deg); }
 
 .methodTrigger {
   width: min(190px, 48%);
@@ -3010,21 +3022,21 @@
 }
 
 .cta {
+  position: relative;
   height: auto;
-  min-height: 56px;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 14px 18px;
+  min-height: 50px;
+  gap: 10px;
+  padding: 12px 20px;
   margin-top: 3px;
-  border: 1px solid var(--color-accent-strong);
-  border-radius: 5px;
-  background: var(--color-accent);
-  color: #152016;
-  box-shadow: none;
-  font-size: 13px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-primary);
+  font-size: 14px;
   font-weight: 750;
   line-height: 1.5;
-  text-align: left;
+  --md-ripple-hover-color: var(--md-sys-color-on-primary);
+  --md-ripple-pressed-color: var(--md-sys-color-on-primary);
 }
 
 .cta .ctaContent {
@@ -3032,28 +3044,26 @@
   min-width: 0;
   align-items: center;
   gap: 10px;
-  color: inherit;
-  font-size: inherit;
 }
 
-.cta .ctaArrow {
-  flex: 0 0 auto;
-  color: #2e2e2e;
-  font-size: 18px;
-}
+.cta .ctaArrow { flex: 0 0 auto; color: inherit; font-size: 18px; }
 
 .cta:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--color-accent) 82%, #fff);
-  box-shadow: none;
-  transform: translateY(-1px);
+  background: color-mix(in srgb, var(--md-sys-color-primary) 92%, var(--md-sys-color-on-primary));
+  transform: none;
 }
 
+.swapActions .guideCta {
+  border: 1px solid var(--md-sys-color-outline);
+  background: transparent;
+  color: var(--md-sys-color-primary);
+}
+
+.swapActions .guideCta:hover { background: var(--md-sys-color-surface-container); }
+
 .cta:disabled {
-  border-color: var(--color-accent-strong);
-  background: var(--color-accent);
-  color: #152016;
-  cursor: not-allowed;
-  opacity: 0.45;
+  background: var(--md-sys-color-surface-container);
+  color: var(--md-sys-color-on-surface-variant);
 }
 
 .moneyPanel {
@@ -3148,16 +3158,16 @@
   display: flex;
   min-width: 0;
   max-width: none;
-  grid-column: 1 / -1;
+  grid-column: 2;
   grid-row: 1;
   align-items: center;
   justify-content: flex-end;
   justify-self: stretch;
-  gap: 0;
+  max-width: 256px;
   overflow: hidden;
-  border: 1px solid var(--exchange-asset-border);
-  border-radius: 5px;
-  background: var(--exchange-asset-bg);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: 999px;
+  background: var(--md-sys-color-surface-container-lowest);
   transition: border-color 0.15s ease;
 }
 
@@ -3186,19 +3196,21 @@
 
 .methodControls .networkControl {
   margin-top: 0;
-  border-left: 1px solid var(--exchange-asset-border);
+  border-left: 1px solid var(--md-sys-color-outline-variant);
 }
 
 .methodControls .networkButton {
   min-height: 44px;
-  padding: 6px 8px;
+  padding: 6px 11px 6px 8px;
   border: 0;
   border-radius: 0;
   background: transparent;
+  color: var(--md-sys-color-on-surface-variant);
 }
 
+.methodControls .methodTrigger:hover,
 .methodControls .networkButton:hover {
-  background: transparent;
+  background: var(--md-sys-color-surface-container-high);
 }
 
 @media (max-width: 980px) {
@@ -3248,7 +3260,7 @@
 
   .card {
     padding: 16px;
-    border-radius: 13px;
+    border-radius: 24px;
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
   }
@@ -3344,12 +3356,12 @@
     min-height: 0;
     grid-template-columns: minmax(0, 1fr);
     gap: 8px;
-    padding: 12px;
+    padding: 12px 14px;
   }
 
   .panelCopy {
     grid-column: 1;
-    grid-row: 2;
+    grid-row: 1;
     flex: none;
     width: 100%;
   }
@@ -3360,7 +3372,7 @@
 
   .methodControls {
     grid-column: 1;
-    grid-row: 1;
+    grid-row: 2;
     justify-self: stretch;
     width: 100%;
     max-width: none;
@@ -3374,25 +3386,13 @@
   .methodControls .networkButton {
     flex: 0 0 auto;
   }
+
+  .moneyStack :global(.bridgeIcon) { width: 44px; height: 44px; }
 }
 
 @keyframes settingsSheetIn {
   from { opacity: 0; transform: translateY(24px); }
   to { opacity: 1; transform: translateY(0); }
-}
-
-/* Dark theme: graphite surfaces with the existing lime route accents. */
-:global(html[data-theme="dark"]) .card {
-  border-color: var(--color-border-strong);
-  background: var(--exchange-card-bg);
-  box-shadow: none;
-}
-
-:global(html[data-theme="dark"]) .helpButton:hover,
-:global(html[data-theme="dark"]) .refreshButton:hover:not(:disabled),
-:global(html[data-theme="dark"]) .exchangesButton:hover,
-:global(html[data-theme="dark"]) .settingsButton:hover {
-  background: #292929;
 }
 
 :global(html[data-theme="dark"]) .settingsMenu {
@@ -3409,22 +3409,6 @@
   color: var(--color-text-soft);
 }
 
-:global(html[data-theme="dark"]) .moneyPanel,
-:global(html[data-theme="dark"]) .moneyPanelSource,
-:global(html[data-theme="dark"]) .moneyPanelTarget {
-  border-color: #383838;
-  background: #202020;
-}
-
-:global(html[data-theme="dark"]) .methodControls {
-  border-color: #3b3b3b;
-  background: var(--exchange-asset-bg);
-}
-
-:global(html[data-theme="dark"]) .methodControls .networkControl {
-  border-color: #3b3b3b;
-}
-
 :global(html[data-theme="dark"]) .networkButton,
 :global(html[data-theme="dark"]) .networkCopy strong {
   color: var(--color-text);
@@ -3436,12 +3420,6 @@
 
 :global(html[data-theme="dark"]) .networkChevron {
   color: var(--color-text-faint);
-}
-
-:global(html[data-theme="dark"]) .cta:disabled {
-  border-color: var(--color-accent-strong);
-  background: var(--color-accent);
-  color: #152016;
 }
 
 :global(html[data-theme="dark"]) .textInput {

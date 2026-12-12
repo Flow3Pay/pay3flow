@@ -61,6 +61,27 @@ async function expectPeriodButtonBesidePair(chart: Locator) {
   await expect(chart.locator(".periodButton img")).toHaveCSS("filter", "brightness(0) invert(1)");
 }
 
+test("Material Swap keeps the amount labels and header controls usable across layouts", async ({ page }) => {
+  await mockBackend(page);
+  await page.addInitScript(() => localStorage.setItem("pay3flow-theme", "light"));
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await openApp(page, "/#/swap");
+
+  const header = page.getByRole("banner");
+  await expect(header.getByRole("link", { name: "SWAP", exact: true })).toHaveAttribute("aria-current", "page");
+  await expect(header.getByRole("button", { name: "Connect wallet" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Market routes" })).toBeVisible();
+  await expect(page.locator("md-elevation:defined")).toHaveCount(1);
+  await expect(page.locator("#routes md-divider:defined")).toHaveCount(1);
+  for (const label of ["You send", "Recipient gets"]) {
+    const bounds = await page.locator("label").filter({ hasText: label }).boundingBox();
+    expect(bounds?.height).toBeGreaterThan(10);
+  }
+
+  await header.getByRole("button", { name: "Switch theme" }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+});
+
 test("shared fiat and crypto link restores its currencies in a new browser", async ({ page }) => {
   await mockBackend(page);
   await page.goto("/#/swap/USDT/KZT?amount=287.0062069");
@@ -3188,7 +3209,7 @@ test("header context menu stays by its button and supports keyboard navigation",
       await Promise.all(node.getAnimations().map(animation => animation.finished));
     });
     const toggleBox = await toggle.boundingBox(), menuBox = await menu.boundingBox();
-    expect(menuBox!.x).toBeCloseTo(toggleBox!.x, 0);
+    expect(menuBox!.x + menuBox!.width).toBeCloseTo(toggleBox!.x + toggleBox!.width, 0);
     expect(menuBox!.y).toBeGreaterThan(toggleBox!.y + toggleBox!.height);
     expect(menuBox!.x + menuBox!.width).toBeLessThanOrEqual(width);
     expect(menuBox!.height).toBeLessThan(300);

@@ -125,7 +125,7 @@
               </button>
             </span>
           {:else}
-            <strong>{t("Awaiting your intent", {}, $locale)}</strong>
+            <h2>{t("Market routes", {}, $locale)}</h2>
           {/if}
         </div>
         {#if hasAmount && renderingRoutes}<small class="resultLimit" data-testid="route-render-progress">Showing {routes.length} now · loading more…</small>{/if}
@@ -144,6 +144,7 @@
         {/if}
       </div>
     </div>
+    <md-divider></md-divider>
     {#if routes.length > 0}
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
       <div class="routeGroups" use:routeScrollColor data-testid="route-groups" role="region" tabindex="0" aria-label="Found routes">
@@ -856,20 +857,20 @@
 }
 
 .emptyIllustration { flex: 0 0 auto; }
-.emptyIllustration svg { display: block; width: 160px; height: 96px; overflow: visible; }
-.routePrimary { stroke: var(--color-accent-strong); }
-.routeAlternative { stroke: var(--color-border-strong); }
-.routeOrigin, .routeOption { fill: var(--color-panel); stroke: var(--color-border-strong); }
-.routeOriginMark { stroke: var(--color-text-soft); }
-.routeDestination { fill: var(--color-accent-soft); stroke: var(--color-accent-strong); }
-.routeCheck { stroke: var(--color-text); }
-.routeJunction { fill: var(--color-accent-strong); }
+.emptyIllustration svg { display: block; width: 176px; height: auto; overflow: visible; }
+.routePrimary { stroke: var(--md-sys-color-primary); }
+.routeAlternative { stroke: var(--md-sys-color-outline); }
+.routeOrigin, .routeOption { fill: var(--md-sys-color-surface-container); stroke: var(--md-sys-color-outline); }
+.routeOriginMark { stroke: var(--md-sys-color-on-surface-variant); }
+.routeDestination { fill: var(--md-sys-color-primary-container); stroke: var(--md-sys-color-primary); }
+.routeCheck { stroke: var(--md-sys-color-on-primary-container); }
+.routeJunction { fill: var(--md-sys-color-primary); }
 
 .emptyState > div:last-child { width: 100%; max-width: 280px; }
 .emptyState strong {
   display: block;
-  color: var(--color-text);
-  font-size: 16px;
+  color: var(--md-sys-color-on-surface);
+  font-size: 20px;
   font-weight: 650;
   line-height: 1.5;
   letter-spacing: -.025em;
@@ -908,16 +909,19 @@
   }
 }
 
-/* The route board follows the same paper-and-lime language as the exchange card. */
 .panel {
   height: 690px;
   padding: 24px;
-  border-color: var(--color-border-strong);
-  border-radius: var(--radius-card);
-  background: rgba(255, 255, 255, 0.96);
+  border-color: var(--md-sys-color-outline-variant);
+  border-radius: 28px;
+  background: var(--md-sys-color-surface-container-lowest);
   box-shadow: none;
-  color: var(--color-text);
+  color: var(--md-sys-color-on-surface);
 }
+
+.panel:has(.emptyState, .routeLoading) { height: 426px; }
+.panel h2 { font-size: 22px; font-weight: 720; letter-spacing: -.035em; line-height: 1.3; }
+.panel md-divider { flex: 0 0 1px; }
 
 .panelTop strong {
   color: var(--color-text);
@@ -1023,6 +1027,8 @@
     padding: 16px;
   }
 
+  .panel:has(.emptyState, .routeLoading) { height: 306px; }
+
   .routeActionRow {
     gap: 5px;
   }
@@ -1056,12 +1062,6 @@
     animation: none;
     transition: none;
   }
-}
-
-:global(html[data-theme="dark"]) .panel {
-  border-color: var(--color-border-strong);
-  background: rgba(25, 25, 25, 0.96);
-  box-shadow: none;
 }
 
 :global(html[data-theme="dark"]) .routeCard {
@@ -1115,7 +1115,7 @@
 }
 
 
-.panelTop { transform: none; padding-bottom: 16px; border-bottom: 1px solid var(--color-border); }
+.panelTop { transform: none; padding-bottom: 16px; }
 .routeGroups { padding: 12px 6px 12px 0; border-bottom: 1px solid var(--color-border); }
 .routeQuoteMeta { overflow-wrap: anywhere; }
 :global(html[data-theme="dark"]) .venueFilterClear { color: var(--color-accent-text); }

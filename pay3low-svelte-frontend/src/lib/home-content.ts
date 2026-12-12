@@ -8,6 +8,7 @@ type HomeContent = {
   title: string;
   description: string;
   intro: string;
+  swapSubtitle: string;
   heroPhrases: string[][];
   nojs: string;
   aboutTitle: string;
@@ -33,6 +34,7 @@ export const homeContent: Record<Locale, HomeContent> = {
     title: "Pay3Flow — сравнение маршрутов обмена валют и криптовалют",
     description: "Сравните маршруты обмена валют и криптовалют через P2P, обменники и спот. Pay3Flow показывает расчётную сумму получения, шаги обмена и условия площадок.",
     intro: "Не тратьте своё время на поиск обмена.",
+    swapSubtitle: "Сравните маршруты обмена валют и криптовалют.",
     heroPhrases: [
       ["Переводите деньги.", "Сохраняйте больше."],
       ["Найдите маршрут.", "Без лишнего шума."],
@@ -75,6 +77,7 @@ export const homeContent: Record<Locale, HomeContent> = {
     title: "Pay3Flow — compare currency and crypto exchange routes",
     description: "Compare currency and crypto exchange routes across P2P markets, exchangers and spot markets. See estimated amounts, exchange steps and provider conditions with Pay3Flow.",
     intro: "Don’t waste your time looking for an exchange.",
+    swapSubtitle: "Compare exchange routes for currencies and crypto.",
     heroPhrases: [
       ["Move money.", "Keep more."],
       ["Find the route.", "Skip the noise."],
@@ -117,6 +120,7 @@ export const homeContent: Record<Locale, HomeContent> = {
     title: "Pay3Flow — համեմատեք արժույթի և կրիպտոարժույթի փոխանակման ուղիները",
     description: "Համեմատեք արժույթի և կրիպտոարժույթի փոխանակման ուղիները P2P հարթակներում, փոխանակման ծառայություններում և սփոթ շուկաներում։ Տեսեք մոտավոր գումարներն ու քայլերը։",
     intro: "Մի՛ վատնեք ձեր ժամանակը փոխանակում փնտրելու վրա։",
+    swapSubtitle: "Համեմատեք արժույթների և կրիպտոարժույթների փոխանակման երթուղիները։",
     heroPhrases: [
       ["Փոխանցեք գումարը։", "Պահպանեք ավելին։"],
       ["Գտեք ուղին։", "Առանց ավելորդ աղմուկի։"],

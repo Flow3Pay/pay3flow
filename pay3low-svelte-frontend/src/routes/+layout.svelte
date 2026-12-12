@@ -1,5 +1,6 @@
 <script lang="ts">
   import "../app.css";
+  import "$lib/material-web";
   import { onMount } from "svelte";
   import { restoreLocale, scrambleOnLocaleChange } from "$lib/i18n";
   import { scrambleOnLoad } from "$lib/scramble-on-load";

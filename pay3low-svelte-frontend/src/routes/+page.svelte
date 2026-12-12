@@ -97,7 +97,7 @@
   {@html `<script type="application/ld+json">${website}</script>`}
 </svelte:head>
 
-<div class="appShell" class:guideActive bind:this={shell} use:localize>
+<div class="appShell" class:guideActive class:materialSwap={!otcActive && !guideActive} bind:this={shell} use:localize>
   <Header activePage={otcActive ? "otc" : "swap"} {swapHref} otcHref={otcShareUrl} onOtcNavigate={rememberSwap} />
   <main>
     {#if otcActive}
