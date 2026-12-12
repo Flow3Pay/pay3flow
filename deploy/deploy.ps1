@@ -122,7 +122,7 @@ ton_api='$tonApi'
 ton_manifest='$tonManifest'
 
 wait_ready() {
-  curl --fail --silent --show-error --retry 20 --retry-delay 5 \\
+  curl --fail --silent --show-error --retry 20 --retry-delay 5 \
     --retry-max-time 180 --max-time 30 "`$public_url/health/ready" >/dev/null
 }
 
