@@ -144,16 +144,19 @@ test("about page moves the overview off swap and preserves the shared header and
   await expect.poll(() => page.locator(".appShell").evaluate(node => (node as HTMLElement).style.getPropertyValue("--puzzle-pattern"))).not.toBe("");
   await expect(page.locator(".introOverlay")).toHaveCount(0, { timeout: 7000 });
   await expect(page.getByTestId("home-overview")).toHaveCount(0);
-  const background = await page.locator(".appShell").evaluate(node => getComputedStyle(node).backgroundImage);
+  expect(await page.locator(".appShell").evaluate(node => getComputedStyle(node, "::before").display)).toBe("none");
   await page.locator(".menuToggle").click();
   await page.locator(".aboutLink").click();
   await expect(page).toHaveURL(/\/about$/);
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Что такое Pay3Flow");
   await expect(page.getByTestId("home-overview")).toBeVisible();
   await expect(page.locator(".workspace")).toHaveCount(0);
-  await expect(page.locator(".header .productNav a")).toHaveText(["SWAP", "OTC EVER", "Площадки"]);
+  const productLinks = page.getByRole("banner").getByRole("navigation").getByRole("link");
+  expect(await productLinks.evaluateAll(links => links.map(link => link.getAttribute("href")))).toEqual([
+    "/#/swap", "/#/otc", "/trends", "/providers",
+  ]);
   await expect.poll(() => page.locator(".appShell").evaluate(node => getComputedStyle(node, "::before").backgroundImage)).not.toBe("none");
-  expect(await page.locator(".appShell").evaluate(node => getComputedStyle(node).backgroundImage)).toBe(background);
+  expect(await page.locator(".appShell").evaluate(node => getComputedStyle(node, "::before").display)).not.toBe("none");
   for (const width of [1280, 393, 320]) {
     await page.setViewportSize({ width, height: 900 });
     expect(await page.locator("body").evaluate(node => node.scrollWidth <= innerWidth)).toBe(true);

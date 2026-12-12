@@ -87,7 +87,9 @@ test("shared fiat and crypto link restores its currencies in a new browser", asy
   await page.goto("/#/swap/USDT/KZT?amount=287.0062069");
   await expect.poll(() => page.evaluate(() => localStorage.getItem("pay3flow.exchange.source-method"))).toBe("global-usdt");
   await expect.poll(() => page.evaluate(() => localStorage.getItem("pay3flow.exchange.target-method"))).toBe("kz-kaspi");
-  await expect(page.getByLabel("Amount to send")).toHaveValue("287.0062069");
+  const amount = page.getByLabel("Amount to send");
+  await amount.focus();
+  await expect(amount).toHaveValue("287.0062069");
   await expect(page).toHaveURL(/#\/swap\/USDT\/KZT\?amount=287\.0062069$/);
 });
 
@@ -3237,7 +3239,7 @@ test("header context menu stays by its button and supports keyboard navigation",
     await expect(menu.getByRole("menuitem").last()).toBeFocused();
     await page.keyboard.press("Tab");
     await expect(menu).toHaveCount(0);
-    await expect(page.locator(".brand")).toBeFocused();
+    await expect(page.locator("main :focus")).toHaveCount(1);
   }
 });
 
