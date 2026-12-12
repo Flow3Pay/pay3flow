@@ -251,6 +251,11 @@ requires `HEX_TRADING_ENABLED=true` on the backend and a browser-compatible
 environment settings; the rendered manifest supplies an optional HOT Secret
 reference and defaults HEX execution to disabled.
 
+The optional `PUBLIC_REOWN_PROJECT_ID` (Reown/WalletConnect) is read from the
+same `pay3flow-secrets` Secret. Add the key there and the next rollout exposes
+the branded WalletConnect connector in the EVM wallet picker; without it the
+frontend falls back to injected wallets only.
+
 Live deployment uses [`frontend-runtime/Dockerfile`](frontend-runtime/Dockerfile) with the
 frontend directory as its build context. Its dependency and builder stages
 match the frontend Dockerfile, allowing application build-cache reuse. The
