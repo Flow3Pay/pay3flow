@@ -71,8 +71,8 @@
     custodyChains: config?.wallet_custody_chains ?? [],
     enabled: !!(config?.wallet_login_available ?? config?.enabled), requestingQuote, quoteReady, quoteStatus: quote ? "" : quoteStatus,
     onClose: closeIdentity,
-    onConnect: chain => run(() => connectAccount(chain)),
-    onVerify: network => run(() => verify(network)),
+    onConnect: (chain, connectorId) => run(() => connectAccount(chain, connectorId)),
+    onVerify: (network, connectorId) => run(() => verify(network, connectorId)),
     onDisconnect: () => disconnect().catch(e => { error = e instanceof Error ? e.message : "Disconnect failed"; }),
     onRequest: () => { closeWalletDialog(); void run(rfq); },
   });
@@ -217,20 +217,20 @@
     sessionStorage.removeItem("pay3flow.otc.wallets");
     window.dispatchEvent(new CustomEvent("pay3flow:otc-session", { detail: current }));
   }
-  async function connectAccount(chain: "ethereum" | "everscale") {
+  async function connectAccount(chain: "ethereum" | "everscale", connectorId?: string) {
     const version = ++accountVersion;
-    const current = await signInWallet(chain, message => walletProgress = message);
+    const current = await signInWallet(chain, message => walletProgress = message, connectorId);
     if (!mounted || version !== accountVersion) { await request("/session/revoke", current.token, {}); return; }
     clearAccount(false); retainSession(current);
     await refresh();
   }
-  async function verify(network: string) {
+  async function verify(network: string, connectorId?: string) {
     if (!session) return;
     const owner = session;
     if (!(config?.wallet_proof_chains ?? config?.wallet_login_chains ?? ["ethereum", "everscale"]).includes(network)) {
       throw new Error("Wallet ownership proof is unavailable for this network.");
     }
-    await proveWalletOwnership(owner.token, network, message => walletProgress = message);
+    await proveWalletOwnership(owner.token, network, message => walletProgress = message, connectorId);
     if (!mounted || session?.token !== owner.token) return;
     await refresh();
     if (!mounted || session?.token !== owner.token) return;

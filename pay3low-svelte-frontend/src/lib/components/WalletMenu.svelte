@@ -286,6 +286,17 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
           return;
         }
       }
+      if (family === "evm" && !wallet) {
+        // The OTC callbacks connect without a connector id, which routes
+        // straight through the WalletConnect modal when a project id is
+        // configured. Open the wallet picker first so the trader can pick
+        // an installed extension instead; the step forwards the choice.
+        const options = await evmWalletChoices().catch(() => []);
+        if (options.length > 1) {
+          openConnectorStep(family, network, options);
+          return;
+        }
+      }
       busy = family; error = "";
       try {
         if (context.session) await context.onVerify(network);
@@ -334,7 +345,22 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
     busy = family;
     error = "";
     const hadConnectorStep = Boolean(connectorStep);
-    try { await connectWallet(network, connectorId); }
+    try {
+      const context = account;
+      const login = loginChain(network);
+      if (context && connectorId !== undefined && family === "evm"
+        && ((context.session && (context.proofChains.includes(network) || (login && context.chains.includes(login))))
+          || (!context.session && login && context.enabled && context.chains.includes(login)))) {
+        // OTC picker selection: verify/sign-in with the chosen connector so
+        // the bare AppKit (WalletConnect) route is never forced.
+        if (context.session) await context.onVerify(network, connectorId);
+        else if (login) await context.onConnect(login, connectorId);
+        else await connectWallet(network, connectorId);
+        if (!hadConnectorStep) return;
+      } else {
+        await connectWallet(network, connectorId);
+      }
+    }
     catch (cause) { error = cause instanceof Error ? copy(cause.message) : copy("Wallet connection failed"); }
     finally {
       busy = null;

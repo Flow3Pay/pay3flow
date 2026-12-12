@@ -286,9 +286,9 @@ async function walletProof(wallet: Awaited<ReturnType<typeof connectWallet>>, ch
   } else throw new Error("Unsupported wallet.");
   return { challenge_id: challenge.id, signature, public_key, proof };
 }
-export async function signInWallet(chain: LoginChain, progress: (message: string) => void = () => {}) {
+export async function signInWallet(chain: LoginChain, progress: (message: string) => void = () => {}, connectorId?: string) {
   progress("Connecting wallet…");
-  const wallet = await connectWallet(walletNetwork(chain));
+  const wallet = await connectWallet(walletNetwork(chain), connectorId);
   const challenge = await request<WalletChallenge>("/session/challenge", "", { chain, address: wallet.address });
   progress("Confirm sign-in in your wallet…");
   const proof = await walletProof(wallet, challenge, chain, chain === "ethereum" ? evmNetwork.chainId : undefined);
@@ -304,14 +304,14 @@ export async function bindWallet(token: string, chain: LoginChain, progress: (me
   progress("Verifying wallet…");
   return request<{ address: string }>("/wallet/proof", token, proof);
 }
-export async function proveWalletOwnership(token: string, network: string, progress: (message: string) => void = () => {}) {
+export async function proveWalletOwnership(token: string, network: string, progress: (message: string) => void = () => {}, connectorId?: string) {
   const chainId = network === "ethereum" ? evmNetwork.chainId : chainIdForNetwork(network);
   if (network !== "everscale" && chainId === null
     && !["near", "tron", "solana", "sui", "aptos", "ton"].includes(network)) {
     throw new Error("Wallet ownership proof is unavailable for this network.");
   }
   progress("Connecting wallet…");
-  const wallet = await connectWallet(network === "ethereum" ? walletNetwork("ethereum") : network);
+  const wallet = await connectWallet(network === "ethereum" ? walletNetwork("ethereum") : network, connectorId);
   const challenge = await request<WalletChallenge>("/wallet/challenge", token, { chain: network, address: wallet.address });
   progress("Confirm wallet ownership…");
   const proof = await walletProof(wallet, challenge, network, chainId ?? undefined);

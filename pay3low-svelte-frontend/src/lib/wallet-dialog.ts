@@ -17,8 +17,8 @@ export type OtcWalletDialog = {
   quoteReady: boolean;
   quoteStatus: string;
   onClose: () => void;
-  onConnect: (chain: WalletChain) => Promise<void>;
-  onVerify: (network: string) => Promise<void>;
+  onConnect: (chain: WalletChain, connectorId?: string) => Promise<void>;
+  onVerify: (network: string, connectorId?: string) => Promise<void>;
   onDisconnect: () => Promise<void>;
   onRequest: () => void;
 };
