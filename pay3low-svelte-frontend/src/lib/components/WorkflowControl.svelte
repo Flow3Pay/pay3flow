@@ -163,9 +163,11 @@
   }
 
 }
-@media (max-width: 980px), (pointer: coarse) {
-  .workflowControl { flex: 1; }
-  .workflowControl .workflowVenue { min-width: 0; margin-left: auto; }
+@media (pointer: coarse) {
+  .workflowControl .workflowIcon, .workflowControl .workflowNetworkIcon, .workflowControl .workflowVenueIcon { width: 16px; height: 16px; }
+}
+@media (max-width: 980px) {
+  .workflowControl .workflowVenue { min-width: 0; }
   .workflowControl .workflowVenue strong { max-width: 110px; }
   .workflowControl .workflowIcon, .workflowControl .workflowNetworkIcon, .workflowControl .workflowVenueIcon { width: 16px; height: 16px; }
 }

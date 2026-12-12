@@ -1119,10 +1119,13 @@
 .routeGroups { padding: 12px 6px 12px 0; border-bottom: 1px solid var(--color-border); }
 .routeQuoteMeta { overflow-wrap: anywhere; }
 :global(html[data-theme="dark"]) .venueFilterClear { color: var(--color-accent-text); }
-@media (max-width: 980px), (pointer: coarse) {
+@media (pointer: coarse) {
   .activityButton, .legalWarning { width: 44px; height: 44px; }
   .panelActions { margin-right: -4px; }
   .serviceVote button { min-width: 44px; min-height: 44px; }
+}
+
+@media (max-width: 980px) {
   .routeCard { gap: 12px; padding: 12px; }
   .routeTopline { align-items: start; gap: 8px; }
   .routeBadges { flex: 1; min-width: 0; justify-content: flex-end; }
