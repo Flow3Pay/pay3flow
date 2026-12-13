@@ -346,6 +346,8 @@ The permanent treasury is the platform's main wallet. It pays native gas to deal
 
 The service validates configuration before enabled startup. Setting `enabled: true` is an operator release action, not proof of readiness: the independently reviewed live gate below must also pass. A route pause blocks new quotes/bookings. P0 additionally blocks new application signing handoffs. Read-only monitoring and reconciliation of existing obligations continue; external desk wallets are not frozen. Disabling new trading while retaining configuration also preserves reconciliation of outstanding trades.
 
+For a Sell order paid from NEAR, Solana, or TON, the taker connects the wallet on the booked source network before preparing the payment. The handoff binds that source address to the deal and subsequent deposit evidence must match it. On NEAR, the payer signs the token deposit and any required NEP-145 registration for a fresh custody address in one transaction.
+
 ## Marketplace and negotiation
 
 The compatibility profile is `pay3flow-otc-fep0837-v1`, based on local peer commit `848e0c59b41d28a1e4654db5a1803c614de81a51` plus the coordinated relay fixes. The checked-in context is `backend/tests/fixtures/otc/context.json`; `/api/otc/config` reports its SHA-256. It uses ActivityStreams, Valueflows and OM2 terms. `OfferAgreement`, `AcceptAgreement`, `RejectAgreement` expand to ActivityStreams Offer/Accept/Reject. Public payloads add no fee, monitoring or proprietary namespace fields. Pin this context and the actual built peer revision together for deployment.
@@ -385,6 +387,7 @@ All mutations use the isolated OTC bearer session; private reads are participant
 | `GET /api/otc/trades`, `/trades/:id` | Participant history, fixed terms, attempts, evidence and customer updates |
 | `POST /api/otc/trades/:id/apply` | Persist original customer OfferAgreement |
 | `POST /api/otc/trades/:id/prepare` | Persist one wallet handoff; `kind` payment/payout/refund and `Idempotency-Key` |
+| `POST /api/otc/p2p/trades/:id/prepare` | Prepare a marketplace deal leg with `Idempotency-Key`. Send the connected wallet as `source_address` when binding a direct Sell payment from NEAR, Solana, or TON. |
 | `POST /api/otc/attempts/:id/reference`, `/retry` | Track original result / authorize reviewed conclusive failure retry |
 | `POST /api/otc/desk/listings`, `/quotes`, `/trades/:id/decision` | Desk publication, fixed quote, reservation/decision |
 | `POST /api/otc/desk/control`, `/accounting`, `/incidents/:key` | Pause/resume, evidence-backed accounting and incident actions |

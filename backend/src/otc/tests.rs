@@ -1739,6 +1739,105 @@ async fn p2p_prepare_builds_the_payment_handoff_and_blocks_duplicates() {
 
 #[tokio::test]
 #[ignore = "requires OTC_TEST_DATABASE_URL; run cargo test otc::tests -- --include-ignored"]
+async fn a_sell_order_binds_the_connected_wallet_before_preparing_a_custody_deposit() {
+    let (mut service, task, owner, taker) = p2p_fixture().await;
+    for (network, sender, escrow, token, another_wallet) in [
+        (
+            "near",
+            "payer.near".to_string(),
+            "custody.near".to_string(),
+            "usdt.tether-token.near".to_string(),
+            "another.near".to_string(),
+        ),
+        (
+            "solana",
+            bs58::encode([1; 32]).into_string(),
+            bs58::encode([2; 32]).into_string(),
+            bs58::encode([3; 32]).into_string(),
+            bs58::encode([4; 32]).into_string(),
+        ),
+        (
+            "ton",
+            format!("0:{}", "1".repeat(64)),
+            format!("0:{}", "2".repeat(64)),
+            format!("0:{}", "3".repeat(64)),
+            format!("0:{}", "4".repeat(64)),
+        ),
+    ] {
+        Arc::make_mut(&mut service.cfg).p2p_chain_rpcs.insert(
+            network.into(),
+            vec!["http://127.0.0.1:1".into(), "http://127.0.0.1:2".into()],
+        );
+        let offer_id = published_offer(&service, &owner, Direction::Sell).await;
+        let deal = service
+            .accept_offer(&taker, offer_id, network, acceptance())
+            .await
+            .unwrap();
+        let id = deal_id(&deal).await;
+        let mut terms = deal["terms"].clone();
+        terms["temp_wallet"] = json!({"chain": network, "address": escrow, "token": token});
+        terms["payer_network"] = json!(network);
+        service
+            .pool
+            .get()
+            .await
+            .unwrap()
+            .execute(
+                "UPDATE otc_p2p_trades SET body=$2 WHERE id=$1",
+                &[&id, &terms],
+            )
+            .await
+            .unwrap();
+
+        let payment = |address: &str| super::p2p::DealPrepareRequest {
+            source_address: Some(address.to_string()),
+            .."payment".into()
+        };
+        assert!(matches!(
+            service
+                .p2p_prepare(&owner, id, "pay", payment(&sender))
+                .await,
+            Err(super::error::Error::Unauthorized)
+        ));
+        assert!(service
+            .p2p_prepare(&taker, id, "pay", "payment")
+            .await
+            .is_err());
+        let quote = super::p2p::DealPrepareRequest {
+            source_address: Some(sender.clone()),
+            source_asset: Some(format!("USDT@{network}")),
+            .."near-intents".into()
+        };
+        assert!(matches!(
+            service.p2p_prepare(&taker, id, "quote", quote).await,
+            Err(super::error::Error::Conflict(message)) if message.contains("booked temporary wallet")
+        ));
+        let prepared = service
+            .p2p_prepare(&taker, id, "pay", payment(&sender))
+            .await
+            .unwrap();
+        let leg = &prepared["attempt"]["instructions"]["leg"];
+        assert_eq!(leg["chain"], json!(network));
+        assert_eq!(leg["sender"], json!(sender));
+        assert_eq!(leg["recipient"], json!(escrow));
+        assert_eq!(prepared["terms"]["usdt_payer"], json!(sender));
+        assert_eq!(
+            service
+                .p2p_prepare(&taker, id, "pay", payment(&sender))
+                .await
+                .unwrap()["attempt"],
+            prepared["attempt"],
+        );
+        assert!(matches!(
+            service.p2p_prepare(&taker, id, "another-key", payment(&another_wallet)).await,
+            Err(super::error::Error::Conflict(message)) if message.contains("differs from the booked payer")
+        ));
+    }
+    cleanup(service, task).await;
+}
+
+#[tokio::test]
+#[ignore = "requires OTC_TEST_DATABASE_URL; run cargo test otc::tests -- --include-ignored"]
 async fn p2p_late_delivery_can_still_prepare_after_the_nominal_deadline() {
     let (service, task, owner, taker) = p2p_fixture().await;
     let offer_id = published_offer(&service, &owner, Direction::Sell).await;

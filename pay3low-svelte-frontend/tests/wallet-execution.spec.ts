@@ -512,6 +512,57 @@ test("NEAR token deposit preserves precision, memo and redirect execution identi
   expect(args).toEqual({ receiver_id: "deposit.near", amount: "12345678", memo: "swap-memo" });
 });
 
+for (const registered of [false, true]) test(`NEAR custody payment uses one signature when the recipient is ${registered ? "already registered" : "unregistered"}`, async ({ page }) => {
+  await wallets(page);
+  const methods: string[] = [];
+  const storageMinimum = "1250000000000000000000";
+  await page.route("https://rpc.mainnet.near.org/", route => {
+    const query = route.request().postDataJSON().params;
+    methods.push(query.method_name);
+    expect(query.account_id).toBe("usdt.tether-token.near");
+    const args = JSON.parse(Buffer.from(query.args_base64, "base64").toString("utf8"));
+    let response: object | null;
+    if (query.method_name === "storage_balance_of") {
+      expect(args).toEqual({ account_id: "deposit.near" });
+      response = registered ? { total: storageMinimum, available: "0" } : null;
+    } else {
+      expect(query.method_name).toBe("storage_balance_bounds");
+      expect(args).toEqual({});
+      response = { min: storageMinimum, max: storageMinimum };
+    }
+    return route.fulfill({ json: { result: { result: [...new TextEncoder().encode(JSON.stringify(response))] } } });
+  });
+  const result = await page.evaluate(async ({ path, transferPath }) => {
+    const { nearWallet } = await import(/* @vite-ignore */ path);
+    const { executeOtcTransfer } = await import(/* @vite-ignore */ transferPath);
+    const reference = await executeOtcTransfer({
+      family: "near", to: "deposit.near", contract: "usdt.tether-token.near", amount: "12345678",
+    }, await nearWallet());
+    const transactions = (window as any).walletCalls.map((call: any) => ({
+      receiverId: call.receiverId,
+      actions: call.actions.map((action: any) => ({
+        method: action.functionCall.methodName,
+        args: JSON.parse(new TextDecoder().decode(action.functionCall.args)),
+        deposit: action.functionCall.deposit.toString(),
+      })),
+    }));
+    return { reference, transactions };
+  }, { path: harnessPath, transferPath: "/src/lib/wallet-execution.ts" });
+  expect(methods).toEqual(registered ? ["storage_balance_of"] : ["storage_balance_of", "storage_balance_bounds"]);
+  expect(result).toEqual({
+    reference: "7".repeat(44),
+    transactions: [{
+      receiverId: "usdt.tether-token.near",
+      actions: [
+        ...(registered ? [] : [{
+          method: "storage_deposit", args: { account_id: "deposit.near", registration_only: true }, deposit: storageMinimum,
+        }]),
+        { method: "ft_transfer", args: { receiver_id: "deposit.near", amount: "12345678" }, deposit: "1" },
+      ],
+    }],
+  });
+});
+
 for (const symbol of ["ETH", "USDT"]) test(`Ethereum ${symbol} sends through the connected wallet`, async ({ page }) => {
   await wallets(page);
   const value = execution("near-intents", "ethereum", symbol, "ethereum");

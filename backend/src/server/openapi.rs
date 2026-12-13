@@ -1151,6 +1151,15 @@ const OPERATIONS: &[Operation] = &[
         false,
     ),
     (
+        "/api/otc/p2p/trades/{id}/prepare",
+        "post",
+        "Prepare an OTC deal transfer",
+        "Return the persisted handoff for the requested deal leg. Send source_address from the connected NEAR, Solana, or TON wallet when preparing a Sell deal's direct payment for the first time. The deal binds that payer address and verifies the subsequent on-chain transfer against it. Requires an OTC bearer token and Idempotency-Key.",
+        "OTC",
+        true,
+        true,
+    ),
+    (
         "/api/otc/config",
         "get",
         "Get OTC configuration",
@@ -1768,6 +1777,16 @@ fn array_schema(name: &str) -> Value {
 }
 
 fn request_schema(path: &str, method: &str) -> Value {
+    if path == "/api/otc/p2p/trades/{id}/prepare" && method == "post" {
+        return json!({"type":"object", "additionalProperties":false, "required":["kind"], "properties":{
+            "kind":{"type":"string","enum":["payment","payout","fee","near-intents","near-intents-fee"]},
+            "source_address":{"type":"string","description":"Connected payer address. Required for near-intents and the first direct payment from an unbound NEAR, Solana, or TON wallet."},
+            "source_asset":{"type":"string"},
+            "source_asset_id":{"type":"string"},
+            "source_amount":{"type":"string"},
+            "slippage_bps":{"type":"integer","minimum":0}
+        }});
+    }
     if path == "/api/otc/wallet/challenge" && method == "post" {
         return schema_ref("OtcWalletChallengeRequest");
     }
@@ -1900,6 +1919,12 @@ fn success_response(path: &str, method: &str) -> Value {
 
 fn extra_parameters(path: &str, method: &str) -> Vec<Value> {
     let mut parameters = Vec::new();
+    if path == "/api/otc/p2p/trades/{id}/prepare" && method == "post" {
+        parameters.push(json!({
+            "name":"Idempotency-Key", "in":"header", "required":true,
+            "schema":{"type":"string","minLength":1,"maxLength":128}
+        }));
+    }
     if path == "/api/otc/wallet/custody" && method == "get" {
         for name in ["network", "address"] {
             parameters.push(json!({

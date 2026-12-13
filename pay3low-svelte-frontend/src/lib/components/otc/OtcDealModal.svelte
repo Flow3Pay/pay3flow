@@ -574,6 +574,13 @@
     return `${current.id}:${kind}:${current.state}:${p2pOpenAttempt(current, kind)?.id || "new"}`;
   }
 
+  async function paymentSourceAddress(current: P2pDeal): Promise<string | undefined> {
+    const network = current.terms.payer_network || current.terms.stablecoin_network;
+    if (network !== "near" && network !== "solana" && network !== "ton") return;
+    const connected = await connectWallet(walletNetwork(network, otcP2pNetwork()));
+    return connected.address;
+  }
+
   async function sendLeg(current: P2pDeal, kind: P2pLeg) {
     if (!session) return;
     let attempt = p2pOpenAttempt(current, kind);
@@ -582,7 +589,7 @@
       const prepared = await request<P2pDeal & { attempt: Attempt }>(
         `/p2p/trades/${current.id}/prepare`,
         session.token,
-        { kind },
+        { kind, source_address: kind === "payment" ? await paymentSourceAddress(current) : undefined },
         crypto.randomUUID(),
       );
       const preparedAttempt = { ...prepared.attempt, kind };
@@ -733,7 +740,7 @@
         const prepared = await request<P2pDeal & { attempt: Attempt }>(
           `/p2p/trades/${current.id}/prepare`,
           owner.token,
-          { kind: "payment" },
+          { kind: "payment", source_address: await paymentSourceAddress(current) },
           key,
         );
         sessionStorage.removeItem(storageKey);
