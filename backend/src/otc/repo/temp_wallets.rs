@@ -942,7 +942,7 @@ pub(crate) async fn delete_role(
 mod tests {
     use super::{
         ATTACH_POOL_SLOT, CLAIM_EVER, CLAIM_GAS, COLUMNS, COMPLETE_GAS, DELETE_ROLE, DUE_EVER,
-        DUE_SETTLEMENTS, GAS_FUNDING, LOCK_POOL_SLOT, NOTE_ERROR, NOTE_EVER_ERROR,
+        DUE_SETTLEMENTS, GAS_TO_RECONCILE, LOCK_POOL_SLOT, NOTE_ERROR, NOTE_EVER_ERROR,
         NOTE_GAS_BROADCAST_ERROR, NOTE_GAS_ERROR, REFUNDABLE, RETURN_TO_POOL, SET_EVER_SIGNED,
         SET_GAS_SIGNED, SET_INTENTS_QUOTE, SET_TREASURY_PAYMENT, STALL_EXPIRED_INTENTS, TREASURY,
     };
@@ -1012,9 +1012,9 @@ mod tests {
         assert!(SET_GAS_SIGNED.contains("state='claim'"));
         assert!(COMPLETE_GAS.contains("state='submitted' AND reference=$3"));
         assert!(NOTE_GAS_BROADCAST_ERROR.contains("state='submitted'"));
-        assert!(GAS_FUNDING.contains("reference,signed_transaction"));
+        assert!(GAS_TO_RECONCILE.contains("g.reference,g.signed_transaction"));
         assert!(NOTE_GAS_ERROR.contains("attempts+1>=10"));
-        assert!(GAS_FUNDING.contains("FROM otc_temp_gas"));
+        assert!(GAS_TO_RECONCILE.contains("FROM otc_temp_gas"));
     }
 
     #[test]
