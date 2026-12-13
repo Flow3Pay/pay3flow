@@ -19,10 +19,12 @@ alongside desk Proposals. With public offers enabled, its labels are Orderbook a
 My orders; History shows the owner’s closed records. There is one terminal and one form.
 
 The author verifies their EVER wallet. Its address sends EVER for a sale and
-receives EVER for a buy offer. Their Ethereum address receives USDT for a sale
-and pays USDT for a buy. An already configured Ethereum address is suggested;
-a custom address is still editable. Publication requires no token inventory,
-second wallet proof, desk identity or transfer. It does not enable settlement.
+receives EVER for a buy offer. The selected network's stablecoin address receives
+USDT or USDC for a sale and pays it for a buy. The ticket suggests the connected
+wallet address for that network or the verified Ethereum address for an EVM
+network. The address is editable next to the order terms. Switching between
+wallet families clears the previous address. Publication requires no token
+inventory, second wallet proof, desk identity or transfer.
 
 Both directions show EVER quantity first and total USDT second, with explicit
 Buy/Sell amount and Total to pay/receive labels. Both the unit price and total USDT amount are editable. Entering a price and
@@ -37,16 +39,15 @@ warning as a sale's EVER leg. EVM networks use the verified Ethereum account's
 row for that network; a non-EVM paying address is read on its own chain. The Max
 button beside the stablecoin total fills that network's balance, while the sale
 Max fills the EVER balance. Publication still requires no token inventory.
-The disabled button explains the missing or invalid field. The review shows the
-exact canonical amounts and addresses before publication, explicitly marked as
-not yet published. The Publish button performs the write. The returned open
+The ticket identifies the missing or invalid field and shows the amounts and
+stablecoin address before publication. **Publish offer** performs the write. The returned open
 offer immediately populates the book and chart, even if the subsequent refresh
 fails. Publication also schedules a non-blocking Telegram notification with the
 offer id, author avatar, direction, EVER amount and stablecoin total; a failed
 notification never blocks or rolls back publication. Public and private refreshes update independently.
 A retry with the same publication key returns the saved offer with its original
 creation and expiration times and its current status. The form shows cancelled or
-expired offers as closed. Another explicit review uses a new idempotency key.
+expired offers as closed. Another publication uses a new idempotency key.
 
 The book displays unit price, EVER quantity, total USDT and the author’s wallet.
 Sell offers sort by ascending unit price and buy offers by descending unit price,

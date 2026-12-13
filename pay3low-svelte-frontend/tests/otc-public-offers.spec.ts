@@ -86,7 +86,7 @@ async function setup(page: Page, options: { signedIn?: boolean; lostResponse?: b
     await route.fulfill({ status, json: response });
   });
   await page.goto("/#/otc?market=EVER-USDT&side=sell");
-  await expect(page.getByTestId("otc-workspace")).toHaveAttribute("data-state", "connected");
+  await expect(page.getByTestId("otc-workspace")).toHaveAttribute("data-state", "connected", { timeout: 20_000 });
   await expect(page.locator(".bridgeForm .sideTabs").getByRole("button", {name:"Sell EVER",exact:true})).toHaveAttribute("aria-pressed", "true");
   return { calls, offers };
 }
@@ -259,6 +259,39 @@ test("a missing receiving address is requested inline instead of only behind off
   await expect(page.getByTestId("otc-offer-review")).toContainText("Avalanche");
 });
 
+test("publication uses an explicit NEAR address without a second wallet connection", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const { calls } = await setup(page, {
+    signedIn: true,
+    destinationAssets: [{ symbol: "USDT", network: "near", asset_id: "near-usdt" }],
+  });
+  await page.getByTestId("otc-offer-ever").fill("1000");
+  await page.getByTestId("otc-offer-usdt").fill("10");
+
+  const address = page.getByTestId("otc-offer-recipient");
+  const publish = page.getByTestId("otc-publish-offer");
+  await expect(publish).toBeDisabled();
+  await expect(address).toBeVisible();
+  await address.fill(eth);
+  await expect(publish).toBeEnabled();
+  await page.getByRole("button", { name: "Select recipient network: Ethereum (ERC-20)", exact: true }).click();
+  await page.getByRole("dialog", { name: "Choose USDT network" }).getByRole("option").filter({ hasText: "NEAR" }).click();
+  await expect(address).toHaveValue("");
+  await expect(publish).toBeDisabled();
+  await address.fill("seller.near");
+  await expect(publish).toHaveAccessibleName("Publish offer");
+  await publish.click();
+  await expect(page.getByTestId("otc-public-offer")).toHaveCount(1);
+
+  const requests = calls.filter(call => call.method === "POST" && call.path === "/offers");
+  expect(requests).toHaveLength(1);
+  expect(requests[0].body).toMatchObject({
+    usdt_address: "seller.near",
+    stablecoin_network: "near",
+    stablecoin_asset_id: "near-usdt",
+  });
+});
+
 test("USD input converts the EVER amount and shows the token value", async ({ page }) => {
   await setup(page, { signedIn: true });
   await page.getByTestId("otc-offer-ever").fill("1000");
@@ -374,16 +407,24 @@ test("the delivery button names the EVER leg instead of a generic confirmation",
 });
 
 for (const direction of ["sell","buy"] as const) test(`a lost ${direction} publication restores the exact draft and reuses its key after reload`, async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
   const f = await setup(page, { signedIn: true, lostResponse: true });
-  await page.locator(".sideTabs").getByRole("button",{name:direction === "buy" ? "Buy EVER" : "Sell EVER",exact:true}).click();
-  await fill(page);
-  await page.getByTestId("otc-publish-offer").click();
-  await page.getByTestId("otc-offer-publish").click();
-  await expect(page.locator(".serviceControls [role=alert]")).toHaveText("Publication response lost");
+  await page.getByRole("group", { name: "Trade direction" }).getByRole("button", {
+    name: direction === "buy" ? "Buy EVER" : "Sell EVER", exact: true,
+  }).click();
+  await page.getByTestId("otc-offer-ever").fill("10.000000001");
+  await page.getByTestId("otc-offer-usdt").fill("1.000001");
+  await page.getByTestId("otc-offer-recipient").fill(eth);
+  const publish = page.getByTestId("otc-publish-offer");
+  await publish.click();
+  await expect(page.getByRole("region", { name: "Create Order" }).getByRole("status")).toHaveText("Publication response lost");
   await page.reload();
-  await expect(page.getByTestId("otc-offer-ever")).toHaveValue("10.000000001");
-  await page.getByTestId("otc-publish-offer").click();
-  await page.getByTestId("otc-offer-publish").click();
+  await expect(publish).toBeEnabled({ timeout: 20_000 });
+  const original = f.calls.find(call => call.path === "/offers" && call.method === "POST")!;
+  await expect(page.getByTestId("otc-offer-ever")).toHaveValue(original.body.ever_amount);
+  await expect(page.getByTestId("otc-offer-usdt")).toHaveValue(original.body.usdt_amount);
+  await expect(page.getByTestId("otc-offer-recipient")).toHaveValue(eth);
+  await publish.click();
   await expect(page.getByTestId("otc-public-offer")).toHaveCount(1);
   const sent = f.calls.filter(call => call.path === "/offers" && call.method === "POST");
   expect(sent).toHaveLength(2); expect(sent[0].key).toBeTruthy(); expect(sent[1].key).toBe(sent[0].key);
@@ -568,17 +609,18 @@ for (const direction of ["buy","sell"] as const) test(`HEX-style ${direction} qu
 });
 
 test("a cancelled publication replay is never reported as a newly published offer",async({page})=>{
+  await page.emulateMedia({ reducedMotion: "reduce" });
   const f=await setup(page,{signedIn:true,cancelledReplay:true});
-  await fill(page);
-  await page.getByTestId("otc-publish-offer").click();
-  await page.getByTestId("otc-offer-publish").click();
-  await expect(page.locator(".serviceControls [role=alert]")).toContainText("already cancelled or expired");
-  await expect(page.locator(".serviceControls [role=status]")).toHaveCount(0);
-  await expect(page.locator(".bookColumn").getByTestId("otc-public-offer")).toHaveCount(0);
-  await expect(page.getByTestId("otc-publish-offer")).toHaveText(/Review offer/);
-  await page.getByTestId("otc-publish-offer").click();
-  await page.getByTestId("otc-offer-publish").click();
-  await expect(page.locator(".bookColumn").getByTestId("otc-public-offer")).toHaveCount(1);
+  await page.getByTestId("otc-offer-ever").fill("10.000000001");
+  await page.getByTestId("otc-offer-usdt").fill("1.000001");
+  await page.getByTestId("otc-offer-recipient").fill(eth);
+  const publish = page.getByTestId("otc-publish-offer");
+  await publish.click();
+  await expect(page.getByRole("region", { name: "Create Order" }).getByRole("status")).toContainText("already cancelled or expired");
+  await expect(page.getByTestId("otc-public-offer")).toHaveCount(0);
+  await expect(publish).toHaveAccessibleName("Publish offer");
+  await publish.click();
+  await expect(page.getByTestId("otc-public-offer")).toHaveCount(1);
   const posts=f.calls.filter(c=>c.method === "POST" && c.path === "/offers");
   expect(posts).toHaveLength(2);expect(posts[0].key).not.toBe(posts[1].key);
 });

@@ -63,7 +63,6 @@ export interface SaleTicketState {
   seller: string;
   askingRate: string;
   valid: boolean;
-  reviewing: boolean;
   linkingWallet: boolean;
   marketPrice: boolean;
   marketRate: string;
@@ -83,5 +82,4 @@ export interface SaleTicketState {
   onUseWallet: () => void;
   onMarketPrice: (checked: boolean) => void;
   onRequest: () => void;
-  onCloseReview: () => void;
 }
