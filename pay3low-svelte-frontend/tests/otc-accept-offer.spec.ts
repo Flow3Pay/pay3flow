@@ -94,7 +94,9 @@ async function setup(page: Page, options: Fixture) {
   return { calls, offer };
 }
 
-async function openOffer(page: Page) {
+async function openOffer(page: Page, direction: "buy" | "sell" = "sell") {
+  const side = page.getByRole("tab", { name: direction === "sell" ? "Sell EVER" : "Buy EVER", exact: true });
+  if (await side.isVisible()) await side.click();
   await page.locator(".bookColumn").getByTestId("otc-offer-take").first().click();
   const dialog = page.getByRole("dialog", { name: "Offer details", exact: true });
   await expect(dialog).toBeVisible();
@@ -153,7 +155,7 @@ test("a sell offer accepts a typed EVER address when no EVER wallet is available
 
 test("a buy offer names the seller's actual stablecoin network and warns about the EVER leg", async ({ page }) => {
   await setup(page, { takerEver: "2", takerUsdt: "500", offerDirection: "buy", offerNetwork: "polygon-pos" });
-  const dialog = await openOffer(page);
+  const dialog = await openOffer(page, "buy");
   await expect(dialog.locator(".addressRow").nth(1)).toContainText("USDT paying wallet · Polygon");
   const warning = dialog.getByTestId("otc-accept-shortfall");
   await expect(warning).toContainText("Not enough EVER");
@@ -163,7 +165,7 @@ test("a buy offer names the seller's actual stablecoin network and warns about t
 
 test("the receiving network picker excludes TRON and keeps the verified EVM address", async ({ page }) => {
   await setup(page, { takerEver: "500", takerUsdt: "500", offerDirection: "buy" });
-  const dialog = await openOffer(page);
+  const dialog = await openOffer(page, "buy");
   const choices = dialog.getByTestId("otc-buy-destination-network");
   await expect(choices).toHaveCount(2);
   await expect(choices.nth(0)).toHaveText("Ethereum");
