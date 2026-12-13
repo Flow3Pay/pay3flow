@@ -117,8 +117,8 @@ async function connectEthereum(page: Page, wallet: string) {
 }
 
 async function useCustomPrice(page: Page, price?: string) {
-  const market = page.getByRole("checkbox", { name: "Market price", exact: true });
-  if (await market.isChecked()) await market.uncheck();
+  const market = page.getByRole("button", { name: "Market price", exact: true });
+  if ((await market.getAttribute("aria-pressed")) === "true") await market.click();
   await expect(page.getByTestId("otc-offer-price")).toHaveJSProperty("readOnly", false);
   if (price !== undefined) await page.getByTestId("otc-offer-price").fill(price);
 }

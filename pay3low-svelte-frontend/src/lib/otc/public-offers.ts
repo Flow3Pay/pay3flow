@@ -49,7 +49,7 @@ export interface SaleTicketState {
   belowMinimum: boolean;
   everAmount: string;
   usdtAmount: string;
-  /** Whether the entered address already matches the selected receiving network. */
+  /** Whether a compatible wallet address is available for publication. */
   walletReady: boolean;
   stablecoinNetwork: string;
   /** NEAR Intents floor for the selected network, empty when no swap is needed. */
