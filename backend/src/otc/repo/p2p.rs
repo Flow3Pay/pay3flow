@@ -21,7 +21,7 @@ const CONFIRM_OWNER: &str = "UPDATE otc_p2p_trades SET owner_confirmed_at=COALES
 const CONFIRM_TAKER: &str = "UPDATE otc_p2p_trades SET taker_confirmed_at=COALESCE(taker_confirmed_at,now()),updated_at=now() WHERE id=$1 RETURNING *";
 const ATTEMPTS_BY_TRADES: &str = "SELECT id,trade_id,kind,state,instructions,reference,temp_wallet_id,deposit_seen_at FROM otc_p2p_attempts WHERE trade_id = ANY($1) ORDER BY created_at";
 const ATTEMPT_BY_KEY: &str =
-    "SELECT id,instructions,state FROM otc_p2p_attempts WHERE trade_id=$1 AND kind=$2 AND idempotency_key=$3";
+    "SELECT id,state,instructions FROM otc_p2p_attempts WHERE trade_id=$1 AND kind=$2 AND idempotency_key=$3";
 const FEE_COLLECTED: &str = "SELECT id FROM otc_p2p_fees WHERE trade_id=$1 AND state='collected'";
 const LOCK_ACCRUED_FEE_UNITS_FIRST: &str = "SELECT fee_units::text,payer_actor,asset,precision FROM otc_p2p_fees WHERE trade_id=$1 AND state='accrued' FOR UPDATE";
 const LOCK_ACCRUED_FEE_PAYER_FIRST: &str = "SELECT payer_actor,fee_units::text,asset,precision FROM otc_p2p_fees WHERE trade_id=$1 AND state='accrued' FOR UPDATE";
@@ -221,9 +221,9 @@ pub(crate) async fn attempt_by_key(
     id: &Uuid,
     kind: &str,
     key: &str,
-) -> Result<Option<(Uuid, Value, String)>> {
+) -> Result<Option<(Uuid, String, Value)>> {
     let row = client.query_opt(ATTEMPT_BY_KEY, &[id, &kind, &key]).await?;
-    Ok(row.map(|row| (row.get(0), row.get(1), row.get(2))))
+    Ok(row.map(|row| (row.get("id"), row.get("state"), row.get("instructions"))))
 }
 
 pub(crate) async fn fee_collected(client: &(impl GenericClient + Sync), id: &Uuid) -> Result<bool> {
