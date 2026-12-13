@@ -313,6 +313,7 @@ test("USD input converts the EVER amount and shows the token value", async ({ pa
 
 
 test("a P2P deal opens as a modal with both wallets and one confirmation", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
   const deal = {
     id: "deal-1", offer_id: "offer-1", state: "delivery_pending", role: "owner",
     counterparty: "https://relay.example/actors/taker",
@@ -331,11 +332,10 @@ test("a P2P deal opens as a modal with both wallets and one confirmation", async
   await setup(page, { signedIn: true, verifiedEthereum: true, deals: [deal] });
   const modal = page.getByTestId("otc-p2p-modal");
   await expect(modal).toBeVisible();
-  await expect(modal.getByTestId("otc-p2p-legs")).toContainText("You send");
-  await expect(modal.getByTestId("otc-p2p-legs")).toContainText("100 EVER");
-  await expect(modal.getByTestId("otc-p2p-legs")).toContainText("You receive");
-  await expect(modal.getByTestId("otc-p2p-legs")).toContainText("11.889 USDT");
-  await modal.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(modal.locator(".flow .token.ever")).toHaveText("100");
+  await expect(modal.locator(".flow .token.usdt")).toHaveText("11.889");
+  await expect(modal.getByTestId("otc-stablecoin-destination")).toContainText("USDT recipient, ethereum");
+  await modal.getByRole("button", { name: "Close window", exact: true }).click();
   await expect(modal).not.toBeVisible();
   await page.reload();
   await expect(page.getByTestId("otc-workspace")).toHaveAttribute("data-state", "connected");
@@ -356,6 +356,7 @@ test("a P2P deal opens as a modal with both wallets and one confirmation", async
 });
 
 test("P2P deal details identify USDC as the ERC-20 payment leg", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
   const deal = {
     id: "usdc-deal", offer_id: "usdc-offer", state: "delivery_pending", role: "owner",
     counterparty: "https://relay.example/actors/taker",
@@ -374,11 +375,14 @@ test("P2P deal details identify USDC as the ERC-20 payment leg", async ({ page }
   };
   await setup(page, { signedIn: true, verifiedEthereum: true, deals: [deal] });
   const modal = page.getByTestId("otc-p2p-modal");
-  await expect(modal).toContainText("11.889 USDC");
-  await expect(modal.getByTestId("otc-p2p-legs")).toContainText("11.889 USDC");
+  const payment = modal.locator(".flow .token.usdt");
+  await expect(payment).toHaveText("11.889");
+  await expect(payment.locator("img")).toHaveAttribute("src", "/icons/assets/usdc.png");
+  await expect(modal.getByTestId("otc-stablecoin-destination")).toContainText("USDC recipient, ethereum");
 });
 
 test("the delivery button names the EVER leg instead of a generic confirmation", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
   const deal = {
     id: "deal-1", offer_id: "offer-1", state: "delivery_pending", role: "owner",
     counterparty: "https://relay.example/actors/taker",
@@ -401,9 +405,8 @@ test("the delivery button names the EVER leg instead of a generic confirmation",
   await setup(page, { signedIn: true, verifiedEthereum: true, deals: [deal] });
   const modal = page.getByTestId("otc-p2p-modal");
   await expect(modal).toBeVisible();
-  await expect(modal.getByTestId("otc-p2p-legs")).toContainText("You send");
-  await expect(modal.getByTestId("otc-p2p-legs")).toContainText("100 EVER");
-  await expect(modal.getByTestId("otc-p2p-confirm")).toHaveText("Send EVER");
+  await expect(modal.locator(".flow .token.ever")).toHaveText("100");
+  await expect(modal.getByRole("button", { name: "Send EVER", exact: true })).toBeEnabled();
 });
 
 for (const direction of ["sell","buy"] as const) test(`a lost ${direction} publication restores the exact draft and reuses its key after reload`, async ({ page }) => {
