@@ -324,7 +324,7 @@ impl Service {
         token: &str,
         to: &str,
         amount: u128,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<(Vec<u8>, u128)> {
         if amount == 0 {
             return Err(invalid("EVM transfer amount must be positive"));
         }
@@ -352,8 +352,10 @@ impl Service {
             value: 0,
             calldata,
         };
-        let raw = material.sign_evm_transfer(&transfer)?;
-        Ok(raw)
+        let gas_cost = gas_limit
+            .checked_mul(max_fee)
+            .ok_or_else(|| invalid("Ethereum gas cost exceeds the supported range"))?;
+        Ok((material.sign_evm_transfer(&transfer)?, gas_cost))
     }
 
     /// Builds and signs a native-coin transfer from the treasury to a

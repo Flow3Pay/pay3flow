@@ -318,7 +318,7 @@ An Intents top-up that remains pending for two hours becomes `stalled` and
 continues to block another top-up on that chain; the timeout is an operator
 review cutoff, not proof the swap cannot settle.
 
-- EVM uses the configured native reserve and waits for finalized receipts.
+- EVM funds the greater of the configured reserve and the signed transfer's gas limit multiplied by its fee cap. The worker waits for finalized receipts.
 - NEAR adds the token contract's current NEP-145 registration minimum and
   batches any required registration with the transfer. Reconcile an unknown
   transaction by its stored hash and signer.

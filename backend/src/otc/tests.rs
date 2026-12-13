@@ -147,9 +147,10 @@ async fn evm_fee_estimates_tolerate_independent_rpc_heads() {
         "/{node}",
         post(|Path(node): Path<usize>, Json(request): Json<Value>| async move {
             let value = match request["method"].as_str().unwrap() {
-                "eth_getBlockByNumber" => json!({"number": format!("0x{node:x}"), "baseFeePerGas": format!("0x{:x}", node * 10)}),
+                "eth_getBlockByNumber" => json!({"number": format!("0x{node:x}"), "baseFeePerGas": format!("0x{:x}", node as u64 * 100_000_000_000)}),
                 "eth_maxPriorityFeePerGas" => json!(format!("0x{:x}", node * 2)),
                 "eth_estimateGas" => json!(format!("0x{:x}", node * 21_000)),
+                "eth_chainId" | "eth_getTransactionCount" => json!("0x1"),
                 _ => panic!("unexpected RPC call {request}"),
             };
             Json(json!({"jsonrpc": "2.0", "id": request["id"], "result": value}))
@@ -164,7 +165,7 @@ async fn evm_fee_estimates_tolerate_independent_rpc_heads() {
         chain_id: 1,
         usdt: service.cfg.usdt_wallet.clone(),
     };
-    assert_eq!(service.evm_base_fee(&net).await.unwrap(), 20);
+    assert_eq!(service.evm_base_fee(&net).await.unwrap(), 200_000_000_000);
     assert_eq!(service.evm_max_priority_fee(&net).await.unwrap(), 4);
     assert_eq!(
         service
@@ -173,6 +174,21 @@ async fn evm_fee_estimates_tolerate_independent_rpc_heads() {
             .unwrap(),
         42_000
     );
+    let material =
+        super::temp_wallet::WalletMaterial::generate(super::temp_wallet::Chain::Ethereum).unwrap();
+    let (signed, gas_cost) = service
+        .evm_sign_temp_token_transfer(
+            &material,
+            &net,
+            &net.usdt,
+            &format!("0x{}", "f".repeat(40)),
+            1_000_000,
+        )
+        .await
+        .unwrap();
+    assert!(!signed.is_empty());
+    assert_eq!(gas_cost, 52_500 * 400_000_000_004);
+    assert!(gas_cost > amount::units(&service.cfg.temp_gas_reserve, 18).unwrap());
     task.abort();
 }
 
