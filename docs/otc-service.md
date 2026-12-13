@@ -320,8 +320,11 @@ reference on the same attempt. Acceptance stores the source network and exact
 asset ID the taker picked (`payer_network`/`payer_asset_id`), validated against
 the deal stablecoin and an executor-capable network. For a booked custody
 deposit, **Send directly** starts the payment on the booked network even when
-the route catalog is unavailable. For Sell orders on NEAR, Solana, and TON,
-the first direct payment binds the connected wallet as the stablecoin payer.
+the route catalog is unavailable. The deal dialog yields to wallet connection
+and signing prompts, then returns to the same deal. Cancelling the wallet
+connection leaves the payment available to retry. For Sell orders on NEAR,
+Solana, and TON, the first direct payment binds the connected wallet as the
+stablecoin payer.
 Older clients that accept without naming a source keep the Ethereum default.
 Retrying transfer preparation with the same idempotency key returns the saved
 instructions and current attempt state.

@@ -158,6 +158,23 @@ for (const [network, label] of [["near", "NEAR"], ["solana", "Solana"], ["ton", 
   });
 }
 
+test("a direct NEAR payment lets a disconnected payer use and dismiss the wallet selector", async ({ page }, testInfo) => {
+  const { calls } = await setup(page, { takerEver: "2", takerUsdt: "500", custodyNetwork: "near", offerNetwork: "near" });
+  const modal = page.getByTestId("otc-p2p-modal");
+  const send = modal.getByRole("button", { name: "Send directly", exact: true });
+  await send.click();
+
+  const selector = page.locator("#near-wallet-selector-modal .nws-modal-wrapper.open");
+  await expect(selector).toBeVisible({ timeout: 15_000 });
+  await page.screenshot({ path: testInfo.outputPath("near-wallet-selector.png"), animations: "disabled" });
+  await selector.locator(".close-button").click({ timeout: 5_000 });
+  await expect(selector).toHaveCount(0);
+  await expect(send).toBeVisible();
+  await expect(send).toBeEnabled();
+  await expect(modal.getByRole("alert")).toHaveText("NEAR wallet connection was cancelled");
+  expect(calls.filter(call => call.path === "/p2p/trades/deal-1/prepare")).toHaveLength(0);
+});
+
 test("one direct NEAR payment click prepares the deposit, signs once and submits its reference", async ({ page }) => {
   await page.addInitScript(() => { Reflect.set(window, "nearPaymentSignatures", 0); });
   await page.route(/\/node_modules\/\.vite\/deps\/@near-wallet-selector_core\.js(?:\?|$)/, route => route.fulfill({

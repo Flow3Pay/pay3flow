@@ -38,6 +38,7 @@
   let deals: P2pDeal[] = [];
   let selectedId = "";
   let busy = false;
+  let walletInteraction = false;
   let error = "";
   let loadedActor = "";
   let configReady = false;
@@ -369,7 +370,7 @@
 
   async function present() {
     await tick();
-    if (dialog && !dialog.open) {
+    if (dialog && !dialog.open && !walletInteraction) {
       unlockPageScroll?.();
       unlockPageScroll = lockPageScroll();
       dialog.showModal();
@@ -377,6 +378,27 @@
         chatWasOpen = false;
         chatOpen = true;
         void chatModal?.openChat(deal, session);
+      }
+    }
+  }
+
+  async function withWalletInteraction<T>(work: () => Promise<T>): Promise<T> {
+    const activeDialog = dialog;
+    if (!activeDialog?.open) return work();
+    const activeDealId = selectedId;
+    const activeToken = session?.token;
+    // Wallet SDKs can mount their own prompts beside the native deal dialog.
+    // Closing it releases the browser's modal layer while the prompt is active.
+    walletInteraction = true;
+    activeDialog.close();
+    unlockPageScroll?.();
+    unlockPageScroll = undefined;
+    try {
+      return await work();
+    } finally {
+      walletInteraction = false;
+      if (activeDialog.isConnected && dialog === activeDialog && selectedId === activeDealId && session?.token === activeToken) {
+        await present();
       }
     }
   }
@@ -531,6 +553,7 @@
   }
 
   export async function openDeal(id: string, paymentSource?: string) {
+    if (walletInteraction) return;
     if (paymentSource) preferredSources[id] = paymentSource;
     dismissed.delete(id);
     saveDismissed(session?.actor || "");
@@ -544,7 +567,7 @@
   }
 
   export async function openActive() {
-    if (!session || !config?.p2p_available) return;
+    if (walletInteraction || !session || !config?.p2p_available) return;
     autoOpen = true;
     await refresh();
     const active = deals.filter(p2pActive);
@@ -590,7 +613,7 @@
   async function paymentSourceAddress(current: P2pDeal): Promise<string | undefined> {
     const network = paymentNetwork(current);
     if (network !== "near" && network !== "solana" && network !== "ton") return;
-    const connected = await connectWallet(walletNetwork(network, otcP2pNetwork()));
+    const connected = await withWalletInteraction(() => connectWallet(walletNetwork(network, otcP2pNetwork())));
     return connected.address;
   }
 
@@ -625,7 +648,7 @@
       await request(attempt.instructions.submit_path || `/attempts/${attempt.id}/reference`, token, { reference: original });
       return;
     }
-    await sendAttempt(token, attempt);
+    await withWalletInteraction(() => sendAttempt(token, attempt));
   }
 
   async function prepareFee() {
@@ -668,7 +691,7 @@
       if (original) {
         await request(attempt.instructions.submit_path || `/attempts/${attempt.id}/reference`, owner.token, { reference: original });
       } else {
-        await sendAttempt(owner.token, attempt);
+        await withWalletInteraction(() => sendAttempt(owner.token, attempt));
       }
     });
   }
@@ -746,7 +769,7 @@
         return;
       }
       if (!source) return;
-      const connected = await connectWallet(walletNetwork(source.network, otcP2pNetwork()));
+      const connected = await withWalletInteraction(() => connectWallet(walletNetwork(source.network, otcP2pNetwork())));
       const storageKey = `pay3flow.otc.quote-key.${current.id}`;
       const quoteKey = sessionStorage.getItem(storageKey) || crypto.randomUUID();
       sessionStorage.setItem(storageKey, quoteKey);
