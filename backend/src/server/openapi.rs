@@ -1794,7 +1794,7 @@ fn request_schema(path: &str, method: &str) -> Value {
             "usdt_amount":{"type":"string"},
             "usdt_address":{"type":"string"},
             "stablecoin_network":{"type":"string","default":"ethereum"},
-            "stablecoin_asset_id":{"type":["string","null"]}
+            "stablecoin_asset_id":{"type":"string","nullable":true}
         }});
     }
     if path == "/api/otc/p2p/trades/{id}/prepare" && method == "post" {
