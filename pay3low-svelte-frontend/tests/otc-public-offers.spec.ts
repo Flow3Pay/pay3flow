@@ -116,8 +116,8 @@ async function setConnectedWallet(page: Page, family: "evm" | "near", address: s
   }, { family, address });
 }
 async function useCustomPrice(page: Page, price?: string) {
-  const market = page.getByRole("checkbox", { name: "Market price", exact: true });
-  if (await market.isChecked()) await market.uncheck();
+  const market = page.getByRole("button", { name: "Market price", exact: true });
+  if ((await market.getAttribute("aria-pressed")) === "true") await market.click();
   await expect(page.getByTestId("otc-offer-price")).toHaveJSProperty("readOnly", false);
   if (price !== undefined) await page.getByTestId("otc-offer-price").fill(price);
 }
@@ -283,6 +283,8 @@ test("publication opens the searchable Ethereum wallet picker and uses the selec
   await connect.click();
   const picker = page.getByRole("dialog", { name: "Connector selection" });
   await expect(picker.getByRole("button", { name: "Connect with MetaMask" })).toBeVisible();
+  const search = picker.getByRole("searchbox", { name: "Search wallets" });
+  await expect(search).toBeFocused();
   if (process.env.PUBLIC_REOWN_PROJECT_ID?.trim()) {
     await expect(picker.getByRole("button", { name: "Connect with WalletConnect" })).toBeVisible();
   }
@@ -290,7 +292,6 @@ test("publication opens the searchable Ethereum wallet picker and uses the selec
   await expect(picker).not.toBeVisible();
   expect(calls.filter(call => call.method === "POST" && call.path === "/offers")).toHaveLength(0);
   await connect.click();
-  const search = picker.getByRole("searchbox", { name: "Search wallets" });
   await search.fill("trust");
   await expect(picker.getByRole("button", { name: "Connect with MetaMask" })).toHaveCount(0);
   await picker.getByRole("button", { name: "Connect with Trust Wallet" }).click();
