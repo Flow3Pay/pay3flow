@@ -57,12 +57,29 @@ const NOTE_ERROR: &str = "UPDATE otc_temp_settlements SET attempts=attempts+1,la
 /// worker cannot wedge a deal forever.
 const CLAIM_GAS: &str = "INSERT INTO otc_temp_gas(trade_id,role,address,state) VALUES($1,$2,$3,'claim') ON CONFLICT(trade_id,role) DO UPDATE SET state='claim',address=EXCLUDED.address,updated_at=now() WHERE otc_temp_gas.state='pending' OR (otc_temp_gas.state='claim' AND otc_temp_gas.updated_at<now()-interval '2 minutes')";
 /// A retry after an ambiguous RPC response replays exactly these bytes.
-const SET_GAS_SIGNED: &str = "UPDATE otc_temp_gas SET state='submitted',reference=$3,signed_transaction=$4,submitted_at=now(),last_error=NULL,updated_at=now() WHERE trade_id=$1 AND role=$2 AND state='claim'";
+const SET_GAS_SIGNED: &str = "UPDATE otc_temp_gas SET state='submitted',reference=$3,signed_transaction=$4,chain=$5,sender=$6,submitted_at=now(),last_polled_at=NULL,last_error=NULL,updated_at=now() WHERE trade_id=$1 AND role=$2 AND state='claim'";
 const COMPLETE_GAS: &str = "UPDATE otc_temp_gas SET state='pending',reference=NULL,signed_transaction=NULL,submitted_at=NULL,attempts=0,last_error=NULL,updated_at=now() WHERE trade_id=$1 AND role=$2 AND state='submitted' AND reference=$3";
 const NOTE_GAS_ERROR: &str = "UPDATE otc_temp_gas SET attempts=attempts+1,state=CASE WHEN attempts+1>=10 THEN 'failed' ELSE 'pending' END,reference=NULL,signed_transaction=NULL,submitted_at=NULL,last_error=$4,updated_at=now() WHERE trade_id=$1 AND role=$2 AND ((state='claim' AND $3::text IS NULL) OR (state='submitted' AND reference=$3))";
 const NOTE_GAS_BROADCAST_ERROR: &str = "UPDATE otc_temp_gas SET last_error=$4,updated_at=now() WHERE trade_id=$1 AND role=$2 AND state='submitted' AND reference=$3";
-const GAS_FUNDING: &str = "SELECT state,reference,signed_transaction,COALESCE(submitted_at<now()-interval '30 minutes',false) FROM otc_temp_gas WHERE trade_id=$1 AND role=$2";
-const PENDING_TREASURY_SEND: &str = "SELECT EXISTS(SELECT 1 FROM otc_temp_gas g JOIN otc_temp_wallets w ON w.address=g.address WHERE w.chain=$1 AND g.state='submitted') OR EXISTS(SELECT 1 FROM otc_temp_gas_topups WHERE chain=$1 AND state='submitted')";
+const GAS_FUNDING_STATE: &str = "SELECT state FROM otc_temp_gas WHERE trade_id=$1 AND role=$2";
+const PENDING_TREASURY_SEND: &str = "SELECT EXISTS(SELECT 1 FROM otc_temp_gas g WHERE g.state='submitted' AND (g.chain=$1 OR (g.chain IS NULL AND EXISTS(SELECT 1 FROM otc_temp_wallets w WHERE w.address=g.address AND w.chain=$1)))) OR EXISTS(SELECT 1 FROM otc_temp_gas_topups WHERE chain=$1 AND state='submitted')";
+// Older envelopes can recover their chain from the wallet that received the gas.
+const GAS_TO_RECONCILE: &str = "
+    WITH due AS (
+        SELECT trade_id,role FROM otc_temp_gas WHERE state='submitted'
+        ORDER BY last_polled_at NULLS FIRST,submitted_at LIMIT 20
+    ), polled AS (
+        UPDATE otc_temp_gas g SET last_polled_at=now()
+        FROM due WHERE g.trade_id=due.trade_id AND g.role=due.role RETURNING g.*
+    )
+    SELECT g.trade_id,g.role,g.reference,g.signed_transaction,g.sender,
+           COALESCE(g.submitted_at<now()-interval '30 minutes',false),
+           COALESCE(g.chain,w.chain)
+    FROM polled g
+    LEFT JOIN LATERAL (
+        SELECT chain FROM otc_temp_wallets WHERE g.chain IS NULL AND address=g.address
+        ORDER BY (trade_id IS NOT DISTINCT FROM g.trade_id AND role=g.role) DESC, id LIMIT 1
+    ) w ON true";
 /// EVER is forwarded to the buyer once both deposits are verified. The USD
 /// payout then waits for `ever_state='paid'`; the buyer receives the asset
 /// before the seller's withheld stablecoin is released.
@@ -618,27 +635,44 @@ pub(crate) async fn claim_gas(
         == 1)
 }
 
-pub(crate) struct GasFunding {
-    pub state: String,
+pub(crate) struct SubmittedGas {
+    pub trade_id: Uuid,
+    pub role: String,
     pub reference: Option<String>,
     pub signed: Option<Vec<u8>>,
+    pub sender: Option<String>,
     pub overdue: bool,
+    pub chain: Option<String>,
 }
 
-pub(crate) async fn gas_funding(
+pub(crate) async fn gas_funding_state(
     client: &(impl GenericClient + Sync),
     trade_id: &Uuid,
     role: &str,
-) -> Result<Option<GasFunding>> {
+) -> Result<Option<String>> {
     Ok(client
-        .query_opt(GAS_FUNDING, &[trade_id, &role])
+        .query_opt(GAS_FUNDING_STATE, &[trade_id, &role])
         .await?
-        .map(|row| GasFunding {
-            state: row.get(0),
-            reference: row.get(1),
-            signed: row.get(2),
-            overdue: row.get(3),
-        }))
+        .map(|row| row.get(0)))
+}
+
+pub(crate) async fn gas_to_reconcile(
+    client: &(impl GenericClient + Sync),
+) -> Result<Vec<SubmittedGas>> {
+    Ok(client
+        .query(GAS_TO_RECONCILE, &[])
+        .await?
+        .into_iter()
+        .map(|row| SubmittedGas {
+            trade_id: row.get(0),
+            role: row.get(1),
+            reference: row.get(2),
+            signed: row.get(3),
+            sender: row.get(4),
+            overdue: row.get(5),
+            chain: row.get(6),
+        })
+        .collect())
 }
 
 pub(crate) async fn set_gas_signed(
@@ -647,9 +681,14 @@ pub(crate) async fn set_gas_signed(
     role: &str,
     reference: &str,
     signed: &[u8],
+    chain: &str,
+    sender: &str,
 ) -> Result<bool> {
     Ok(client
-        .execute(SET_GAS_SIGNED, &[trade_id, &role, &reference, &signed])
+        .execute(
+            SET_GAS_SIGNED,
+            &[trade_id, &role, &reference, &signed, &chain, &sender],
+        )
         .await?
         == 1)
 }

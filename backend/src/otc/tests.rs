@@ -2056,7 +2056,7 @@ async fn p2p_publication_rejects_a_testnet_even_when_the_desk_keeps_mainnet() {
 #[tokio::test]
 #[ignore = "requires OTC_TEST_DATABASE_URL; run cargo test otc::tests -- --include-ignored"]
 async fn stalled_custody_and_failed_gas_funding_page_the_operator() {
-    let (service, task, _) = fixture().await;
+    let (mut service, task, _) = fixture().await;
     let client = service.pool.get().await.unwrap();
     let offer = Uuid::new_v4();
     let trade = Uuid::new_v4();
@@ -2098,6 +2098,7 @@ async fn stalled_custody_and_failed_gas_funding_page_the_operator() {
     // The next operation may need a fresh shortfall after spending that gas.
     use super::repo::temp_wallets as wallets;
     let address = format!("0x{}", "b".repeat(40));
+    let sender = format!("0x{}", "d".repeat(40));
     client
         .execute("DELETE FROM otc_temp_gas WHERE trade_id=$1", &[&trade])
         .await
@@ -2105,11 +2106,17 @@ async fn stalled_custody_and_failed_gas_funding_page_the_operator() {
     assert!(wallets::claim_gas(&client, &trade, "usd", &address)
         .await
         .unwrap());
-    assert!(
-        wallets::set_gas_signed(&client, &trade, "usd", "first", &[1, 2, 3])
-            .await
-            .unwrap()
-    );
+    assert!(wallets::set_gas_signed(
+        &client,
+        &trade,
+        "usd",
+        "first",
+        &[1, 2, 3],
+        "ethereum",
+        &sender,
+    )
+    .await
+    .unwrap());
     assert!(wallets::pending_treasury_send(&client, "ethereum")
         .await
         .unwrap());
@@ -2119,10 +2126,14 @@ async fn stalled_custody_and_failed_gas_funding_page_the_operator() {
     wallets::complete_gas(&client, &trade, "usd", "different")
         .await
         .unwrap();
-    let stored = wallets::gas_funding(&client, &trade, "usd")
+    let stored = wallets::gas_to_reconcile(&client)
         .await
         .unwrap()
+        .pop()
         .unwrap();
+    assert_eq!(stored.trade_id, trade);
+    assert_eq!(stored.chain.as_deref(), Some("ethereum"));
+    assert_eq!(stored.sender.as_deref(), Some(sender.as_str()));
     assert_eq!(stored.reference.as_deref(), Some("first"));
     assert_eq!(stored.signed.as_deref(), Some(&[1, 2, 3][..]));
     client
@@ -2133,9 +2144,10 @@ async fn stalled_custody_and_failed_gas_funding_page_the_operator() {
         .await
         .unwrap();
     assert!(
-        wallets::gas_funding(&client, &trade, "usd")
+        wallets::gas_to_reconcile(&client)
             .await
             .unwrap()
+            .pop()
             .unwrap()
             .overdue
     );
@@ -2146,26 +2158,60 @@ async fn stalled_custody_and_failed_gas_funding_page_the_operator() {
             .len(),
         1
     );
-    wallets::complete_gas(&client, &trade, "usd", "first")
-        .await
-        .unwrap();
-    let stored = wallets::gas_funding(&client, &trade, "usd")
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(stored.state, "pending");
-    assert_eq!(stored.signed, None);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    Arc::make_mut(&mut service.cfg).p2p_ethereum_rpc =
+        vec![format!("{endpoint}/first"), format!("{endpoint}/second")];
+    let rpc = tokio::spawn(async move {
+        let app = axum::Router::new().route(
+            "/{node}",
+            axum::routing::post(|axum::Json(body): axum::Json<Value>| async move {
+                let result = match body["method"].as_str().unwrap() {
+                    "eth_getTransactionReceipt" => {
+                        assert_eq!(body["params"], json!(["first"]));
+                        json!({
+                            "transactionHash": "first", "blockHash": "block",
+                            "blockNumber": "0x10", "status": "0x1",
+                        })
+                    }
+                    "eth_getBlockByNumber" => {
+                        assert_eq!(body["params"], json!(["finalized", false]));
+                        json!({"number": "0x11"})
+                    }
+                    _ => panic!("unexpected RPC call {body}"),
+                };
+                axum::Json(json!({"jsonrpc": "2.0", "id": body["id"], "result": result}))
+            }),
+        );
+        axum::serve(listener, app).await.unwrap();
+    });
+    service.reconcile_submitted_gas().await.unwrap();
+    rpc.abort();
+    assert_eq!(
+        wallets::gas_funding_state(&client, &trade, "usd")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("pending")
+    );
+    assert!(wallets::gas_to_reconcile(&client).await.unwrap().is_empty());
     assert!(!wallets::pending_treasury_send(&client, "ethereum")
         .await
         .unwrap());
     assert!(wallets::claim_gas(&client, &trade, "usd", &address)
         .await
         .unwrap());
-    assert!(
-        wallets::set_gas_signed(&client, &trade, "usd", "second", &[4, 5])
-            .await
-            .unwrap()
-    );
+    assert!(wallets::set_gas_signed(
+        &client,
+        &trade,
+        "usd",
+        "second",
+        &[4, 5],
+        "ethereum",
+        &sender,
+    )
+    .await
+    .unwrap());
 
     // Intents deposits keep their original memo, quote and signature through
     // output retries. The durable delivery step can complete independently.

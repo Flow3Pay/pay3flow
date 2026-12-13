@@ -138,7 +138,9 @@ Claims that stop before an envelope is stored can recover after two minutes.
 
 Check the network's permanent treasury balance and the `otc_temp_gas` row for
 the wallet role. Replenish the treasury if needed. If a signed transfer is
-already submitted, reconcile its reference before any manual transfer.
+already submitted, reconcile its reference before any manual transfer. The
+worker continues checking submitted gas transfers after a settlement stalls
+and clears the treasury's pending transfer when the chain confirms it.
 
 ### 4.2 `awaiting_payment` with a funded balance but repeated errors
 
