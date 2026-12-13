@@ -108,7 +108,7 @@ test("a taker without USDT is warned before accepting and cannot book an unpayab
   const warning = dialog.getByTestId("otc-accept-shortfall");
   await expect(warning).toContainText("Not enough USDT");
   await expect(warning).toContainText("0 USDT available on Ethereum");
-  await expect(warning).toContainText("9.7 USDT needed");
+  await expect(warning).toContainText("10.3 USDT needed");
   await expect(dialog.getByTestId("otc-accept-offer")).toBeDisabled();
 });
 
@@ -117,8 +117,9 @@ test("accepting an offer opens the deal window for the taker", async ({ page }) 
   const dialog = await openOffer(page);
   await expect(dialog.getByTestId("otc-accept-shortfall")).toHaveCount(0);
   await dialog.getByTestId("otc-accept-offer").click();
-  await expect(page.getByTestId("otc-p2p-deal-id")).toContainText("deal-1");
-  await expect(page.getByTestId("otc-p2p-deal-id")).toBeVisible();
+  const dealId = page.getByTestId("otc-p2p-deal-id").getByRole("button", { name: "Copy deal ID" });
+  await expect(dealId).toBeVisible();
+  await expect(dealId).toHaveAttribute("title", "deal-1");
   expect(f.calls.find(call => call.path === "/offers/offer-foreign/accept")?.body).toEqual({ taker_ever: ever });
   await expect(page.getByTestId("otc-error")).toHaveCount(0);
 });
