@@ -20,9 +20,9 @@ recipient or to `usd_out` according to the booked delivery preference.
 When both sides use temporary wallets, the worker verifies the EVER deposit
 and forwards the booked EVER amount before releasing the USD payout. The
 treasury funds native gas and receives the stablecoin fee after customer
-delivery. Configure that address as the chain's fee recipient. A deal that expires or is cancelled
-before a payout was signed can move through `refund_submitted` to `refunded`
-once the worker has returned the deposit to `usdt_payer`.
+delivery. Configure that address as the chain's fee recipient. A deal that
+expires or is cancelled before a payout was signed can move through
+`refund_submitted` to `refunded` once the worker returns the deposit to `usdt_payer`.
 
 A settlement that stops moving pages the operator without any scrape. The
 worker's alert tick raises a P1 incident for a live payout or unresolved
@@ -66,11 +66,10 @@ Do not enable the flag until every item holds on the target deployment:
   EVM networks). Keep each permanent `treasury` funded with native gas.
 - `near_intents` is configured for every cross-network deal; without it Accept
   does not create a temporary wallet for that route.
-- `temp_gas_reserve` (default `0.0005`) is below the native gas held by each
-  treasury. The treasury must have two such reserves available: one to fund
-  the deal wallet and one to submit its own transfer.
+- Keep twice the chain-specific native gas reserve on each treasury to fund
+  a deal wallet and cover the treasury's own transfer. See §7.1 for thresholds.
 - For EVM treasury auto-replenishment, maintain a stablecoin balance and
-  configure the NEAR Intents provider and USD gas thresholds (§7.2).
+  configure the NEAR Intents provider and native gas thresholds (§7.2).
 - `SECRETS_KEY` is stable. Rotating it breaks decryption of every active row
   (see §6).
 - Demo and live databases are separate; never point a demo worker at live rows.
@@ -260,10 +259,9 @@ value. There is no re-encryption job yet, so:
 
 ## 7. Treasury and gas
 
-The worker provisions one permanent `treasury` wallet per supported EVM network
-with configured temp-wallet RPCs. Same-network payouts are always sent from
-that treasury rather than the funded temporary address. The treasury uses the
-same per-row encryption and is never recycled or deleted:
+The worker provisions one permanent `treasury` wallet per configured custody
+network. The funded temporary wallet sends the stablecoin payout. The treasury
+funds native gas and receives the fee. Its encrypted row is permanent.
 
 ```sql
 SELECT chain, address, status FROM otc_temp_wallets
@@ -272,18 +270,19 @@ WHERE role = 'treasury' ORDER BY chain;
 
 ### 7.1 Starting capital requirements
 
-Before enabling `OTC_TEMP_WALLETS=1` on any network, fund each treasury with:
+Before enabling `OTC_TEMP_WALLETS=1`, fund each treasury with native gas.
 
-| Network | Minimum stablecoin | Minimum native gas | Recommended initial gas |
-| --- | --- | --- | --- |
-| Ethereum | ≥ 1× expected deal net (≥ $30) | ≥ 0.01 ETH | 0.05 ETH |
-| Polygon | ≥ $30 USDC/USDT | ≥ 1 MATIC | 5 MATIC |
-| Avalanche C | ≥ $30 USDC/USDT | ≥ 0.05 AVAX | 0.2 AVAX |
+| Network | Minimum treasury balance checked at acceptance |
+| --- | --- |
+| Configured EVM | Twice `temp_gas_reserve` in the chain's native currency (0.0006 by default) |
+| Solana | Twice the greater of 0.003 SOL and the live account rent, ATA rent and fee buffer combined |
+| NEAR | 0.006 NEAR |
+| TON | 1 TON |
 
-These are hard minimums. Accept will return 409 and block deal creation if
-the stablecoin or native balance is below the preflight threshold. Add rows
-for new networks as they are enabled, keeping at least five deals worth of
-gas at current market rates.
+If the native balance is below the threshold, Accept returns HTTP 409. Maintain
+headroom for current fees and NEAR token storage costs. The stablecoin deposit
+covers the customer payout. A separate treasury USDT balance can fund the
+optional EVM gas auto-swap.
 
 ### 7.2 Replenishing gas
 
@@ -341,8 +340,9 @@ releasing that treasury for a new send. Operators maintain the native treasury
 balances on NEAR, Solana and TON. EVM can replenish its treasury through
 configured Intents auto-swaps.
 
-**When to top up:** when `pay3flow_otc_treasury_native_balance_usd` drops below
-$5 on any configured chain, top up before the $1 hard-block is reached.
+Check `GET /api/otc/p2p/assets`, under `custody.readiness.networks`, for each
+treasury's native balance, required balance and `treasury_gas_ready` status.
+Replenish gas before the balance reaches the acceptance threshold.
 
 **How to top up manually:**
 1. Check the treasury address for each chain:
@@ -355,35 +355,17 @@ $5 on any configured chain, top up before the $1 hard-block is reached.
 3. Record the top-up transaction in the ops log with the trade-id if it
    unblocked a specific deal.
 
-**Treasury auto-swap:** the worker can request a NEAR Intents quote to convert
-treasury USDT into EVM native gas when the configured low threshold is reached.
-This auto-swap currently applies to EVM treasuries only. Operators must
-manually replenish NEAR, Solana and TON treasuries. See
-`OTC_TEMP_MULTICHAIN_WALLETS.md §8.1` for the intended behavior.
+For configured EVM treasuries, `temp_gas_low_threshold` triggers the Intents
+auto-swap and `temp_gas_target` sets how much native currency to buy. Both
+settings use the chain's native currency.
 
-Add the following alert to your Prometheus config alongside the existing
-custody alerts:
-
-```yaml
-- alert: OtcTreasuryGasLow
-  expr: pay3flow_otc_treasury_native_balance_usd < 5
-  for: 2m
-  labels:
-    severity: warning
-- alert: OtcTreasuryGasCritical
-  expr: pay3flow_otc_treasury_native_balance_usd < 1
-  for: 1m
-  labels:
-    severity: page
-```
-
-## 7.1 EVER temporary leg
+### 7.3 EVER temporary leg
 
 When Accept reserved an `ever` row, the payout handoff sends the EVER payer to
-`temp_ever` instead of `ever_payee`. After the USD settlement reaches `settled`
-or `fee_retained` and the payer's deposit attempt is `verified`, the worker
-forwards the booked `ever_units` to `ever_payee` and completes the deal. State
-is on the settlement row:
+`temp_ever`. Once both deposit attempts are verified, the worker forwards the
+booked `ever_units` to `ever_payee`. Confirmation sets `ever_state` to `paid`
+and unlocks the stablecoin payout. Legacy rows may already have settled the
+stablecoin leg. The settlement row records the EVER forward.
 
 ```sql
 SELECT trade_id, ever_state, ever_reference, ever_attempts, ever_error
@@ -393,11 +375,10 @@ FROM otc_temp_settlements WHERE ever_state IS NOT NULL ORDER BY updated_at DESC;
 `ever_state = 'pending'` with "not funded enough" means the temp holds less than
 `ever_units + p2p_ever_fee_reserve` (the buffer the payout handoff adds); top it
 up and the next tick retries.
-`submitted` means the signed external message was accepted; the worker polls
-`transactions(in_msg: reference)` until it is included. `failed` means the
-message aborted or 60 attempts elapsed; inspect the temp address and the
-`ever_reference` message. The USD side is already final at this point, so treat
-an EVER failure as a P1 and do not reopen the USD leg.
+`submitted` means the signed external message is saved. The worker polls
+`transactions(in_msg: reference)` until it is included. If the message aborts
+or the attempt limit is reached, state becomes `failed`. Inspect the temporary
+address, the `ever_reference` message and the stablecoin settlement state.
 
 ## 8. Evidence to collect for an incident
 
@@ -441,19 +422,16 @@ view of the same flow described technically in
 3. Backend generates temp wallets and shows deposit addresses to both parties.
 4. Both parties fund their respective temp wallets. The backend watches both
    chains independently; neither party has to wait for the other before sending.
-5. **Gate:** stablecoin is not forwarded until `temp_ever` is confirmed funded.
-   If the EVER seller never sends, the stablecoin remains on the temp and
-   expires back to the buyer when the deal times out.
-6. Once both temps are funded, the backend settles:
-   - Same network: pays stablecoin net from treasury to the EVER seller's main
-     wallet; withholds buyer's deposit on the temp.
-   - Cross-network: routes stablecoin through NEAR Intents from `temp_usd_in`
-     to `temp_usd_out`, then forwards to the EVER seller's main wallet.
-7. After stablecoin is confirmed, backend forwards EVER from `temp_ever` to the
-   EVER buyer's main Everscale wallet.
-8. Both temps are recycled or swept. Deal is `completed`.
+5. Once both deposits are confirmed, the worker forwards EVER from `temp_ever`
+   to the buyer's main Everscale wallet. A stablecoin deposit can be refunded if
+   the EVER deposit never arrives and the deal expires before a payout is signed.
+6. After confirming the EVER delivery, the worker releases the stablecoin.
+   On the same network, the funded USD wallet pays the seller directly. Across
+   networks, NEAR Intents pays the booked recipient or the booked `usd_out`
+   wallet, which then forwards the net to the seller.
+7. Final customer delivery completes the deal. The worker sweeps the stablecoin
+   fee and retires or recycles the temporary addresses.
 
-**What users never do:**
-- Pay gas for temp-wallet hops. All intermediate gas comes from the platform
-  treasury.
-- Interact with Intents directly. The backend signs and submits on their behalf.
+The treasury provides native gas for temporary stablecoin wallets. The EVER
+deposit includes the network fee reserve for its onward transfer. The backend
+signs the Intents deposit from the temporary stablecoin wallet.
