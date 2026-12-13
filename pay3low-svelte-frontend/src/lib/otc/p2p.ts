@@ -9,20 +9,6 @@ const directNetworks = new Set([
   "polygon-pos", "avalanche-c", "arbitrum-one", "base", "sei",
   "ton", "solana", "near",
 ]);
-const evmDirectNetworks = new Set([
-  "ethereum", "optimism", "bnb-smart-chain", "gnosis",
-  "polygon-pos", "avalanche-c", "arbitrum-one", "base", "sei",
-]);
-
-/**
- * A sell offer books the taker's Ethereum wallet as `usdt_payer`; that address
- * is only a valid sender on EVM networks. On a non-EVM receiving network the
- * taker must use the routed payment flow instead of a direct transfer.
- */
-export function p2pDirectDirectionAllowed(direction: "buy" | "sell", network: string): boolean {
-  return directNetworks.has(network)
-    && (direction === "buy" || evmDirectNetworks.has(network));
-}
 
 export function p2pCompatibleSources<T extends { asset: string; destination_asset_ids: string[] }>(
   sources: T[],
@@ -45,12 +31,9 @@ export interface P2pSourceAsset {
 /**
  * Pick the payment network a deal modal opens on.
  *
- * Only the sources that can actually be routed to the destination token are
- * considered: the same-network source of a non-EVM destination is not a route
- * and must never become the default, otherwise the payer lands on a disabled
- * direct-transfer button. The source the payer chose when accepting the offer
- * wins, then the source booked with the deal. The destination network itself is
- * only a last resort before the first compatible source.
+ * The catalog lists compatible sources for the exact destination token. The
+ * source chosen at acceptance wins, followed by the booked source, the
+ * destination network, and the first compatible source.
  */
 export function p2pDefaultSourceAsset(
   deal: Pick<P2pDeal, "id" | "terms">,

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  p2pAction, p2pActive, p2pBothConfirmed, p2pCompatibleSources, p2pDefaultSourceAsset, p2pDirectAssetMatch, p2pDirectDirectionAllowed, p2pKind, p2pLegActive, p2pLegAsset, p2pLegDone,
+  p2pAction, p2pActive, p2pBothConfirmed, p2pCompatibleSources, p2pDefaultSourceAsset, p2pDirectAssetMatch, p2pKind, p2pLegActive, p2pLegAsset, p2pLegDone,
   p2pFeeStatus, p2pFormatUnits, p2pLegFailed, p2pOpenAttempt, p2pOverdue, p2pShortAddress, p2pStatus, p2pViewerLegs,
   type P2pDeal,
 } from "../src/lib/otc/p2p.ts";
@@ -31,7 +31,7 @@ test("payment networks are restricted to routes for the exact destination token"
       true,
     );
   }
-  for (const network of ["sei", "ton", "solana"]) {
+  for (const network of ["sei", "ton", "solana", "near"]) {
     const asset = `USDT@${network}`;
     assert.equal(
       p2pDirectAssetMatch(
@@ -48,12 +48,6 @@ test("payment networks are restricted to routes for the exact destination token"
     { ...sources[0], asset: "USDT@tron", asset_id: "tron-usdt" },
     "USDT@tron", "tron-usdt", "tron",
   ), false);
-  assert.equal(p2pDirectDirectionAllowed("buy", "tron"), false);
-  for (const network of ["ton", "solana", "near"]) {
-    assert.equal(p2pDirectDirectionAllowed("buy", network), true);
-    assert.equal(p2pDirectDirectionAllowed("sell", network), false);
-  }
-  assert.equal(p2pDirectDirectionAllowed("sell", "base"), true);
 });
 
 function deal(overrides: Partial<P2pDeal> = {}): P2pDeal {

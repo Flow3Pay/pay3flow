@@ -312,16 +312,13 @@ two hashes — the wallet reports the sending transaction, while the watcher may
 have adopted the receiving one — so a differing hash is accepted when both
 traces prove the same delivery. A hash whose transfer is already finalized as
 bounced is not immutable: the retry after a returned deposit records its own
-reference on the same attempt. Direct non-EVM payment signs
-from the booked stablecoin payer; a sell offer books the taker's Ethereum login
-wallet, so a taker paying on a non-EVM network uses the routed flow even when
-the source and destination networks match. Acceptance also stores the source
-network and exact asset ID the taker picked (`payer_network`/`payer_asset_id`,
-validated against the deal stablecoin and an executor-capable network), and the
-deal window opens on that source instead of falling back to the seller's
-receiving network, which would offer a direct transfer where only a route
-exists. Older clients that accept without naming a source keep the Ethereum
-default.
+reference on the same attempt. Acceptance stores the source network and exact
+asset ID the taker picked (`payer_network`/`payer_asset_id`), validated against
+the deal stablecoin and an executor-capable network. The custody payment
+dialog displays the booked deposit network and prepares the deposit even when
+the route catalog is unavailable. For Sell orders on NEAR, Solana, and TON,
+the first direct payment binds the connected wallet as the stablecoin payer.
+Older clients that accept without naming a source keep the Ethereum default.
 
 Routed payments settle from the provider's swap status. Current 1Click responses
 report the delivered amount in `swapDetails.amountOut` (atomic units) or

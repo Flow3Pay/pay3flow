@@ -3,7 +3,7 @@ import { expect, test, type Page } from "@playwright/test";
 const ever = `0:${"a".repeat(64)}`, eth = `0x${"b".repeat(40)}`;
 const sellerEver = `0:${"c".repeat(64)}`, sellerEth = `0x${"d".repeat(40)}`;
 
-type Fixture = { takerEver: string | null; takerUsdt: string | null; acceptError?: string; offerDirection?: "sell" | "buy"; offerNetwork?: string; sessionEver?: boolean };
+type Fixture = { takerEver: string | null; takerUsdt: string | null; acceptError?: string; offerDirection?: "sell" | "buy"; offerNetwork?: string; sessionEver?: boolean; custodyNetwork?: "near" | "solana" | "ton" };
 
 async function setup(page: Page, options: Fixture) {
   const session = {
@@ -22,7 +22,17 @@ async function setup(page: Page, options: Fixture) {
       usdt_address: sellerEth, stablecoin_network: options.offerNetwork ?? "ethereum", ethereum_chain_id: 1,
     },
   };
-  const deals: any[] = [];
+  const deals: any[] = options.custodyNetwork ? [{
+    id: "deal-1", offer_id: offer.id, state: "payment_pending", role: "taker", counterparty: offer.seller_ever,
+    my_leg: "payment", counterparty_leg: "payout", my_ever: ever, counterparty_ever: sellerEver,
+    my_confirmed: true, counterparty_confirmed: true, owner_confirmed: true, taker_confirmed: true, attempts: [],
+    terms: {
+      ...offer.terms, stablecoin_asset_id: `nep141:${offer.terms.stablecoin_network}-usdt`,
+      usdt_payer: eth, usdt_payee: sellerEth, ever_payer: sellerEver, ever_payee: ever,
+      payer_network: options.custodyNetwork, temp_wallet: { chain: options.custodyNetwork, role: "usd_in" },
+    },
+    pay_by: "2099-01-01T00:00:00Z", created_at: new Date().toISOString(),
+  }] : [];
   const calls: { path: string; method: string; body: any }[] = [];
   await page.addInitScript(({ session }) => {
     localStorage.setItem("pay3flow-locale", "en");
@@ -112,6 +122,21 @@ test("accepting an offer opens the deal window for the taker", async ({ page }) 
   expect(f.calls.find(call => call.path === "/offers/offer-foreign/accept")?.body).toEqual({ taker_ever: ever });
   await expect(page.getByTestId("otc-error")).toHaveCount(0);
 });
+
+for (const [network, label] of [["near", "NEAR"], ["solana", "Solana"], ["ton", "TON"]] as const) {
+  test(`a custody sell order can pay from the booked ${label} network without a route catalog`, async ({ page }) => {
+    await setup(page, {
+      takerEver: "2", takerUsdt: "500", custodyNetwork: network,
+      offerNetwork: network === "near" ? "near" : "ethereum",
+    });
+    const modal = page.getByTestId("otc-p2p-modal");
+    await modal.getByRole("button", { name: "Review payment" }).click();
+    const payment = modal.getByTestId("otc-payment-network-picker");
+    await expect(payment.getByText(`Payment network · ${label}`)).toBeVisible();
+    await expect(payment.getByRole("button", { name: "Send directly" })).toBeEnabled();
+    await expect(payment.getByRole("button", { name: "Select payment network" })).toHaveCount(0);
+  });
+}
 
 test("a sell offer accepts a typed EVER address when no EVER wallet is available", async ({ page }) => {
   const f = await setup(page, { takerEver: null, takerUsdt: "500", sessionEver: false });
