@@ -5,7 +5,7 @@ use super::{
     model::Direction,
     repo, wallet, Service,
 };
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -345,31 +345,14 @@ impl Service {
         let tx = client.transaction().await?;
         // Serialize idempotent replays for this account.
         repo::public_offers::lock_account(&tx, &format!("otc-offers:{actor}")).await?;
-        if let Some((id, seller_ever, body)) =
-            repo::public_offers::offer_by_key(&tx, actor, key).await?
-        {
-            if body != terms || seller_ever != seller {
+        if let Some(row) = repo::public_offers::offer_by_key(&tx, actor, key).await? {
+            if row.2 != terms || row.1 != seller {
                 return Err(Error::Conflict(
                     "publication key reused with different terms".into(),
                 ));
             }
-            let expires: DateTime<Utc> = body
-                .get("expires_at")
-                .and_then(Value::as_str)
-                .and_then(|at| at.parse().ok())
-                .unwrap_or_else(Utc::now);
-            let avatar = repo::avatar::avatar_for(&tx, "everscale", &seller_ever).await?;
-            return Ok(offer(
-                (
-                    id,
-                    seller_ever,
-                    body,
-                    "open".to_string(),
-                    Utc::now(),
-                    expires,
-                ),
-                avatar.as_deref(),
-            ));
+            let avatar = repo::avatar::avatar_for(&tx, "everscale", &row.1).await?;
+            return Ok(offer(row, avatar.as_deref()));
         }
         let row =
             repo::public_offers::insert_offer(&tx, &Uuid::new_v4(), actor, &seller, &terms, key)
@@ -659,7 +642,7 @@ mod tests {
         );
         assert_eq!(
             usdc.terms(&cfg).unwrap()["fee_policy"]["fee_units"],
-            "900000"
+            "1400000"
         );
         let mut invalid = body;
         invalid["direction"] = json!("anything");
@@ -713,9 +696,16 @@ mod tests {
             service.cancel_public_offer("other", id).await,
             Err(Error::NotFound)
         ));
+        let cancelled = service.cancel_public_offer("buyer", id).await.unwrap();
+        assert_eq!(cancelled["state"], "cancelled");
+        let mut replay = draft();
+        replay.direction = Direction::Buy;
         assert_eq!(
-            service.cancel_public_offer("buyer", id).await.unwrap()["state"],
-            "cancelled"
+            service
+                .post_public_offer("buyer", "buy-key", replay)
+                .await
+                .unwrap(),
+            cancelled
         );
         let history = service.public_offer_history().await.unwrap();
         assert_eq!(history.as_array().unwrap().len(), 1);

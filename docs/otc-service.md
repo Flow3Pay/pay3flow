@@ -43,9 +43,10 @@ not yet published. The Publish button performs the write. The returned open
 offer immediately populates the book and chart, even if the subsequent refresh
 fails. Publication also schedules a non-blocking Telegram notification with the
 offer id, author avatar, direction, EVER amount and stablecoin total; a failed
-notification never blocks or rolls back publication. Public and private refreshes update independently. A retry returning an
-already cancelled or expired offer is shown as closed, never reported as a new
-publication; another explicit review uses a new idempotency key.
+notification never blocks or rolls back publication. Public and private refreshes update independently.
+A retry with the same publication key returns the saved offer with its original
+creation and expiration times and its current status. The form shows cancelled or
+expired offers as closed. Another explicit review uses a new idempotency key.
 
 The book displays unit price, EVER quantity, total USDT and the author’s wallet.
 Sell offers sort by ascending unit price and buy offers by descending unit price,

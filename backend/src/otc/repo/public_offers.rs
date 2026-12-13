@@ -77,9 +77,18 @@ pub(crate) async fn offer_by_key(
     client: &(impl GenericClient + Sync),
     actor: &str,
     key: &str,
-) -> Result<Option<(Uuid, String, Value)>> {
+) -> Result<Option<OfferRow>> {
     let row = client.query_opt(OFFER_BY_KEY, &[&actor, &key]).await?;
-    Ok(row.map(|row| (row.get("id"), row.get("seller_ever"), row.get("body"))))
+    Ok(row.map(|row| {
+        (
+            row.get("id"),
+            row.get("seller_ever"),
+            row.get("body"),
+            row.get("state"),
+            row.get("created_at"),
+            row.get("expires_at"),
+        )
+    }))
 }
 
 /// Returns the [`OfferRow`] of the new offer.

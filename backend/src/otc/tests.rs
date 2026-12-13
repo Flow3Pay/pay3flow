@@ -28,6 +28,25 @@ fn rpc_test_service() -> Service {
     }
 }
 
+fn fixture_intents(endpoint: &str) -> crate::route_engine::NearIntentsProvider {
+    use crate::route_engine::{NearIntentsProvider, NearToken};
+
+    let provider = NearIntentsProvider::new(endpoint, None).unwrap();
+    provider.set_supported_tokens(
+        [("USDT", super::config::USDT), ("USDC", super::config::USDC)]
+            .into_iter()
+            .map(|(symbol, contract)| NearToken {
+                asset_id: format!("nep141:eth-{contract}.omft.near"),
+                blockchain: "eth".into(),
+                symbol: symbol.into(),
+                decimals: Some(6),
+                contract_address: Some(contract.into()),
+            })
+            .collect(),
+    );
+    provider
+}
+
 #[tokio::test]
 async fn ton_treasury_uses_the_wallet_method_and_confirms_the_stored_boc() {
     use super::temp_wallet::{ton, Chain, WalletMaterial};
@@ -67,7 +86,7 @@ async fn ton_treasury_uses_the_wallet_method_and_confirms_the_stored_boc() {
     let expected_owner = account.clone();
     let app = Router::new()
         .route(
-            "/v2/blockchain/accounts/{owner}/methods/seqno",
+            "/v2/blockchain/accounts/:owner/methods/seqno",
             get(move |Path(address): Path<String>| {
                 let owner = expected_owner.clone();
                 async move {
@@ -87,7 +106,7 @@ async fn ton_treasury_uses_the_wallet_method_and_confirms_the_stored_boc() {
             }),
         )
         .route(
-            "/v2/blockchain/accounts/{owner}/transactions",
+            "/v2/blockchain/accounts/:owner/transactions",
             get(move || {
                 let tx = tonapi_tx.clone();
                 async move { Json(json!({"transactions": [tx]})) }
@@ -144,7 +163,7 @@ async fn ton_treasury_uses_the_wallet_method_and_confirms_the_stored_boc() {
 async fn evm_fee_estimates_tolerate_independent_rpc_heads() {
     use axum::{extract::Path, routing::post, Json, Router};
     let app = Router::new().route(
-        "/{node}",
+        "/:node",
         post(|Path(node): Path<usize>, Json(request): Json<Value>| async move {
             let value = match request["method"].as_str().unwrap() {
                 "eth_getBlockByNumber" => json!({"number": format!("0x{node:x}"), "baseFeePerGas": format!("0x{:x}", node as u64 * 100_000_000_000)}),
@@ -572,6 +591,8 @@ pub(super) async fn fixture() -> (Service, tokio::task::JoinHandle<()>, String) 
     cfg.desk_actor = format!("{base}/actors/desk");
     cfg.matcher_actor = format!("{base}/actors/matcher");
     cfg.ethereum_rpc = vec![base.clone(), base.clone()];
+    cfg.fee_recipients
+        .insert("ethereum".into(), format!("0x{}", "f".repeat(40)));
     let proposals = json!({"orderedItems":[protocol::listing(&format!("{}/listings/buy",cfg.desk_actor),Direction::Buy,&cfg),protocol::listing(&format!("{}/listings/sell",cfg.desk_actor),Direction::Sell,&cfg)]});
     let app = axum::Router::new()
         .route(
@@ -603,7 +624,7 @@ pub(super) async fn fixture() -> (Service, tokio::task::JoinHandle<()>, String) 
         secrets_key: Arc::from("fixture-key"),
         jwt: crate::core::jwt::Jwt::new("fixture-jwt"),
         http: reqwest::Client::new(),
-        near_intents: None,
+        near_intents: Some(fixture_intents(&base)),
         telegram: None,
         chat_rate: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
     };
@@ -986,7 +1007,7 @@ async fn monitoring_zero_traffic_stale_data_and_fee_accounting() {
     assert!(metrics.contains("pay3flow_otc_custody_gas_funding"));
     assert!(metrics.contains("pay3flow_otc_custody_stalled_settlements"));
     assert!(metrics.contains(
-        "pay3flow_otc_custody_stalled_settlements{environment=\"demo\",desk=\"onboarded\"} 0"
+        "pay3flow_otc_custody_stalled_settlements{environment=\"live\",desk=\"onboarded\"} 0"
     ));
     assert!(!metrics.contains(&actor));
     assert!(!metrics.contains("0xaaaa"));
@@ -1410,6 +1431,8 @@ async fn p2p_fixture() -> (Service, tokio::task::JoinHandle<()>, String, String)
     cfg.public_offers_enabled = true;
     cfg.p2p_enabled = true;
     cfg.everwallet_code_hashes = vec![super::everwallet::CODE_HASH.to_string()];
+    cfg.fee_recipients
+        .insert("ethereum".into(), format!("0x{}", "f".repeat(40)));
     let app = axum::Router::new().route(
         "/",
         axum::routing::post(|axum::Json(body): axum::Json<Value>| async move {
@@ -1432,7 +1455,7 @@ async fn p2p_fixture() -> (Service, tokio::task::JoinHandle<()>, String, String)
         secrets_key: Arc::from("fixture-key"),
         jwt: crate::core::jwt::Jwt::new("fixture-jwt"),
         http: reqwest::Client::new(),
-        near_intents: None,
+        near_intents: Some(fixture_intents(&base)),
         telegram: None,
         chat_rate: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
     };
@@ -2279,7 +2302,7 @@ async fn stalled_custody_and_failed_gas_funding_page_the_operator() {
         vec![format!("{endpoint}/first"), format!("{endpoint}/second")];
     let rpc = tokio::spawn(async move {
         let app = axum::Router::new().route(
-            "/{node}",
+            "/:node",
             axum::routing::post(|axum::Json(body): axum::Json<Value>| async move {
                 let result = match body["method"].as_str().unwrap() {
                     "eth_getTransactionReceipt" => {

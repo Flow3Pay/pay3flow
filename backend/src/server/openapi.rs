@@ -1151,6 +1151,15 @@ const OPERATIONS: &[Operation] = &[
         false,
     ),
     (
+        "/api/otc/offers",
+        "post",
+        "Publish an OTC offer",
+        "Publish a Buy or Sell offer. A retry with the same Idempotency-Key and terms returns the saved offer with its original creation and expiration times and current state.",
+        "OTC",
+        true,
+        true,
+    ),
+    (
         "/api/otc/p2p/trades/{id}/prepare",
         "post",
         "Prepare an OTC deal transfer",
@@ -1777,6 +1786,17 @@ fn array_schema(name: &str) -> Value {
 }
 
 fn request_schema(path: &str, method: &str) -> Value {
+    if path == "/api/otc/offers" && method == "post" {
+        return json!({"type":"object", "additionalProperties":false, "required":["ever_amount","usdt_amount","usdt_address"], "properties":{
+            "direction":{"type":"string","enum":["buy","sell"],"default":"sell"},
+            "stablecoin":{"type":"string","enum":["USDT","USDC"],"default":"USDT"},
+            "ever_amount":{"type":"string"},
+            "usdt_amount":{"type":"string"},
+            "usdt_address":{"type":"string"},
+            "stablecoin_network":{"type":"string","default":"ethereum"},
+            "stablecoin_asset_id":{"type":["string","null"]}
+        }});
+    }
     if path == "/api/otc/p2p/trades/{id}/prepare" && method == "post" {
         return json!({"type":"object", "additionalProperties":false, "required":["kind"], "properties":{
             "kind":{"type":"string","enum":["payment","payout","fee","near-intents","near-intents-fee"]},
@@ -1919,7 +1939,7 @@ fn success_response(path: &str, method: &str) -> Value {
 
 fn extra_parameters(path: &str, method: &str) -> Vec<Value> {
     let mut parameters = Vec::new();
-    if path == "/api/otc/p2p/trades/{id}/prepare" && method == "post" {
+    if matches!(path, "/api/otc/offers" | "/api/otc/p2p/trades/{id}/prepare") && method == "post" {
         parameters.push(json!({
             "name":"Idempotency-Key", "in":"header", "required":true,
             "schema":{"type":"string","minLength":1,"maxLength":128}
