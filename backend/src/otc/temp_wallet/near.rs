@@ -245,18 +245,38 @@ mod tests {
     }
 
     #[test]
-    fn storage_deposit_is_signed_before_broadcast() {
+    fn storage_deposit_precedes_the_token_transfer_in_one_transaction() {
         let material = material();
-        let bytes = material
-            .sign_near_storage_deposit(&NearStorageDeposit {
-                contract: "usdt.near".into(),
-                account_id: "ab".repeat(32),
-                amount_yocto: 1_250_000_000_000_000_000_000,
+        let recipient_id = "ab".repeat(32);
+        let storage_deposit = 1_250_000_000_000_000_000_000;
+        let signed = material
+            .near_ft_transfer(&FtTransfer {
+                receiver_id: "usdt.near".into(),
+                recipient_id: recipient_id.clone(),
+                amount: 29_000_000,
                 gas: 30_000_000_000_000,
                 nonce: 9,
-                block_hash: [4u8; 32],
+                block_hash: [4; 32],
+                memo: Some("deal".into()),
+                storage_deposit: Some(storage_deposit),
             })
             .unwrap();
-        assert!(!bytes.is_empty());
+        let [Action::FunctionCall(register), Action::FunctionCall(transfer)] =
+            signed.transaction.actions()
+        else {
+            panic!("expected storage_deposit followed by ft_transfer");
+        };
+        assert_eq!(register.method_name, "storage_deposit");
+        assert_eq!(register.deposit.as_yoctonear(), storage_deposit);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&register.args).unwrap(),
+            serde_json::json!({"account_id": recipient_id, "registration_only": true})
+        );
+        assert_eq!(transfer.method_name, "ft_transfer");
+        assert_eq!(transfer.deposit.as_yoctonear(), 1);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&transfer.args).unwrap(),
+            serde_json::json!({"receiver_id": recipient_id, "amount": "29000000", "memo": "deal"})
+        );
     }
 }
