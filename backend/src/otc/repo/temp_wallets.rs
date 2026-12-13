@@ -74,7 +74,7 @@ const GAS_TO_RECONCILE: &str = "
     )
     SELECT g.trade_id,g.role,g.reference,g.signed_transaction,g.sender,
            COALESCE(g.submitted_at<now()-interval '30 minutes',false),
-           COALESCE(g.chain,w.chain)
+           COALESCE(g.chain,w.chain),g.address
     FROM polled g
     LEFT JOIN LATERAL (
         SELECT chain FROM otc_temp_wallets WHERE g.chain IS NULL AND address=g.address
@@ -643,6 +643,7 @@ pub(crate) struct SubmittedGas {
     pub sender: Option<String>,
     pub overdue: bool,
     pub chain: Option<String>,
+    pub address: String,
 }
 
 pub(crate) async fn gas_funding_state(
@@ -671,6 +672,7 @@ pub(crate) async fn gas_to_reconcile(
             sender: row.get(4),
             overdue: row.get(5),
             chain: row.get(6),
+            address: row.get(7),
         })
         .collect())
 }

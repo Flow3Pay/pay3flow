@@ -765,10 +765,16 @@ impl Service {
         hash: &str,
         owner: &str,
         boc: Option<&[u8]>,
+        native_recipient: Option<&str>,
     ) -> Result<Option<bool>> {
         if endpoints.len() < 2 {
             return Err(invalid("two independent TON endpoints required"));
         }
+        let native_recipient = native_recipient
+            .map(|recipient| {
+                canonical_address(recipient).ok_or_else(|| invalid("invalid TON gas recipient"))
+            })
+            .transpose()?;
         let mut agreed = None;
         for endpoint in endpoints.iter().take(2) {
             let Some(transaction) = self
@@ -784,12 +790,80 @@ impl Service {
             ) else {
                 return Ok(None);
             };
+            if let Some(recipient) = native_recipient.as_deref().filter(|_| receipt.1) {
+                if !self
+                    .ton_native_credit(endpoint, &transaction, recipient)
+                    .await?
+                {
+                    return Ok(None);
+                }
+            }
             if agreed.is_some_and(|previous| previous != receipt) {
                 return Err(invalid("independent TON wallet receipts disagree"));
             }
             agreed = Some(receipt);
         }
         Ok(agreed.map(|(_, success)| success))
+    }
+
+    async fn ton_native_credit(
+        &self,
+        endpoint: &str,
+        sender_tx: &Value,
+        recipient: &str,
+    ) -> Result<bool> {
+        let Some(hash) = sender_tx["out_msgs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|message| {
+                Self::ton_address_value(&message["destination"])
+                    .and_then(canonical_address)
+                    .as_deref()
+                    == Some(recipient)
+            })
+            .and_then(|message| message["hash"].as_str())
+        else {
+            return Ok(false);
+        };
+        let center = Self::is_toncenter(endpoint);
+        let delivery = if center {
+            self.toncenter_transaction(endpoint, hash).await?
+        } else {
+            self.ton_transaction(endpoint, hash).await?
+        };
+        let Some(delivery) = delivery else {
+            return Ok(false);
+        };
+        let (timestamp, credited, executed) = if center {
+            (
+                &delivery["now"],
+                &delivery["description"]["credit_ph"]["credit"],
+                delivery["description"]["aborted"].as_bool() == Some(false)
+                    && Self::toncents_receipt(&delivery),
+            )
+        } else {
+            (
+                &delivery["utime"],
+                &delivery["credit_phase"]["credit"],
+                Self::tonapi_receipt(&delivery) == Some(true),
+            )
+        };
+        let inbound = &delivery["in_msg"];
+        // A non-bounceable transfer credits an undeployed wallet even when
+        // the compute phase was skipped. Legacy bounceable transfers need
+        // evidence that the recipient executed successfully.
+        Ok(Self::ton_address_value(&delivery["account"])
+            .and_then(canonical_address)
+            .as_deref()
+            == Some(recipient)
+            && ton_hash_matches(&inbound["hash"], hash)
+            && inbound["bounced"].as_bool() == Some(false)
+            && (inbound["bounce"].as_bool() == Some(false) || executed)
+            && number(credited).is_ok_and(|amount| amount > 0)
+            && timestamp
+                .as_i64()
+                .is_some_and(|at| at <= Utc::now().timestamp() - FINALITY_SECONDS))
     }
 
     fn finalized_ton_wallet_receipt(tx: &Value, center: bool, now: i64) -> Option<(i64, bool)> {

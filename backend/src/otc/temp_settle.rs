@@ -410,9 +410,19 @@ impl Service {
                         .address
                 }
             };
-            let result = self
-                .token_confirmed(token_chain, rpcs, reference, &sender, Some(signed))
-                .await?;
+            let result = if token_chain == TokenChain::Ton {
+                self.ton_message_confirmed(
+                    rpcs,
+                    reference,
+                    &sender,
+                    Some(signed),
+                    Some(&funding.address),
+                )
+                .await?
+            } else {
+                self.token_confirmed(token_chain, rpcs, reference, &sender, Some(signed))
+                    .await?
+            };
             if result.is_none() {
                 if self
                     .token_transaction_expired(token_chain, rpcs, reference, &sender, signed)
@@ -2104,7 +2114,8 @@ impl Service {
         let material = self.treasury_material(treasury)?;
         match chain {
             TokenChain::Solana => {
-                let recent_blockhash = self.solana_recent_blockhash(rpcs).await?;
+                let (recent_blockhash, last_valid_height) =
+                    self.solana_recent_blockhash(rpcs).await?;
                 let signed =
                     material.sign_sol_transfer(&super::temp_wallet::solana::SolTransfer {
                         from: base58_32(&treasury.address)?,
@@ -2114,7 +2125,10 @@ impl Service {
                         recent_blockhash,
                     })?;
                 let reference = super::temp_wallet::solana::signature(&signed)?;
-                Ok((reference, signed))
+                Ok((
+                    reference,
+                    super::temp_wallet::solana::with_expiry(&signed, last_valid_height),
+                ))
             }
             TokenChain::Near => {
                 let public = material.public_key()?;
@@ -2174,7 +2188,8 @@ impl Service {
                 let owner = base58_32(address)?;
                 let mint = base58_32(token)?;
                 let destination_owner = base58_32(recipient)?;
-                let recent_blockhash = self.solana_recent_blockhash(rpcs).await?;
+                let (recent_blockhash, last_valid_height) =
+                    self.solana_recent_blockhash(rpcs).await?;
                 let signed =
                     material.sign_spl_transfer(&super::temp_wallet::solana::SplTransfer {
                         owner,
@@ -2186,7 +2201,10 @@ impl Service {
                         recent_blockhash,
                     })?;
                 let reference = super::temp_wallet::solana::signature(&signed)?;
-                Ok((reference, signed))
+                Ok((
+                    reference,
+                    super::temp_wallet::solana::with_expiry(&signed, last_valid_height),
+                ))
             }
             TokenChain::Near => {
                 let public = material.public_key()?;
@@ -2244,6 +2262,7 @@ impl Service {
     ) -> Result<()> {
         match chain {
             TokenChain::Solana => {
+                let (signed, _) = super::temp_wallet::solana::stored_transaction(signed)?;
                 self.solana_send_transaction(rpcs, signed).await?;
             }
             TokenChain::Near => {
@@ -2271,7 +2290,7 @@ impl Service {
                     .await
             }
             TokenChain::Ton => {
-                self.ton_message_confirmed(rpcs, reference, owner, signed)
+                self.ton_message_confirmed(rpcs, reference, owner, signed, None)
                     .await
             }
         }
@@ -2440,12 +2459,14 @@ impl Service {
     ) -> Result<bool> {
         match chain {
             TokenChain::Solana => {
-                self.solana_transaction_expired(
-                    rpcs,
-                    reference,
-                    &super::temp_wallet::solana::recent_blockhash(signed)?,
-                )
-                .await
+                let (_, height) = super::temp_wallet::solana::stored_transaction(signed)?;
+                match height {
+                    Some(height) => {
+                        self.solana_transaction_expired(rpcs, reference, height)
+                            .await
+                    }
+                    None => Ok(false),
+                }
             }
             TokenChain::Ton => self.ton_transfer_expired(rpcs, owner, signed).await,
             TokenChain::Near => Ok(false),

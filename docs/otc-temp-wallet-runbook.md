@@ -323,13 +323,17 @@ review cutoff, not proof the swap cannot settle.
   batches any required registration with the transfer. Reconcile an unknown
   transaction by its stored hash and signer.
 - Solana adds live rent for the wallet and one associated token account plus a
-  fee buffer, with a 0.003 SOL floor. A replacement needs two independent
-  readings showing an unknown signature and an expired blockhash.
+  fee buffer, with a 0.003 SOL floor. For each of two RPCs, a replacement
+  requires a finalized block height past the saved last valid height, followed
+  by an unknown signature in transaction history. Older envelopes without a
+  saved validity height can be replayed and confirmed by their original
+  signature. Use operator reconciliation if they remain unconfirmed.
 - TON uses a 0.5 TON reserve for the deal wallet. The worker reads the wallet
   contract's `seqno` and correlates the signed external message to its own
-  transaction. Jetton delivery requires the linked recipient transaction. A
-  replacement needs the original validity window to pass and both seqno reads
-  to show that the message could not have consumed it.
+  transaction. Both indexers must show the linked native credit on the deal
+  wallet before gas funding is cleared. Jetton delivery requires the linked
+  recipient transaction. A replacement needs the original validity window to
+  pass and both seqno reads to show that the message could not have consumed it.
 
 The worker serializes unresolved EVM, NEAR and TON treasury sends for each
 chain that shares a nonce or seqno. Reconcile an overdue envelope before

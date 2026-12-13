@@ -63,12 +63,15 @@ async fn ton_treasury_uses_the_wallet_method_and_confirms_the_stored_boc() {
         Json, Router,
     };
     use base64::Engine;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     let material = WalletMaterial::from_raw(Chain::Ton, &[3; 32]).unwrap();
     let owner = material.address().unwrap();
+    let recipient = format!("0:{}", "a".repeat(64));
+    let internal_hash = "b".repeat(64);
     let signed = material
         .sign_ton_transfer(&ton::TonTransfer {
-            to: format!("0:{}", "a".repeat(64)),
+            to: recipient.clone(),
             amount: 500_000_000,
             jetton_wallet: None,
             seqno: 37,
@@ -81,14 +84,27 @@ async fn ton_treasury_uses_the_wallet_method_and_confirms_the_stored_boc() {
     let encoded = base64::engine::general_purpose::STANDARD.encode(&signed);
     let account = super::chain::ton::canonical_address(&owner).unwrap();
     let timestamp = Utc::now().timestamp() - 301;
+    let outbound = json!({"destination": recipient, "hash": internal_hash});
+    let inbound = json!({"hash": internal_hash, "bounce": false, "bounced": false});
     let tonapi_tx = json!({
         "account": {"address": account}, "utime": timestamp,
-        "success": true, "aborted": false, "in_msg": {"hash": reference}, "out_msgs": [{}],
+        "success": true, "aborted": false, "in_msg": {"hash": reference}, "out_msgs": [outbound],
     });
     let toncenter_tx = json!({
         "account": account, "now": timestamp, "description": {"aborted": false},
-        "in_msg": {"message_content": {"hash": body_hash}}, "out_msgs": [{}],
+        "in_msg": {"message_content": {"hash": body_hash}}, "out_msgs": [outbound],
     });
+    let tonapi_credit = json!({
+        "account": {"address": recipient}, "utime": timestamp, "in_msg": inbound,
+        "success": false, "aborted": true, "credit_phase": {"credit": 500_000_000},
+    });
+    let toncenter_credit = json!({
+        "account": recipient, "now": timestamp, "in_msg": inbound,
+        "description": {"aborted": true, "credit_ph": {"credit": "500000000"}},
+    });
+    let indexed = Arc::new(AtomicBool::new(false));
+    let toncenter_indexed = indexed.clone();
+    let tonapi_hash = internal_hash.clone();
     let expected_owner = account.clone();
     let app = Router::new()
         .route(
@@ -119,6 +135,14 @@ async fn ton_treasury_uses_the_wallet_method_and_confirms_the_stored_boc() {
             }),
         )
         .route(
+            "/v2/blockchain/messages/:hash/transaction",
+            get(move |Path(hash): Path<String>| {
+                let credit = tonapi_credit.clone();
+                let matched = hash == tonapi_hash;
+                async move { matched.then_some(Json(credit)).ok_or(StatusCode::NOT_FOUND) }
+            }),
+        )
+        .route(
             "/toncenter/api/v3/runGetMethod",
             post(|Json(body): Json<Value>| async move {
                 assert_eq!(body["method"], "seqno");
@@ -133,6 +157,9 @@ async fn ton_treasury_uses_the_wallet_method_and_confirms_the_stored_boc() {
                 >| {
                     let tx = toncenter_tx.clone();
                     let body_hash = body_hash.clone();
+                    let credit = toncenter_credit.clone();
+                    let indexed = toncenter_indexed.load(Ordering::Relaxed);
+                    let internal_hash = internal_hash.clone();
                     async move {
                         assert_eq!(query["direction"], "in");
                         let transactions = if query
@@ -140,6 +167,8 @@ async fn ton_treasury_uses_the_wallet_method_and_confirms_the_stored_boc() {
                             .is_some_and(|hash| hash == &body_hash)
                         {
                             vec![tx]
+                        } else if indexed && query.get("msg_hash") == Some(&internal_hash) {
+                            vec![credit]
                         } else {
                             Vec::new()
                         };
@@ -155,13 +184,90 @@ async fn ton_treasury_uses_the_wallet_method_and_confirms_the_stored_boc() {
     let service = rpc_test_service();
     assert_eq!(service.ton_seqno(&endpoints, &account).await.unwrap(), 37);
     service.ton_send_boc(&endpoints, &signed).await.unwrap();
-    assert_eq!(
-        service
-            .ton_message_confirmed(&endpoints, &reference, &account, Some(&signed))
-            .await
-            .unwrap(),
-        Some(true)
+    for (available, confirmation) in [(false, None), (true, Some(true))] {
+        indexed.store(available, Ordering::Relaxed);
+        assert_eq!(
+            service
+                .ton_message_confirmed(
+                    &endpoints,
+                    &reference,
+                    &account,
+                    Some(&signed),
+                    Some(&recipient)
+                )
+                .await
+                .unwrap(),
+            confirmation
+        );
+    }
+    task.abort();
+}
+
+#[tokio::test]
+async fn solana_requires_two_finalized_heights_past_expiry_before_checking_history() {
+    use axum::{extract::Path, routing::post, Json, Router};
+    use std::sync::{Arc, Mutex};
+
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let received_calls = calls.clone();
+    let app = Router::new().route(
+        "/:height/:landed",
+        post(
+            move |Path((height, landed)): Path<(u64, bool)>, Json(request): Json<Value>| {
+                let calls = received_calls.clone();
+                async move {
+                    let method = request["method"].as_str().unwrap();
+                    calls.lock().unwrap().push((height, method.to_string()));
+                    let result = match method {
+                        "getBlockHeight" => {
+                            assert_eq!(request["params"][0]["commitment"], "finalized");
+                            json!(height)
+                        }
+                        "getSignatureStatuses" => {
+                            assert_eq!(request["params"][0][0], "stored-signature");
+                            assert_eq!(request["params"][1]["searchTransactionHistory"], true);
+                            let status = if landed {
+                                json!({"confirmationStatus": "finalized", "err": null})
+                            } else {
+                                Value::Null
+                            };
+                            json!({"value": [status]})
+                        }
+                        _ => panic!("unexpected Solana RPC method {method}"),
+                    };
+                    Json(json!({"result": result}))
+                }
+            },
+        ),
     );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let service = rpc_test_service();
+    for (second, expired) in [
+        ("100/false", false),
+        ("101/true", false),
+        ("102/false", true),
+    ] {
+        let endpoints = [format!("{base}/101/false"), format!("{base}/{second}")];
+        assert_eq!(
+            service
+                .solana_transaction_expired(&endpoints, "stored-signature", 100)
+                .await
+                .unwrap(),
+            expired
+        );
+    }
+    let calls = calls.lock().unwrap();
+    assert!(!calls
+        .iter()
+        .any(|(height, method)| *height == 100 && method == "getSignatureStatuses"));
+    for pair in calls
+        .windows(2)
+        .filter(|pair| pair[1].1 == "getSignatureStatuses")
+    {
+        assert_eq!(pair[0], (pair[1].0, "getBlockHeight".into()));
+    }
     task.abort();
 }
 

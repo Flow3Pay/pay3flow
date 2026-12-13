@@ -44,10 +44,26 @@ pub(crate) fn signature(signed: &[u8]) -> Result<String> {
         .ok_or_else(|| invalid("signed Solana transaction carries no signature"))
 }
 
-pub(crate) fn recent_blockhash(signed: &[u8]) -> Result<String> {
-    let transaction: Transaction = bincode::deserialize(signed)
-        .map_err(|_| invalid("signed Solana transaction could not be read"))?;
-    Ok(transaction.message.recent_blockhash.to_string())
+// A legacy wire transaction starts with a nonzero compact signature count.
+// The zero prefix identifies our persisted format carrying the expiry height.
+const WALLET_ENVELOPE: &[u8] = b"\0OTCSOL\x01";
+
+pub(crate) fn with_expiry(signed: &[u8], last_valid_height: u64) -> Vec<u8> {
+    let mut stored = Vec::with_capacity(WALLET_ENVELOPE.len() + 8 + signed.len());
+    stored.extend_from_slice(WALLET_ENVELOPE);
+    stored.extend_from_slice(&last_valid_height.to_le_bytes());
+    stored.extend_from_slice(signed);
+    stored
+}
+
+pub(crate) fn stored_transaction(stored: &[u8]) -> Result<(&[u8], Option<u64>)> {
+    let Some(envelope) = stored.strip_prefix(WALLET_ENVELOPE) else {
+        return Ok((stored, None));
+    };
+    let (height, signed) = envelope
+        .split_first_chunk::<8>()
+        .ok_or_else(|| invalid("persisted Solana transaction is missing its expiry"))?;
+    Ok((signed, Some(u64::from_le_bytes(*height))))
 }
 
 /// Check legacy envelopes before replaying or crediting a booked payout.
@@ -58,6 +74,7 @@ pub(crate) fn matches_spl_transfer(
     mint: &[u8; 32],
     amount: u128,
 ) -> Result<bool> {
+    let (signed, _) = stored_transaction(signed)?;
     let transaction: Transaction = bincode::deserialize(signed)
         .map_err(|_| invalid("signed Solana transaction could not be read"))?;
     let message = transaction.message;
@@ -195,9 +212,14 @@ mod tests {
             &transaction.message_data(),
         ));
         let reference = signature(&signed).unwrap();
+        let stored = with_expiry(&signed, 123);
         assert_eq!(
-            recent_blockhash(&signed).unwrap(),
-            Hash::new_from_array([5u8; 32]).to_string()
+            stored_transaction(&stored).unwrap(),
+            (signed.as_slice(), Some(123))
+        );
+        assert_eq!(
+            stored_transaction(&signed).unwrap(),
+            (signed.as_slice(), None)
         );
         assert_eq!(
             reference,
