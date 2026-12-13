@@ -1674,15 +1674,30 @@ async fn p2p_buy_offer_flips_which_side_pays_usdt() {
         matches!(error, super::error::Error::Conflict(_)),
         "{error:?}"
     );
-    // Without a receiving destination a buy offer cannot be accepted.
+    // An explicit NEAR destination needs a NEAR address. Older clients that
+    // omit the destination still use the taker's verified Ethereum wallet.
     let another = published_offer(&service, &owner, Direction::Buy).await;
+    let missing_address = super::p2p::AcceptOfferRequest {
+        stablecoin_network: Some("near".into()),
+        stablecoin_asset_id: Some("nep141:usdt.tether-token.near".into()),
+        ..acceptance()
+    };
     let error = service
-        .accept_offer(&taker, another, "missing-destination", acceptance())
+        .accept_offer(&taker, another, "missing-near-address", missing_address)
         .await
-        .expect_err("a buy acceptance needs the taker's receiving address");
+        .expect_err("a NEAR destination needs a NEAR receiving address");
     assert!(
         matches!(&error, super::error::Error::Invalid(message) if message.contains("receiving")),
         "{error:?}"
+    );
+    let defaulted = service
+        .accept_offer(&taker, another, "default-destination", acceptance())
+        .await
+        .unwrap();
+    assert_eq!(defaulted["terms"]["stablecoin_network"], json!("ethereum"));
+    assert_eq!(
+        defaulted["terms"]["usdt_payee"],
+        json!(format!("0x{}", "d".repeat(40)))
     );
     cleanup(service, task).await;
 }
