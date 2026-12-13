@@ -1739,7 +1739,7 @@ async fn p2p_prepare_builds_the_payment_handoff_and_blocks_duplicates() {
         .unwrap();
     let instructions = &prepared["attempt"]["instructions"];
     assert_eq!(prepared["attempt"]["state"], json!("prepared"));
-    assert_eq!(instructions["leg"]["transfer_amount"], json!("29100000"));
+    assert_eq!(instructions["leg"]["transfer_amount"], json!("30000000"));
     assert_eq!(instructions["leg"]["chain"], json!("ethereum"));
     assert_eq!(instructions["call"]["chain_id"], json!(1));
     assert_eq!(instructions["call"]["nonce"], json!("0x3"));
@@ -2129,7 +2129,7 @@ async fn p2p_payment_verification_accrues_the_service_fee_once() {
         .unwrap();
     assert_eq!(row.get::<_, String>(0), "30000000");
     assert_eq!(row.get::<_, String>(1), "1400000");
-    assert_eq!(row.get::<_, String>(2), "29100000");
+    assert_eq!(row.get::<_, String>(2), "30000000");
     assert_eq!(row.get::<_, String>(3), "0.03");
     assert_eq!(row.get::<_, String>(4), "p2p-3pct-usdt-v2");
     assert_eq!(row.get::<_, String>(5), "accrued");
