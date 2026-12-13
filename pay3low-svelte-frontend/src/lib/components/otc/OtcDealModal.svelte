@@ -2,7 +2,7 @@
   import { onDestroy, onMount, tick } from "svelte";
   import { scrambleText } from "$lib/scramble-on-load";
   import { locale } from "$lib/i18n";
-  import { otcP2pNetwork, request, sendAttempt, walletNetwork, type Attempt, type Config, type Session } from "$lib/otc/service";
+  import { otcP2pNetwork, recoverNearOtcReference, request, sendAttempt, walletNetwork, type Attempt, type Config, type Session } from "$lib/otc/service";
   import { connectWallet } from "$lib/wallet-session";
   import type { RouteExecution } from "$lib/exchange";
   import { identiconDataUri } from "$lib/otc/identicon";
@@ -485,7 +485,11 @@
     const owner = session;
     const current = ++revision;
     try {
-      const page = await request<{ deals: P2pDeal[] }>("/p2p/trades", owner.token);
+      let page = await request<{ deals: P2pDeal[] }>("/p2p/trades", owner.token);
+      if (revision !== current || session?.token !== owner.token) return;
+      if (await recoverNearOtcReference(owner.token, (page.deals || []).flatMap(item => item.attempts || []))) {
+        page = await request<{ deals: P2pDeal[] }>("/p2p/trades", owner.token);
+      }
       if (revision !== current || session?.token !== owner.token) return;
       deals = page.deals || [];
       const active = deals.filter(p2pActive);

@@ -346,7 +346,7 @@ The permanent treasury is the platform's main wallet. It pays native gas to deal
 
 The service validates configuration before enabled startup. Setting `enabled: true` is an operator release action, not proof of readiness: the independently reviewed live gate below must also pass. A route pause blocks new quotes/bookings. P0 additionally blocks new application signing handoffs. Read-only monitoring and reconciliation of existing obligations continue; external desk wallets are not frozen. Disabling new trading while retaining configuration also preserves reconciliation of outstanding trades.
 
-For a Sell order paid from NEAR, Solana, or TON, the taker connects the wallet on the booked source network before preparing the payment. The handoff binds that source address to the deal and subsequent deposit evidence must match it. On NEAR, the payer signs the token deposit and any required NEP-145 registration for a fresh custody address in one transaction.
+For a Sell order paid from NEAR, Solana, or TON, the taker connects the wallet on the booked source network before preparing the payment. The handoff binds that source address to the deal and subsequent deposit evidence must match it. On NEAR, the payer signs the token deposit and any required NEP-145 registration for a fresh custody address in one transaction. If the wallet redirects back to the app, the saved handoff recovers its transaction hash and retries submitting that same reference if necessary.
 
 ## Marketplace and negotiation
 

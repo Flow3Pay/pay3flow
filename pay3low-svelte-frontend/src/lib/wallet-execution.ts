@@ -988,7 +988,7 @@ export interface OtcTransferCall {
   fee_limit?: number;
 }
 
-export async function executeOtcTransfer(call: OtcTransferCall, wallet: ConnectedWallet): Promise<string> {
+export async function executeOtcTransfer(call: OtcTransferCall, wallet: ConnectedWallet, callbackUrl?: string): Promise<string> {
   try {
     if (!call.amount || !/^\d+$/.test(call.amount) || !call.to) throw new Error("The transfer instructions are incomplete");
     const amount = BigInt(call.amount);
@@ -1011,7 +1011,7 @@ export async function executeOtcTransfer(call: OtcTransferCall, wallet: Connecte
     if (call.family === "near") {
       if (wallet.family !== "near") throw new Error("Select a NEAR wallet for this transfer.");
       if (!call.contract) throw new Error("The NEP-141 token contract is missing");
-      return executeNearTransfer(asNear(wallet), call.contract, call.to, amount);
+      return executeNearTransfer(asNear(wallet), call.contract, call.to, amount, callbackUrl);
     }
     throw new Error("Unsupported wallet transfer.");
   } catch (error) {
@@ -1030,6 +1030,7 @@ async function executeNearTransfer(
   contract: string,
   recipient: string,
   amount: bigint,
+  callbackUrl?: string,
 ): Promise<string> {
   const selected = await wallet.selector.wallet();
   const { actionCreators } = await import("@near-js/transactions");
@@ -1046,6 +1047,7 @@ async function executeNearTransfer(
   const outcome = await selected.signAndSendTransaction({
     receiverId: contract,
     actions,
+    callbackUrl,
   });
   const reference = outcome?.transaction?.hash ?? outcome?.transaction_outcome?.id;
   if (!reference) throw new Error("NEAR wallet did not return a transaction hash");

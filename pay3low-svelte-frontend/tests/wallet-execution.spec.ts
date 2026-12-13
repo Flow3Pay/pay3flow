@@ -563,6 +563,40 @@ for (const registered of [false, true]) test(`NEAR custody payment uses one sign
   });
 });
 
+test("NEAR custody payment recovers a redirected hash after the reference POST fails", async ({ page }) => {
+  await wallets(page);
+  const id = "00000000-0000-4000-8000-000000000777";
+  const reference = "7".repeat(44);
+  let submissions = 0;
+  await page.route(`**/api/otc/p2p/attempts/${id}/reference`, route => {
+    expect(route.request().postDataJSON()).toEqual({ reference });
+    submissions += 1;
+    return submissions === 1
+      ? route.fulfill({ status: 503, json: { error: "Try again" } })
+      : route.fulfill({ json: { tracked: true } });
+  });
+  const result = await page.evaluate(async ({ path, id, reference }) => {
+    const { recoverNearOtcReference } = await import(/* @vite-ignore */ path);
+    const attempts = [{ id, state: "prepared", instructions: { call: { family: "near" } } }];
+    const callback = new URL(window.location.href);
+    callback.searchParams.set("pay3flow_execution", id);
+    callback.searchParams.set("transactionHashes", reference);
+    history.replaceState(history.state, "", callback);
+    sessionStorage.setItem("pay3flow.otc.near-redirect", id);
+    const first = await recoverNearOtcReference("fixture-token", attempts).catch(() => false);
+    const retry = await recoverNearOtcReference("fixture-token", attempts);
+    const finished = await recoverNearOtcReference("fixture-token", attempts);
+    return {
+      first, retry, finished,
+      saved: sessionStorage.getItem(`pay3flow.otc.reference.${id}`),
+      callbackRemaining: new URL(window.location.href).searchParams.has("transactionHashes"),
+      signatures: (window as any).walletCalls.length,
+    };
+  }, { path: "/src/lib/otc/service.ts", id, reference });
+  expect(result).toEqual({ first: false, retry: true, finished: false, saved: reference, callbackRemaining: false, signatures: 0 });
+  expect(submissions).toBe(2);
+});
+
 for (const symbol of ["ETH", "USDT"]) test(`Ethereum ${symbol} sends through the connected wallet`, async ({ page }) => {
   await wallets(page);
   const value = execution("near-intents", "ethereum", symbol, "ethereum");

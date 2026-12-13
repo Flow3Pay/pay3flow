@@ -329,6 +329,43 @@ export async function setWalletCustody(token: string, network: string, address: 
 export async function setAvatar(token: string, avatar: string) {
   return request<{ avatar: string; wallets: VerifiedWallet[] }>("/avatar", token, { avatar });
 }
+const nearRedirectKey = "pay3flow.otc.near-redirect";
+
+function rememberNearRedirect(attempt: Attempt): string {
+  sessionStorage.setItem(nearRedirectKey, attempt.id);
+  const callback = new URL(window.location.href);
+  callback.searchParams.set("pay3flow_execution", attempt.id);
+  return callback.toString();
+}
+
+export async function recoverNearOtcReference(token: string, attempts: Attempt[]): Promise<boolean> {
+  const id = sessionStorage.getItem(nearRedirectKey);
+  const attempt = attempts.find(item => item.id === id);
+  if (!attempt) return false;
+  const referenceKey = `pay3flow.otc.reference.${attempt.id}`;
+  const callback = new URL(window.location.href);
+  const returned = callback.searchParams.get("pay3flow_execution") === attempt.id;
+  if (returned) {
+    const hash = callback.searchParams.get("transactionHashes");
+    if (hash && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(hash)) {
+      sessionStorage.setItem(referenceKey, hash);
+    }
+    for (const key of ["pay3flow_execution", "transactionHashes", "errorCode", "errorMessage"]) {
+      callback.searchParams.delete(key);
+    }
+    history.replaceState(history.state, "", callback);
+  }
+  const reference = sessionStorage.getItem(referenceKey);
+  if (attempt.state !== "prepared" || (returned && !reference)) {
+    sessionStorage.removeItem(nearRedirectKey);
+    return false;
+  }
+  if (!reference) return false;
+  await request(attempt.instructions.submit_path || `/p2p/attempts/${attempt.id}/reference`, token, { reference });
+  sessionStorage.removeItem(nearRedirectKey);
+  return true;
+}
+
 /** Called once after a durable handoff; an exception leaves the attempt unknown. */
 export async function sendAttempt(token: string, attempt: Attempt): Promise<void> {
   if (attempt.instructions.source_asset) {
@@ -385,7 +422,7 @@ export async function sendAttempt(token: string, attempt: Attempt): Promise<void
     reference = result.transaction.id.hash;
   } else {
     const { executeOtcTransfer } = await import("$lib/wallet-execution");
-    reference = await executeOtcTransfer(call, wallet);
+    reference = await executeOtcTransfer(call, wallet, call.family === "near" ? rememberNearRedirect(attempt) : undefined);
   }
   // Keep the original result available if the reference POST response is lost.
   sessionStorage.setItem(`pay3flow.otc.reference.${attempt.id}`, reference);
@@ -434,6 +471,7 @@ async function sendCrossNetworkAttempt(token: string, attempt: Attempt) {
   };
   const { prepareWalletAction } = await import("$lib/wallet-execution");
   const prepared = await prepareWalletAction(execution, wallet);
+  if (network === "near") rememberNearRedirect(attempt);
   const submission = await prepared.submit();
   if (submission.kind !== "transaction_hash") throw new Error("The wallet did not return a transaction reference");
   sessionStorage.setItem(`pay3flow.otc.reference.${attempt.id}`, submission.reference);
