@@ -320,6 +320,8 @@ deposit, **Send directly** starts the payment on the booked network even when
 the route catalog is unavailable. For Sell orders on NEAR, Solana, and TON,
 the first direct payment binds the connected wallet as the stablecoin payer.
 Older clients that accept without naming a source keep the Ethereum default.
+Retrying transfer preparation with the same idempotency key returns the saved
+instructions and current attempt state.
 
 Routed payments settle from the provider's swap status. Current 1Click responses
 report the delivered amount in `swapDetails.amountOut` (atomic units) or

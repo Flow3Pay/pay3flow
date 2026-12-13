@@ -1163,7 +1163,7 @@ const OPERATIONS: &[Operation] = &[
         "/api/otc/p2p/trades/{id}/prepare",
         "post",
         "Prepare an OTC deal transfer",
-        "Return the persisted handoff for the requested deal leg. Send source_address from the connected NEAR, Solana, or TON wallet when preparing a Sell deal's direct payment for the first time. The deal binds that payer address and verifies the subsequent on-chain transfer against it. Requires an OTC bearer token and Idempotency-Key.",
+        "Prepare the requested deal leg. A retry with the same Idempotency-Key returns the saved instructions and the attempt's current state. Send source_address from the connected NEAR, Solana, or TON wallet when preparing a Sell deal's direct payment for the first time. The deal binds that payer address and verifies the subsequent on-chain transfer against it. Requires an OTC bearer token and Idempotency-Key.",
         "OTC",
         true,
         true,

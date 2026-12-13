@@ -1644,7 +1644,10 @@ async fn p2p_buy_offer_flips_which_side_pays_usdt() {
         json!("nep141:usdt.tether-token.near")
     );
     assert_eq!(deal["terms"]["payer_network"], json!("ethereum"));
-    assert_eq!(deal["terms"]["payer_asset_id"], Value::Null);
+    assert_eq!(
+        deal["terms"]["payer_asset_id"],
+        json!(format!("nep141:eth-{}.omft.near", super::config::USDT))
+    );
     assert_eq!(
         deal["terms"]["ever_payer"],
         json!(format!("0:{}", "d".repeat(64)))
