@@ -315,8 +315,8 @@ traces prove the same delivery. A hash whose transfer is already finalized as
 bounced is not immutable: the retry after a returned deposit records its own
 reference on the same attempt. Acceptance stores the source network and exact
 asset ID the taker picked (`payer_network`/`payer_asset_id`), validated against
-the deal stablecoin and an executor-capable network. The custody payment
-dialog displays the booked deposit network and prepares the deposit even when
+the deal stablecoin and an executor-capable network. For a booked custody
+deposit, **Send directly** starts the payment on the booked network even when
 the route catalog is unavailable. For Sell orders on NEAR, Solana, and TON,
 the first direct payment binds the connected wallet as the stablecoin payer.
 Older clients that accept without naming a source keep the Ethereum default.

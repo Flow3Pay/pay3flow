@@ -117,10 +117,9 @@
   $: selectedSourceMethod = sourceMethods.find(method => method.currency === selectedSourceSymbol) || null;
   $: selectedSourceNetwork = sourceNetworks.find(network => network.id === (selectedSourceAsset.split("@")[1] || "")) || undefined;
   $: directPaymentAvailable = p2pDirectAssetMatch(selectedSource, outputAsset, outputAssetId, outputNetwork);
-  $: custodyNetworkName = deal ? sourceNetworkName(paymentNetwork(deal)) : "";
-  $: preparePaymentLabel = tempWalletDeal
-    ? say("Review payment", "Проверить оплату", "Ստուգել վճարումը")
-    : say("Choose payment network", "Выбрать сеть оплаты", "Ընտրեք վճարման ցանցը");
+  $: choosePaymentNetworkLabel = say("Choose payment network", "Выбрать сеть оплаты", "Ընտրեք վճարման ցանցը");
+  $: directPaymentLabel = say("Send directly", "Отправить напрямую", "Ուղարկել ուղիղ");
+  $: preparePaymentLabel = deal?.terms.temp_wallet ? directPaymentLabel : choosePaymentNetworkLabel;
   $: selectedSource = sourceAssets.find(item => item.asset === selectedSourceAsset) || null;
   $: intentQuote = deal?.attempts?.find(attempt => attempt.kind === "payment" && !!attempt.instructions.source_asset && attempt.state !== "failed") || null;
   $: actionLabel = action === "retry"
@@ -595,35 +594,38 @@
     return connected.address;
   }
 
+  async function prepareLeg(current: P2pDeal, kind: P2pLeg, token: string): Promise<Attempt> {
+    const storageKey = kind === "payment" ? `pay3flow.otc.direct-key.${current.id}` : null;
+    const key = (storageKey && sessionStorage.getItem(storageKey)) || crypto.randomUUID();
+    if (storageKey) sessionStorage.setItem(storageKey, key);
+    const prepared = await request<P2pDeal & { attempt: Attempt }>(
+      `/p2p/trades/${current.id}/prepare`,
+      token,
+      { kind, source_address: kind === "payment" ? await paymentSourceAddress(current) : undefined },
+      key,
+    );
+    if (storageKey) sessionStorage.removeItem(storageKey);
+    const attempt = { ...prepared.attempt, kind };
+    applyDeal(prepared, {
+      ...current,
+      attempts: [...(current.attempts || []), attempt],
+    });
+    return attempt;
+  }
+
   async function sendLeg(current: P2pDeal, kind: P2pLeg) {
     if (!session) return;
-    let attempt = p2pOpenAttempt(current, kind);
-    if (!attempt) {
-      // The prepare endpoint returns the deal with a single `attempt` field.
-      const prepared = await request<P2pDeal & { attempt: Attempt }>(
-        `/p2p/trades/${current.id}/prepare`,
-        session.token,
-        { kind, source_address: kind === "payment" ? await paymentSourceAddress(current) : undefined },
-        crypto.randomUUID(),
-      );
-      const preparedAttempt = { ...prepared.attempt, kind };
-      const withAttempt = {
-        ...current,
-        attempts: [...(current.attempts || []), preparedAttempt],
-      };
-      applyDeal(prepared, withAttempt);
-      attempt = preparedAttempt;
-    }
-
+    const token = session.token;
+    const attempt = p2pOpenAttempt(current, kind) ?? await prepareLeg(current, kind, token);
     if (attempt.state !== "prepared") return;
     // A previous wallet signature may have produced a reference whose POST was
     // lost. Reuse it instead of asking the wallet to sign a second transfer.
     const original = sessionStorage.getItem(`pay3flow.otc.reference.${attempt.id}`);
     if (original) {
-      await request(attempt.instructions.submit_path || `/attempts/${attempt.id}/reference`, session.token, { reference: original });
+      await request(attempt.instructions.submit_path || `/attempts/${attempt.id}/reference`, token, { reference: original });
       return;
     }
-    await sendAttempt(session.token, attempt);
+    await sendAttempt(token, attempt);
   }
 
   async function prepareFee() {
@@ -686,8 +688,10 @@
       const next = p2pAction(merged);
       if (kind && (next === "send" || next === "retry")) {
         if (kind === "payment" && !p2pOpenAttempt(merged, kind)) {
-          routePickerOpen = true;
-          selectedSourceAsset = defaultSourceAsset(merged);
+          if (!merged.terms.temp_wallet) {
+            routePickerOpen = true;
+            selectedSourceAsset = defaultSourceAsset(merged);
+          }
           return;
         }
         markAuto(merged, kind, settleKey(merged, kind));
@@ -701,7 +705,7 @@
     if (!current) return;
     const kind = p2pKind(current);
     if (!kind) return;
-    if (kind === "payment" && !p2pOpenAttempt(current, kind)) {
+    if (kind === "payment" && !current.terms.temp_wallet && !p2pOpenAttempt(current, kind)) {
       routePickerOpen = true;
       selectedSourceAsset = defaultSourceAsset(current);
       return;
@@ -736,22 +740,8 @@
     const source = selectedSource;
     if (!current || !owner) return;
     await run(async () => {
-      if (tempWalletDeal || directPaymentAvailable) {
-        const storageKey = `pay3flow.otc.direct-key.${current.id}`;
-        const key = sessionStorage.getItem(storageKey) || crypto.randomUUID();
-        sessionStorage.setItem(storageKey, key);
-        const prepared = await request<P2pDeal & { attempt: Attempt }>(
-          `/p2p/trades/${current.id}/prepare`,
-          owner.token,
-          { kind: "payment", source_address: await paymentSourceAddress(current) },
-          key,
-        );
-        sessionStorage.removeItem(storageKey);
-        const paymentAttempt = { ...prepared.attempt, kind: "payment" };
-        applyDeal(prepared, {
-          ...current,
-          attempts: [...(current.attempts || []), paymentAttempt],
-        });
+      if (directPaymentAvailable) {
+        await prepareLeg(current, "payment", owner.token);
         routePickerOpen = false;
         return;
       }
@@ -913,40 +903,36 @@
 
     {#if error}<p class="error" role="alert">{error}</p>{/if}
 
-    {#if routePickerOpen && actionKind === "payment"}
-      <section class="routePicker" aria-label={preparePaymentLabel} data-testid="otc-payment-network-picker">
-        {#if tempWalletDeal}
-          <p class="routeNote">{say(`Payment network · ${custodyNetworkName}`, `Сеть оплаты · ${custodyNetworkName}`, `Վճարման ցանց · ${custodyNetworkName}`)}</p>
-        {:else}
-          <div class="methodControls">
-            <button type="button" class="methodTrigger" aria-haspopup="dialog" aria-label={say("Select payment asset", "Выбрать актив оплаты", "Ընտրեք վճարման ակտիվը")} disabled={busy || locked} on:click={() => openSourcePicker("currency")}>
-              <span class="methodAvatar" aria-hidden="true"><img alt="" width="24" height="24" src={selectedSourceMethod?.iconUrl || "/icons/assets/usdt.png"} /></span>
-              <span class="methodText methodTextAsset"><strong>{selectedSourceMethod?.currency || selectedSourceSymbol}</strong></span>
-              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+    {#if routePickerOpen && actionKind === "payment" && !deal.terms.temp_wallet}
+      <section class="routePicker" aria-label={choosePaymentNetworkLabel} data-testid="otc-payment-network-picker">
+        <div class="methodControls">
+          <button type="button" class="methodTrigger" aria-haspopup="dialog" aria-label={say("Select payment asset", "Выбрать актив оплаты", "Ընտրեք վճարման ակտիվը")} disabled={busy || locked} on:click={() => openSourcePicker("currency")}>
+            <span class="methodAvatar" aria-hidden="true"><img alt="" width="24" height="24" src={selectedSourceMethod?.iconUrl || "/icons/assets/usdt.png"} /></span>
+            <span class="methodText methodTextAsset"><strong>{selectedSourceMethod?.currency || selectedSourceSymbol}</strong></span>
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+          </button>
+          <div class="networkControl">
+            <button type="button" class="networkButton" aria-haspopup="dialog" aria-label={say("Select payment network", "Выбрать сеть оплаты", "Ընտրեք վճարման ցանցը")} disabled={busy || locked} title={selectedSourceNetwork?.name} on:click={() => openSourcePicker("detail")}>
+              <span class="networkDot" aria-hidden="true"><img alt="" width="18" height="18" src={selectedSourceNetwork ? networkIconSrc(selectedSourceNetwork.id) : "/icons/assets/eth.png"} /></span>
+              <span class="networkCopy"><span class="networkName">{selectedSourceNetwork?.name || selectedSourceAsset.split("@")[1]}</span></span>
+              <svg class="networkChevron" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path></svg>
             </button>
-            <div class="networkControl">
-              <button type="button" class="networkButton" aria-haspopup="dialog" aria-label={say("Select payment network", "Выбрать сеть оплаты", "Ընտրեք վճարման ցանցը")} disabled={busy || locked} title={selectedSourceNetwork?.name} on:click={() => openSourcePicker("detail")}>
-                <span class="networkDot" aria-hidden="true"><img alt="" width="18" height="18" src={selectedSourceNetwork ? networkIconSrc(selectedSourceNetwork.id) : "/icons/assets/eth.png"} /></span>
-                <span class="networkCopy"><span class="networkName">{selectedSourceNetwork?.name || selectedSourceAsset.split("@")[1]}</span></span>
-                <svg class="networkChevron" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path></svg>
-              </button>
-            </div>
           </div>
-          {#if selectedSource && selectedSource.asset !== outputAsset}
-            <p class="routeNote">{say(`The quote delivers ${netAmount} ${deal?.terms.stablecoin || "USDT"} to the seller; ${feeAmount} USDT is routed separately to the service-fee address on ${outputNetwork}.`, `Котировка доставит продавцу ${netAmount} ${deal?.terms.stablecoin || "USDT"}; ${feeAmount} USDT отдельно переводится на адрес комиссии в сети ${outputNetwork}.`, `Գնանշումը վաճառողին է հասցնում ${netAmount} ${deal?.terms.stablecoin || "USDT"}; ${feeAmount} USDT առանձին ուղարկվում է ծառայության միջնորդավճարի հասցեին ${outputNetwork} ցանցում։`)}</p>
-          {:else if !selectedSource}
-            <p class="routeNote">{assetLoadError || say("No compatible production payment networks are available.", "Нет доступных production-сетей для оплаты.", "Համատեղելի production վճարային ցանցեր չկան։")}</p>
-          {/if}
+        </div>
+        {#if selectedSource && selectedSource.asset !== outputAsset}
+          <p class="routeNote">{say(`The quote delivers ${netAmount} ${deal?.terms.stablecoin || "USDT"} to the seller; ${feeAmount} USDT is routed separately to the service-fee address on ${outputNetwork}.`, `Котировка доставит продавцу ${netAmount} ${deal?.terms.stablecoin || "USDT"}; ${feeAmount} USDT отдельно переводится на адрес комиссии в сети ${outputNetwork}.`, `Գնանշումը վաճառողին է հասցնում ${netAmount} ${deal?.terms.stablecoin || "USDT"}; ${feeAmount} USDT առանձին ուղարկվում է ծառայության միջնորդավճարի հասցեին ${outputNetwork} ցանցում։`)}</p>
+        {:else if !selectedSource}
+          <p class="routeNote">{assetLoadError || say("No compatible production payment networks are available.", "Нет доступных production-сетей для оплаты.", "Համատեղելի production վճարային ցանցեր չկան։")}</p>
         {/if}
         <div class="routeActions">
-          <button type="button" class="confirmButton" disabled={busy || locked || (!tempWalletDeal && (!selectedSource || (selectedSource.asset === outputAsset && !directPaymentAvailable)))} on:click={() => void preparePayment()}>
+          <button type="button" class="confirmButton" disabled={busy || locked || !selectedSource || (selectedSource.asset === outputAsset && !directPaymentAvailable)} on:click={() => void preparePayment()}>
             {#if busy}<span class="spinner" aria-hidden="true"></span>{/if}
-            <span>{tempWalletDeal || directPaymentAvailable ? say("Send directly", "Отправить напрямую", "Ուղարկել ուղիղ") : say("Get payment quote", "Получить котировку", "Ստանալ վճարման գնանշում")}</span>
+            <span>{directPaymentAvailable ? directPaymentLabel : say("Get payment quote", "Получить котировку", "Ստանալ վճարման գնանշում")}</span>
           </button>
           <button type="button" class="quitButton" disabled={busy} on:click={() => { routePickerOpen = false; }}>{say("Back", "Назад", "Հետ")}</button>
         </div>
       </section>
-      {#if sourcePickerOpen && !tempWalletDeal}
+      {#if sourcePickerOpen}
         <PaymentMethodPicker open={sourcePickerOpen} title={say("Choose payment asset and network", "Выберите актив и сеть оплаты", "Ընտրեք վճարման ակտիվը և ցանցը")} role="sender" networks={sourceNetworks} paymentMethods={sourceMethods} selected={selectedSourceMethod} selectedNetwork={selectedSourceNetwork} initialStage={sourcePickerStage} initialCurrency={selectedSourceSymbol} onClose={() => { sourcePickerOpen = false; }} onSelect={selectSourceAsset} />
       {/if}
     {/if}

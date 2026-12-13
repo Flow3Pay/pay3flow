@@ -2,6 +2,13 @@ import { expect, test, type Page } from "@playwright/test";
 
 const ever = `0:${"a".repeat(64)}`, eth = `0x${"b".repeat(40)}`;
 const sellerEver = `0:${"c".repeat(64)}`, sellerEth = `0x${"d".repeat(40)}`;
+const nearPayer = "payer.near", nearDeposit = "custody.near", nearToken = "usdt.tether-token.near";
+const nearHash = "7".repeat(44);
+const custodyAddresses = {
+  near: nearDeposit,
+  solana: "GPcpfFvrycKRemZR4DHKAFVenxtoRhTVjJ5S4AxUjhBU",
+  ton: "UQC4PWxCucg-jsDID6jHrvaEFQL0CY9N3Nq4jpLSBXanotqc",
+};
 
 type Fixture = { takerEver: string | null; takerUsdt: string | null; acceptError?: string; offerDirection?: "sell" | "buy"; offerNetwork?: string; sessionEver?: boolean; custodyNetwork?: "near" | "solana" | "ton" };
 
@@ -29,7 +36,8 @@ async function setup(page: Page, options: Fixture) {
     terms: {
       ...offer.terms, stablecoin_asset_id: `nep141:${offer.terms.stablecoin_network}-usdt`,
       usdt_payer: eth, usdt_payee: sellerEth, ever_payer: sellerEver, ever_payee: ever,
-      payer_network: options.custodyNetwork, temp_wallet: { chain: options.custodyNetwork, role: "usd_in" },
+      payer_network: options.custodyNetwork,
+      temp_wallet: { chain: options.custodyNetwork, role: "usd_in", address: custodyAddresses[options.custodyNetwork] },
     },
     pay_by: "2099-01-01T00:00:00Z", created_at: new Date().toISOString(),
   }] : [];
@@ -86,6 +94,20 @@ async function setup(page: Page, options: Fixture) {
         };
         deals.unshift(deal); response = deal;
       }
+    } else if (path === "/p2p/trades/deal-1/prepare" && options.custodyNetwork === "near") {
+      const attempt = {
+        id: "near-payment", kind: "payment", state: "prepared",
+        instructions: {
+          leg: { chain: "near", sender: nearPayer, recipient: nearDeposit, transfer_amount: "10300000" },
+          call: { family: "near", to: nearDeposit, contract: nearToken, amount: "10300000" },
+          submit_path: "/p2p/attempts/near-payment/reference",
+        },
+      };
+      deals[0].attempts = [attempt];
+      response = { ...deals[0], attempt };
+    } else if (path === "/p2p/attempts/near-payment/reference" && options.custodyNetwork === "near") {
+      deals[0].attempts[0].state = "submitted";
+      response = { tracked: true };
     } else if (path === "/p2p/trades/deal-1") response = { deal: deals.find(item => item.id === "deal-1"), attempts: [] };
     await route.fulfill({ status, json: response });
   });
@@ -127,19 +149,49 @@ test("accepting an offer opens the deal window for the taker", async ({ page }) 
 });
 
 for (const [network, label] of [["near", "NEAR"], ["solana", "Solana"], ["ton", "TON"]] as const) {
-  test(`a custody sell order can pay from the booked ${label} network without a route catalog`, async ({ page }) => {
-    await setup(page, {
-      takerEver: "2", takerUsdt: "500", custodyNetwork: network,
-      offerNetwork: network === "near" ? "near" : "ethereum",
-    });
+  test(`a custody sell order offers a single direct payment from ${label} without a route catalog`, async ({ page }) => {
+    await setup(page, { takerEver: "2", takerUsdt: "500", custodyNetwork: network, offerNetwork: network === "near" ? "near" : "ethereum" });
     const modal = page.getByTestId("otc-p2p-modal");
-    await modal.getByRole("button", { name: "Review payment" }).click();
-    const payment = modal.getByTestId("otc-payment-network-picker");
-    await expect(payment.getByText(`Payment network · ${label}`)).toBeVisible();
-    await expect(payment.getByRole("button", { name: "Send directly" })).toBeEnabled();
-    await expect(payment.getByRole("button", { name: "Select payment network" })).toHaveCount(0);
+    await expect(modal.getByTestId("otc-p2p-confirm")).toHaveText("Send directly");
+    await expect(modal.getByRole("button", { name: "Send directly", exact: true })).toBeEnabled();
+    await expect(modal.getByTestId("otc-payment-network-picker")).toHaveCount(0);
   });
 }
+
+test("one direct NEAR payment click prepares the deposit, signs once and submits its reference", async ({ page }) => {
+  await page.addInitScript(() => { Reflect.set(window, "nearPaymentSignatures", 0); });
+  await page.route(/\/node_modules\/\.vite\/deps\/@near-wallet-selector_core\.js(?:\?|$)/, route => route.fulfill({
+    contentType: "application/javascript",
+    body: `
+      export async function setupWalletSelector() {
+        return {
+          store: {
+            getState: () => ({ accounts: [{ active: true, accountId: ${JSON.stringify(nearPayer)} }] }),
+            observable: { subscribe: () => ({ unsubscribe() {} }) },
+          },
+          wallet: async () => ({
+            signAndSendTransaction: async () => {
+              window.nearPaymentSignatures += 1;
+              return { transaction: { hash: ${JSON.stringify(nearHash)} } };
+            },
+          }),
+        };
+      }
+    `,
+  }));
+  await page.route("https://rpc.mainnet.near.org/", route => route.fulfill({
+    json: { result: { result: [...new TextEncoder().encode('{"total":"1000000000000000000000","available":"0"}')] } },
+  }));
+  const { calls } = await setup(page, { takerEver: "2", takerUsdt: "500", custodyNetwork: "near", offerNetwork: "near" });
+  const modal = page.getByTestId("otc-p2p-modal");
+  await modal.getByRole("button", { name: "Send directly", exact: true }).click();
+  await expect.poll(() => calls.filter(call => call.path === "/p2p/attempts/near-payment/reference").map(call => call.body))
+    .toEqual([{ reference: nearHash }]);
+  expect(calls.filter(call => call.path === "/p2p/trades/deal-1/prepare").map(call => call.body))
+    .toEqual([{ kind: "payment", source_address: nearPayer }]);
+  expect(await page.evaluate(() => Reflect.get(window, "nearPaymentSignatures"))).toBe(1);
+  await expect(modal.getByTestId("otc-payment-network-picker")).toHaveCount(0);
+});
 
 test("a sell offer accepts a typed EVER address when no EVER wallet is available", async ({ page }) => {
   const f = await setup(page, { takerEver: null, takerUsdt: "500", sessionEver: false });
