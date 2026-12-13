@@ -29,11 +29,11 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
     { family: "near", network: "near", label: "NEAR", icon: assetIcon("near"), keywords: "NEAR Protocol нир" },
   ];
   $: open = $walletDialogMode !== null;
-  $: if (open && account && $otcWalletAutoNetwork) {
+  $: if (open && $otcWalletAutoNetwork) {
     const network = $otcWalletAutoNetwork;
     otcWalletAutoNetwork.set(null);
     const family = walletFamily(network);
-    if (family) void selectChoice(family, network);
+    if (family) void selectChoice(family, network, true);
   }
   $: account = $walletDialogMode === "otc" ? $otcWalletDialog : null;
   let query = "";
@@ -267,7 +267,7 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
     if (options.length > 1) return true;
     return walletConnectEvmAvailable() && options.some(option => option.id !== WALLETCONNECT_EVM_CONNECTOR_ID);
   }
-  async function selectChoice(family: WalletFamily, network: string) {
+  async function selectChoice(family: WalletFamily, network: string, showConnectors = false) {
     if (working) return;
     if (family === "evm" && !network) {
       connectorStep = null;
@@ -316,7 +316,8 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
       // Several installed extensions share one window.ethereum proxy, so let the
       // trader pick which wallet should answer before opening its prompt.
       const options = await evmWalletChoices().catch(() => []);
-      if (evmNeedsPicker(options)) {
+      if (!open) return;
+      if (showConnectors || evmNeedsPicker(options)) {
         openConnectorStep(family, network, options);
         return;
       }

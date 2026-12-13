@@ -188,6 +188,18 @@
   }
   function changeReceive(value: string) { touched = true; sale?.onUsdt(value); }
   $: walletNetworkLabel = sale ? (networkNames[sale.stablecoinNetwork] ?? sale.stablecoinNetwork) : "";
+  $: submitLabel = sale
+    ? !sale.seller
+      ? say("Connect EVER Wallet to publish", "Подключить EVER Wallet для публикации")
+      : sale.walletReady
+        ? say("Publish offer", "Опубликовать предложение")
+        : say(`Connect ${walletNetworkLabel} wallet`, `Подключить кошелёк ${walletNetworkLabel}`)
+    : quote
+      ? say("Review fixed quote", "Проверить котировку")
+      : say("Request exact quote", "Запросить котировку");
+  $: submitTestId = !sale ? "otc-review"
+    : !sale.seller ? "otc-connect-offer"
+      : sale.walletReady ? "otc-publish-offer" : "otc-connect-offer-wallet";
   $: everHint = sale && !sale.everAmount && !usdMode && sale.everApprox ? `≈ ${sale.everApprox}` : "";
   $: usdtHint = sale && !sale.usdtAmount && sale.usdtApprox ? `≈ ${sale.usdtApprox}` : "—";
   // Every cross-network offer has an Ethereum leg, so it is swapped inside by
@@ -258,27 +270,17 @@
     {#if sale.amountFloored}<p class="priceHint">{sale.amountFloored === "EVER" ? say("EVER has 9 decimals, so the extra digits you typed were dropped. Review the exact amount before publishing.", "У EVER 9 знаков после запятой, лишние введённые цифры отброшены. Проверьте точную сумму перед публикацией.") : say(`${sale.stablecoin} has 6 decimals, so the extra digits you typed were dropped. Review the exact amount before publishing.`, `У ${sale.stablecoin} 6 знаков после запятой, лишние введённые цифры отброшены. Проверьте точную сумму перед публикацией.`)}</p>{/if}
   {/if}
   {#if quote}<p class="priceHint">{say("Quote expires", "Котировка истекает")}: {quote.terms.quote_by}</p>{/if}
-  {#if sale?.seller}
-    <div class="offerAddress" data-testid="otc-offer-address-prompt">
-      <label for="otc-offer-recipient">{direction === "buy"
-        ? say(`${sale.stablecoin} paying address · ${walletNetworkLabel}`, `Адрес оплаты ${sale.stablecoin} · ${walletNetworkLabel}`)
-        : say(`${sale.stablecoin} receiving address · ${walletNetworkLabel}`, `Адрес получения ${sale.stablecoin} · ${walletNetworkLabel}`)}</label>
-      <input id="otc-offer-recipient" data-testid="otc-offer-recipient" type="text" autocomplete="off" autocapitalize="off" spellcheck="false"
-        value={sale.receivingAddress} aria-invalid={!!sale.receivingAddress && !sale.addressValid}
-        disabled={busy || sale.linkingWallet} on:input={(event) => { touched = true; sale?.onAddress(event.currentTarget.value); }} />
-    </div>
-  {/if}
   {#if status}<p class="priceHint" id="otc-ticket-status" role="status">{status}</p>{/if}
   {#if sale && sale.blockingReason && touched && (sale.seller || sale.belowMinimum)}<p class="priceHint blockingHint" role="alert" data-testid="otc-offer-blocked">{sale.blockingReason}</p>{/if}
   {#if pendingBooking}<p class="priceHint" role="status">{say("The original booking is awaiting its decision. Another selection is blocked.", "Ожидается решение по исходной сделке. Другое бронирование заблокировано.")}</p><button type="button" class="reconcileButton" disabled={busy || pendingBookingLocked} on:click={onReconcile}>{say("Reconcile original booking", "Проверить исходное бронирование")}</button>{/if}
-  <button aria-describedby={status ? "otc-ticket-status" : undefined} class="cta" type="submit" use:hotkey={{ keys: "shift+enter", allowInInputs: true }} disabled={busy || (sale ? sale.linkingWallet || (!!sale.seller && !sale.valid) : disabled)} data-testid={sale ? sale.seller ? "otc-publish-offer" : "otc-connect-offer" : "otc-review"}>{sale ? !sale.seller ? say("Connect EVER Wallet to publish", "Подключить EVER Wallet для публикации") : say("Publish offer", "Опубликовать предложение") : quote ? say("Review fixed quote", "Проверить котировку") : say("Request exact quote", "Запросить котировку")}<span aria-hidden="true">↗</span></button>
+  <button aria-describedby={status ? "otc-ticket-status" : undefined} class="cta" type="submit"
+    use:hotkey={{ keys: "shift+enter", allowInInputs: true }}
+    disabled={busy || (sale ? !!sale.seller && sale.walletReady && !sale.valid : disabled)}
+    data-testid={submitTestId}>{submitLabel}<span aria-hidden="true">↗</span></button>
 </form>
 {#if sale}<PaymentMethodPicker open={stablecoinPickerOpen} title={stablecoinPickerStage === "detail" ? say(`Choose ${sale.stablecoin} network`, `Выберите сеть для ${sale.stablecoin}`) : say("Choose token", "Выберите токен")} role="recipient" networks={stablecoinPickerNetworks} paymentMethods={stablecoinMethods} selected={selectedStablecoinMethod} selectedNetwork={selectedStablecoinNetwork} initialStage={stablecoinPickerStage} initialCurrency={sale.stablecoin} onClose={() => stablecoinPickerOpen = false} onSelect={selectStablecoin} />{/if}
 
 <style>
-  .offerAddress { display: grid; gap: 6px; margin: 8px 0; color: var(--color-text-soft); font-size: 12px; }
-  .offerAddress input { width: 100%; min-width: 0; min-height: 44px; padding: 8px 10px; border: 1px solid var(--exchange-field-border); border-radius: 8px; background: var(--exchange-field-bg); color: var(--color-text); font: inherit; }
-  .offerAddress input[aria-invalid="true"] { border-color: var(--color-danger); }
   .reconcileButton { width:100%; min-height:44px; margin:8px 0 12px; padding:8px 12px; border:1px solid var(--color-border); border-radius:8px; background:var(--color-panel); color:inherit; font-size:13px; }
   .reconcileButton:disabled { opacity:.45; cursor:default; }
   .bridgeForm { display: flex; flex: 1; flex-direction: column; min-width: 0; padding: 0 var(--otc-panel-padding, 20px) 16px; }

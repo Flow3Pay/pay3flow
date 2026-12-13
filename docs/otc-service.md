@@ -278,7 +278,15 @@ finality": a plain `confirming`/`checking` attempt means the transfer is not
 yet matched to a block, and the client never has to guess which one it is.
 
 Public offers retain canonical Ethereum mainnet base terms while storing the
-selected stablecoin receiving network separately. `p2p_ethereum_rpc`
+selected stablecoin network separately. The publication ticket takes the address
+from the wallet for that network. If the wallet is missing, the ticket opens
+the shared wallet picker. A verified Ethereum wallet can also supply the address
+for an EVM offer. For Ethereum the picker lists available browser wallets and
+shows WalletConnect when the deployment configures a Reown project ID. The
+request still sends `usdt_address` together with `stablecoin_network`. A retry
+uses the address and idempotency key saved for the original request.
+
+`p2p_ethereum_rpc`
 overrides `ethereum_rpc` for Ethereum peer transfers. Optional direct peer
 settlement on EVM receiving networks is configured with `p2p_evm_rpcs`, a JSON
 object mapping canonical network IDs (`base`, `arbitrum-one`, `optimism`,

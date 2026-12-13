@@ -1801,7 +1801,7 @@ fn request_schema(path: &str, method: &str) -> Value {
             "stablecoin":{"type":"string","enum":["USDT","USDC"],"default":"USDT"},
             "ever_amount":{"type":"string"},
             "usdt_amount":{"type":"string"},
-            "usdt_address":{"type":"string"},
+            "usdt_address":{"type":"string","description":"Stablecoin wallet address on stablecoin_network. The web ticket uses the connected or verified wallet and reuses the saved address for an idempotent retry."},
             "stablecoin_network":{"type":"string","default":"ethereum"},
             "stablecoin_asset_id":{"type":"string","nullable":true}
         }});

@@ -49,9 +49,8 @@ export interface SaleTicketState {
   belowMinimum: boolean;
   everAmount: string;
   usdtAmount: string;
-  receivingAddress: string;
   /** Whether the entered address already matches the selected receiving network. */
-  addressValid: boolean;
+  walletReady: boolean;
   stablecoinNetwork: string;
   /** NEAR Intents floor for the selected network, empty when no swap is needed. */
   swapMinimum: string;
@@ -63,7 +62,6 @@ export interface SaleTicketState {
   seller: string;
   askingRate: string;
   valid: boolean;
-  linkingWallet: boolean;
   marketPrice: boolean;
   marketRate: string;
   /** USD per EVER from the same reference feed, used by the USD amount input. */
@@ -77,9 +75,7 @@ export interface SaleTicketState {
   onEver: (value: string) => void;
   onUsdt: (value: string) => void;
   onStablecoin: (value: Stablecoin) => void;
-  onAddress: (value: string) => void;
   onStablecoinNetwork: (value: string) => void;
-  onUseWallet: () => void;
   onMarketPrice: (checked: boolean) => void;
   onRequest: () => void;
 }

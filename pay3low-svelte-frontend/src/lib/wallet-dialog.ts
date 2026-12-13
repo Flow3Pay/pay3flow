@@ -28,7 +28,7 @@ export const otcWalletAutoNetwork = writable<string | null>(null);
 
 export function requestOtcWallet(network: string) {
   otcWalletAutoNetwork.set(network);
-  openWalletDialog("otc");
+  openWalletDialog("wallets");
 }
 export const walletDialogMode = writable<"wallets" | "otc" | null>(null);
 /** Active venues can supply their own wallet connector and profile dialog. */
