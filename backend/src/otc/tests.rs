@@ -32,18 +32,24 @@ fn fixture_intents(endpoint: &str) -> crate::route_engine::NearIntentsProvider {
     use crate::route_engine::{NearIntentsProvider, NearToken};
 
     let provider = NearIntentsProvider::new(endpoint, None).unwrap();
-    provider.set_supported_tokens(
-        [("USDT", super::config::USDT), ("USDC", super::config::USDC)]
-            .into_iter()
-            .map(|(symbol, contract)| NearToken {
-                asset_id: format!("nep141:eth-{contract}.omft.near"),
-                blockchain: "eth".into(),
-                symbol: symbol.into(),
-                decimals: Some(6),
-                contract_address: Some(contract.into()),
-            })
-            .collect(),
-    );
+    let mut tokens: Vec<_> = [("USDT", super::config::USDT), ("USDC", super::config::USDC)]
+        .into_iter()
+        .map(|(symbol, contract)| NearToken {
+            asset_id: format!("nep141:eth-{contract}.omft.near"),
+            blockchain: "eth".into(),
+            symbol: symbol.into(),
+            decimals: Some(6),
+            contract_address: Some(contract.into()),
+        })
+        .collect();
+    tokens.push(NearToken {
+        asset_id: "nep141:usdt.tether-token.near".into(),
+        blockchain: "near".into(),
+        symbol: "USDT".into(),
+        decimals: Some(6),
+        contract_address: Some("usdt.tether-token.near".into()),
+    });
+    provider.set_supported_tokens(tokens);
     provider
 }
 
@@ -558,31 +564,7 @@ pub(super) async fn fixture() -> (Service, tokio::task::JoinHandle<()>, String) 
     let pool = crate::db::build_pool(&format!("{url}{sep}options=-csearch_path%3D{schema}"))
         .await
         .unwrap();
-    pool.get()
-        .await
-        .unwrap()
-        .batch_execute(&format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
-            include_str!("../../migrations/otc.sql"),
-            include_str!("../../migrations/otc_wallet_custody.sql"),
-            include_str!("../../migrations/otc_escrow.sql"),
-            include_str!("../../migrations/otc_public_offers.sql"),
-            include_str!("../../migrations/otc_p2p.sql"),
-            include_str!("../../migrations/otc_p2p_fees.sql"),
-            include_str!("../../migrations/otc_p2p_fee_basis.sql"),
-            include_str!("../../migrations/otc_p2p_fee_payer.sql"),
-            include_str!("../../migrations/otc_p2p_fee_collection.sql"),
-            include_str!("../../migrations/otc_p2p_evm_networks.sql"),
-            include_str!("../../migrations/otc_p2p_ui.sql"),
-            include_str!("../../migrations/otc_p2p_chat.sql"),
-            include_str!("../../migrations/otc_temp_wallets.sql"),
-            include_str!("../../migrations/otc_temp_treasury.sql"),
-            include_str!("../../migrations/otc_temp_settlements.sql"),
-            include_str!("../../migrations/otc_temp_ever.sql"),
-            include_str!("../../migrations/otc_temp_gas_topup.sql")
-        ))
-        .await
-        .unwrap();
+    crate::db::apply_schema(&pool).await.unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let mut cfg = config();
@@ -1395,31 +1377,7 @@ async fn p2p_fixture() -> (Service, tokio::task::JoinHandle<()>, String, String)
     let pool = crate::db::build_pool(&format!("{url}{sep}options=-csearch_path%3D{schema}"))
         .await
         .unwrap();
-    pool.get()
-        .await
-        .unwrap()
-        .batch_execute(&format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
-            include_str!("../../migrations/otc.sql"),
-            include_str!("../../migrations/otc_wallet_custody.sql"),
-            include_str!("../../migrations/otc_escrow.sql"),
-            include_str!("../../migrations/otc_public_offers.sql"),
-            include_str!("../../migrations/otc_p2p.sql"),
-            include_str!("../../migrations/otc_p2p_fees.sql"),
-            include_str!("../../migrations/otc_p2p_fee_basis.sql"),
-            include_str!("../../migrations/otc_p2p_fee_payer.sql"),
-            include_str!("../../migrations/otc_p2p_fee_collection.sql"),
-            include_str!("../../migrations/otc_p2p_evm_networks.sql"),
-            include_str!("../../migrations/otc_p2p_ui.sql"),
-            include_str!("../../migrations/otc_p2p_chat.sql"),
-            include_str!("../../migrations/otc_temp_wallets.sql"),
-            include_str!("../../migrations/otc_temp_treasury.sql"),
-            include_str!("../../migrations/otc_temp_settlements.sql"),
-            include_str!("../../migrations/otc_temp_ever.sql"),
-            include_str!("../../migrations/otc_temp_gas_topup.sql")
-        ))
-        .await
-        .unwrap();
+    crate::db::apply_schema(&pool).await.unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let mut cfg = config();
@@ -1666,7 +1624,7 @@ async fn p2p_buy_offer_flips_which_side_pays_usdt() {
     // The taker of a buy offer names where they receive the stablecoin.
     let mut destination = acceptance();
     destination.stablecoin_network = Some("near".into());
-    destination.stablecoin_asset_id = Some("near-usdt".into());
+    destination.stablecoin_asset_id = Some("nep141:usdt.tether-token.near".into());
     destination.stablecoin_address = Some("taker.near".into());
     let deal = service
         .accept_offer(&taker, offer_id, "accept", destination)
@@ -1681,7 +1639,10 @@ async fn p2p_buy_offer_flips_which_side_pays_usdt() {
     );
     assert_eq!(deal["terms"]["usdt_payee"], json!("taker.near"));
     assert_eq!(deal["terms"]["stablecoin_network"], json!("near"));
-    assert_eq!(deal["terms"]["stablecoin_asset_id"], json!("near-usdt"));
+    assert_eq!(
+        deal["terms"]["stablecoin_asset_id"],
+        json!("nep141:usdt.tether-token.near")
+    );
     assert_eq!(deal["terms"]["payer_network"], json!("ethereum"));
     assert_eq!(deal["terms"]["payer_asset_id"], Value::Null);
     assert_eq!(
