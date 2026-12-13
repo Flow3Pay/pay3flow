@@ -15,16 +15,15 @@ Related baselines:
 - [Temporary wallet incident runbook](otc-temp-wallet-runbook.md)
 
 Status: **partially implemented; production custodial enablement is not ready**.
-The flag is off by default. Signed USD custody currently supports Ethereum,
-Polygon and Avalanche C only, when two RPC endpoints are configured. Accept
-creates two or three rows and serializes concurrent reuse of eligible USD
-deposit slots. Same-network USD is paid from the permanent per-chain treasury;
-the gross deposit remains on the temp wallet until the payout confirms and is
-then swept. Cross-network EVM settlement sends the exact-output Intents quote
-to a separate `usd_out` temp address, then pays the recipient after confirming
-the output balance. The signed EVM payout and sweep bytes are persisted before
-broadcast so recovery can resend the same transaction. The 3% fee is withheld
-from the stablecoin side only; sub-$1 balances stay on the reusable slot.
+The flag is off by default. Signed USD custody supports configured EVM
+networks, NEAR, Solana and TON with two independent endpoints. Accept
+serializes concurrent reuse of eligible USD deposit slots. The deposit wallet
+sends a same-network payout directly. For a cross-network deal it funds the
+exact-output Intents quote. Intents delivers to the booked payee when their
+receiving wallet has custody turned off, or to the separate `usd_out` address
+that pays the recipient after verifying the output balance. The worker stores
+the signed envelopes and references before sending. The 3% fee is withheld
+from the stablecoin side and sub-$1 balances stay on the reusable slot.
 
 The `ever` temp deposit and forward worker exist, with the network reserve
 included in the incoming amount and no 3% EVER fee. The API reports treasury
@@ -33,13 +32,14 @@ the configured native reserve are funded from the permanent treasury by a
 signed transfer persisted in `otc_temp_gas` before broadcast; a retry after an
 ambiguous RPC response replays the same envelope. Accept requires the treasury
 to hold two reserves so it can fund the deal wallet and still pay its own
-transaction. Solana, NEAR and TON settlement
-workers are implemented: each pays the net from the deal wallet, sweeps the
-withheld fee to the treasury and recycles the address after the sweep
-confirms. Solana creates the payee's associated token account in the payout
-transaction and NEAR registers the payee's NEP-141 storage first. Aptos
-settlement, treasury top-up from collected fees, and alerting remain
-not implemented.
+transaction. Solana creates the payee's associated token account in the
+payout transaction. NEAR adds the token contract's current NEP-145 storage
+minimum and includes registration in the same transaction when needed. TON
+pairs the signed inbound envelope with the wallet transaction and verifies
+the recipient's jetton credit. A confirmed customer payout completes the
+trade independently of fee collection and wallet recycling. Custody incidents
+page the operator and EVM treasury replenishment uses the configured Intents
+provider. Operators fund non-EVM treasuries.
 Everscale payout now persists the exact signed external message before
 broadcast and retries that message after an ambiguous send. Recovery still
 requires operator review if the message expires without inclusion. Do not
@@ -649,7 +649,10 @@ defined verification path before marking funded.
 
 ---
 
-### 10.1 Implementation status (2026-11-21)
+### 10.1 Implementation status as of 2026-11-21
+
+This subsection records the first custody rollout. See the status at the top
+and the [runbook](otc-temp-wallet-runbook.md) for current behavior.
 
 The custody layer only creates temp wallets when an EVM signer can sweep them:
 the payer must be on Ethereum/Polygon/Avalanche, two RPC endpoints and a fee
