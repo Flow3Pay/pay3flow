@@ -58,6 +58,56 @@ fn body_amount(value: &Value) -> Option<u128> {
     number(decoded(value, "amount")?).ok()
 }
 
+fn tonapi_seqno(result: &Value) -> Result<u32> {
+    let value = result["decoded"]
+        .get("seqno")
+        .or_else(|| result["stack"][0].get("num"))
+        .ok_or_else(|| invalid("TON seqno response is missing its value"))?;
+    u32::try_from(number(value)?).map_err(|_| invalid("TON seqno is out of range"))
+}
+
+fn ton_uninitialized_seqno(status: Option<&str>) -> Result<u32> {
+    match status {
+        Some("uninit" | "nonexist" | "non-existent") => Ok(0),
+        _ => Err(invalid("TON wallet seqno get-method failed")),
+    }
+}
+
+fn ton_hash_matches(value: &Value, expected: &str) -> bool {
+    fn bytes(hash: &str) -> Option<[u8; 32]> {
+        wallet::unhex(hash)
+            .ok()
+            .and_then(|bytes| bytes.try_into().ok())
+            .or_else(|| {
+                [
+                    base64::engine::general_purpose::STANDARD,
+                    base64::engine::general_purpose::URL_SAFE_NO_PAD,
+                ]
+                .iter()
+                .find_map(|engine| engine.decode(hash).ok()?.try_into().ok())
+            })
+    }
+    value
+        .as_str()
+        .and_then(bytes)
+        .is_some_and(|value| bytes(expected) == Some(value))
+}
+
+fn ton_incoming_matches(message: &Value, reference: &str, body_hash: Option<&str>) -> bool {
+    if ton_hash_matches(&message["hash"], reference)
+        || ton_hash_matches(&message["hash_norm"], reference)
+    {
+        return true;
+    }
+    body_hash.is_some_and(|expected| {
+        ton_hash_matches(&message["message_content"]["hash"], expected)
+            || message["raw_body"].as_str().is_some_and(|raw| {
+                use tonlib_core::{cell::Cell, tlb_types::tlb::TLB};
+                Cell::from_boc_hex(raw).is_ok_and(|cell| cell.cell_hash().to_hex() == expected)
+            })
+    })
+}
+
 impl Service {
     /// TON has two HTTP dialects for the same chain data. TonAPI serves decoded
     /// traces at the host root; toncenter serves the same facts under `/api/v3`
@@ -107,14 +157,19 @@ impl Service {
             .json()
             .await?;
         if body["exit_code"].as_i64() != Some(0) {
-            return Ok(0);
+            let state: Value = self
+                .http
+                .get(format!("{}/api/v3/accountStates", Self::ton_base(endpoint)))
+                .query(&[("address", owner), ("include_boc", "false")])
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+            return ton_uninitialized_seqno(state["accounts"][0]["status"].as_str());
         }
-        let raw = body["stack"][0]["value"].as_str().unwrap_or("0");
-        let parsed = match raw.strip_prefix("0x") {
-            Some(hex) => u32::from_str_radix(hex, 16),
-            None => raw.parse(),
-        };
-        Ok(parsed.unwrap_or(0))
+        let seqno = number(&body["stack"][0]["value"])?;
+        u32::try_from(seqno).map_err(|_| invalid("TON seqno is out of range"))
     }
 
     async fn toncenter_jetton_wallet(
@@ -177,7 +232,7 @@ impl Service {
         number(&wallet["balance"]).map_err(|_| invalid("TON jetton balance is malformed"))
     }
 
-    async fn toncenter_send_boc(&self, endpoint: &str, boc: &str) -> Result<String> {
+    async fn toncenter_send_boc(&self, endpoint: &str, boc: &str) -> Result<()> {
         let body: Value = self
             .http
             .post(format!("{}/api/v2/sendBoc", Self::ton_base(endpoint)))
@@ -191,40 +246,58 @@ impl Service {
             let error = body["error"].as_str().unwrap_or("unknown rejection");
             return Err(invalid(&format!("TON sendBoc rejected: {error}")));
         }
-        body["result"]["hash"]
-            .as_str()
-            .map(str::to_string)
-            .filter(|hash| !hash.is_empty())
-            .ok_or_else(|| invalid("TON sendBoc response has no message hash"))
+        Ok(())
     }
 
     async fn toncenter_transaction(&self, endpoint: &str, hash: &str) -> Result<Option<Value>> {
+        Ok(self
+            .toncenter_transactions_by_message(endpoint, "msg_hash", hash)
+            .await?
+            .into_iter()
+            .next())
+    }
+
+    async fn toncenter_transactions_by_message(
+        &self,
+        endpoint: &str,
+        hash_field: &str,
+        hash: &str,
+    ) -> Result<Vec<Value>> {
         let body: Value = self
             .http
             .get(format!(
                 "{}/api/v3/transactionsByMessage",
                 Self::ton_base(endpoint)
             ))
-            .query(&[("msg_hash", hash), ("limit", "1")])
+            .query(&[(hash_field, hash), ("direction", "in"), ("limit", "8")])
             .send()
             .await?
             .error_for_status()?
             .json()
             .await?;
-        Ok(body["transactions"]
-            .as_array()
-            .and_then(|transactions| transactions.first())
-            .cloned())
+        Ok(body["transactions"].as_array().cloned().unwrap_or_default())
     }
 
-    async fn toncenter_transfers(&self, endpoint: &str, hash: &str) -> Result<Vec<Value>> {
+    async fn toncenter_transfers(
+        &self,
+        endpoint: &str,
+        sender_wallet: &str,
+        master: &str,
+        transaction_lt: &str,
+    ) -> Result<Vec<Value>> {
         let body: Value = self
             .http
             .get(format!(
                 "{}/api/v3/jetton/transfers",
                 Self::ton_base(endpoint)
             ))
-            .query(&[("transaction_hash", hash), ("limit", "16")])
+            .query(&[
+                ("jetton_wallet", sender_wallet),
+                ("jetton_master", master),
+                ("start_lt", transaction_lt),
+                ("end_lt", transaction_lt),
+                ("limit", "16"),
+            ])
             .send()
             .await?
             .error_for_status()?
@@ -246,8 +319,12 @@ impl Service {
         reference: &str,
         leg: &Leg,
         master: &str,
+        boc: Option<&[u8]>,
     ) -> Result<Option<Evidence>> {
-        let Some(tx) = self.toncenter_transaction(endpoint, reference).await? else {
+        let Some(tx) = self
+            .ton_wallet_transaction(endpoint, reference, &leg.sender, boc)
+            .await?
+        else {
             return Ok(None);
         };
         let sender =
@@ -262,29 +339,99 @@ impl Service {
         let Some(hash) = tx["hash"].as_str() else {
             return Ok(None);
         };
-        let transfers = self.toncenter_transfers(endpoint, hash).await?;
-        let Some(transfer) = transfers.iter().find(|transfer| {
-            let owner = transfer["source"].as_str().unwrap_or_default();
-            let destination = transfer["destination"].as_str().unwrap_or_default();
-            let amount = number(&transfer["amount"]).ok();
-            let master_ok = transfer["jetton_master"]
-                .as_str()
+        let Some(outgoing) = tx["out_msgs"].as_array() else {
+            return Ok(None);
+        };
+        let Some(sender_wallet) = self
+            .ton_jetton_wallet(endpoint, &leg.sender, master)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let mut indexed = None;
+        for message in outgoing {
+            let Some(message_hash) = message["hash"].as_str() else {
+                continue;
+            };
+            let Some(sender_tx) = self.toncenter_transaction(endpoint, message_hash).await? else {
+                continue;
+            };
+            let (Some(sender_hash), Some(lt)) =
+                (sender_tx["hash"].as_str(), sender_tx["lt"].as_str())
+            else {
+                continue;
+            };
+            if Self::ton_address_value(&sender_tx["account"])
                 .and_then(canonical_address)
-                .is_some_and(|found| canonical_address(master).as_deref() == Some(found.as_str()));
-            canonical_address(owner).as_deref() == Some(sender.as_str())
-                && canonical_address(destination).as_deref() == Some(recipient.as_str())
-                && amount == Some(expected)
-                && master_ok
-        }) else {
+                .as_deref()
+                != Some(sender_wallet.as_str())
+            {
+                continue;
+            }
+            let transfers = self
+                .toncenter_transfers(endpoint, &sender_wallet, master, lt)
+                .await?;
+            if let Some(transfer) = transfers.into_iter().find(|transfer| {
+                ton_hash_matches(&transfer["transaction_hash"], sender_hash)
+                    && canonical_address(transfer["source"].as_str().unwrap_or_default()).as_deref()
+                        == Some(sender.as_str())
+                    && canonical_address(transfer["destination"].as_str().unwrap_or_default())
+                        .as_deref()
+                        == Some(recipient.as_str())
+                    && number(&transfer["amount"]).ok() == Some(expected)
+                    && canonical_address(transfer["jetton_master"].as_str().unwrap_or_default())
+                        == canonical_address(master)
+            }) {
+                indexed = Some((sender_tx, transfer));
+                break;
+            }
+        }
+        let Some((sender_tx, transfer)) = indexed else {
             return Ok(None);
         };
         if transfer["transaction_aborted"].as_bool() == Some(true) {
             return Err(invalid("TON jetton transfer was aborted"));
         }
+        let Some(recipient_wallet) = self
+            .ton_jetton_wallet(endpoint, &leg.recipient, master)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let internal_hash = sender_tx["out_msgs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|message| {
+                message["destination"]
+                    .as_str()
+                    .and_then(canonical_address)
+                    .as_deref()
+                    == Some(recipient_wallet.as_str())
+            })
+            .and_then(|message| message["hash"].as_str());
+        let Some(internal_hash) = internal_hash else {
+            return Ok(None);
+        };
+        let Some(recipient_tx) = self.toncenter_transaction(endpoint, internal_hash).await? else {
+            return Ok(None);
+        };
+        if Self::ton_address_value(&recipient_tx["account"])
+            .and_then(canonical_address)
+            .as_deref()
+            != Some(recipient_wallet.as_str())
+        {
+            return Err(invalid(
+                "TON recipient transaction belongs to a different wallet",
+            ));
+        }
         let included = tx["now"]
             .as_i64()
             .ok_or_else(|| invalid("TON time is missing"))?;
-        let finalized = Utc::now().timestamp() - included >= FINALITY_SECONDS;
+        let delivered_at = recipient_tx["now"]
+            .as_i64()
+            .ok_or_else(|| invalid("TON delivery time is missing"))?;
+        let finalized = Utc::now().timestamp() - delivered_at >= FINALITY_SECONDS;
         Ok(Some(Evidence {
             chain: "ton".into(),
             identity: hash.to_string(),
@@ -295,7 +442,9 @@ impl Service {
                 .ok_or_else(|| invalid("invalid TON trace time"))?,
             canonical: true,
             finalized,
-            successful: Self::toncents_receipt(&tx),
+            successful: Self::toncents_receipt(&tx)
+                && Self::toncents_receipt(&sender_tx)
+                && Self::toncents_receipt(&recipient_tx),
             raw: json!({
                 "provider": "toncenter",
                 "wallet_transaction": tx,
@@ -349,25 +498,22 @@ impl Service {
         Err(last.unwrap_or_else(|| invalid("no TON endpoint configured for native balance")))
     }
 
-    /// Reads a jetton balance from the first TonAPI endpoint that answers.
-    /// Falls back to reading the owner's jetton wallet directly when the
-    /// account index has not caught up yet.
-    /// Broadcasts a serialized TON external message (BoC). Returns the message hash.
-    pub(crate) async fn ton_send_boc(&self, endpoints: &[String], boc: &[u8]) -> Result<String> {
+    /// Broadcasts a serialized TON external message (BoC).
+    pub(crate) async fn ton_send_boc(&self, endpoints: &[String], boc: &[u8]) -> Result<()> {
         use base64::Engine;
         let encoded = base64::engine::general_purpose::STANDARD.encode(boc);
         let mut last = None;
         for endpoint in endpoints.iter().take(2) {
             if Self::is_toncenter(endpoint) {
                 match self.toncenter_send_boc(endpoint, &encoded).await {
-                    Ok(hash) => return Ok(hash),
+                    Ok(()) => return Ok(()),
                     Err(error) => {
                         last = Some(error);
                         continue;
                     }
                 }
             }
-            let url = format!("{}/v2/sendBoc", endpoint.trim_end_matches('/'));
+            let url = format!("{}/v2/blockchain/message", Self::ton_base(endpoint));
             match self
                 .http
                 .post(&url)
@@ -375,16 +521,7 @@ impl Service {
                 .send()
                 .await
             {
-                Ok(response) if response.status().is_success() => {
-                    let body: Value = response.json().await?;
-                    if let Some(hash) = body["hash"]
-                        .as_str()
-                        .or_else(|| body["message_hash"].as_str())
-                    {
-                        return Ok(hash.to_string());
-                    }
-                    return Err(invalid("TON sendBoc response has no message hash"));
-                }
+                Ok(response) if response.status().is_success() => return Ok(()),
                 Ok(response) => {
                     let status = response.status();
                     let body = response.text().await.unwrap_or_default();
@@ -398,32 +535,63 @@ impl Service {
         Err(last.unwrap_or_else(|| invalid("TON broadcast failed")))
     }
 
-    /// Reads the wallet seqno for an account.
+    /// Reads the wallet contract's get-method. The TonAPI account record
+    /// contains balance and status but does not contain a wallet seqno.
+    async fn ton_seqno_at(&self, endpoint: &str, owner: &str) -> Result<u32> {
+        if Self::is_toncenter(endpoint) {
+            return self.toncenter_seqno(endpoint, owner).await;
+        }
+        if let Some(result) = self
+            .ton_get(
+                endpoint,
+                &format!("/v2/blockchain/accounts/{owner}/methods/seqno"),
+            )
+            .await?
+        {
+            if result["success"].as_bool() == Some(true) {
+                return tonapi_seqno(&result);
+            }
+        }
+        let state = self
+            .ton_get(endpoint, &format!("/v2/accounts/{owner}"))
+            .await?;
+        match state {
+            Some(state) => ton_uninitialized_seqno(state["status"].as_str()),
+            None => Ok(0),
+        }
+    }
+
     pub(crate) async fn ton_seqno(&self, endpoints: &[String], owner: &str) -> Result<u32> {
         let mut last = None;
+        let mut seqno = None;
         for endpoint in endpoints.iter().take(2) {
-            if Self::is_toncenter(endpoint) {
-                match self.toncenter_seqno(endpoint, owner).await {
-                    Ok(seqno) => return Ok(seqno),
-                    Err(error) => {
-                        last = Some(error);
-                        continue;
-                    }
-                }
-            }
-            match self
-                .ton_get(endpoint, &format!("/v2/accounts/{}", owner))
-                .await
-            {
-                Ok(Some(account)) => {
-                    let seqno = account["seqno"].as_u64().unwrap_or(0) as u32;
-                    return Ok(seqno);
-                }
-                Ok(None) => return Ok(0),
+            match self.ton_seqno_at(endpoint, owner).await {
+                Ok(value) => seqno = Some(seqno.map_or(value, |previous: u32| previous.max(value))),
                 Err(error) => last = Some(error),
             }
         }
-        Err(last.unwrap_or_else(|| invalid("TON seqno read failed")))
+        seqno.ok_or_else(|| last.unwrap_or_else(|| invalid("TON seqno read failed")))
+    }
+
+    pub(crate) async fn ton_transfer_expired(
+        &self,
+        endpoints: &[String],
+        owner: &str,
+        boc: &[u8],
+    ) -> Result<bool> {
+        let (valid_until, seqno) = super::super::temp_wallet::ton::message_validity(boc)?;
+        if Utc::now().timestamp() < i64::from(valid_until) + FINALITY_SECONDS || endpoints.len() < 2
+        {
+            return Ok(false);
+        }
+        // A wallet that advanced might have executed this exact envelope. Only
+        // discard it when both readers still see a seqno it could not consume.
+        for endpoint in endpoints.iter().take(2) {
+            if self.ton_seqno_at(endpoint, owner).await? > seqno {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     pub(crate) async fn ton_token_balance(
@@ -499,15 +667,8 @@ impl Service {
         value.as_str().or_else(|| value["address"].as_str())
     }
 
-    fn tonapi_receipt(transaction: &Value) -> bool {
-        transaction["success"]
-            .as_bool()
-            .or_else(|| {
-                transaction["description"]["aborted"]
-                    .as_bool()
-                    .map(|aborted| !aborted)
-            })
-            .unwrap_or(true)
+    fn tonapi_receipt(transaction: &Value) -> Option<bool> {
+        Some(transaction["success"].as_bool()? && transaction["aborted"].as_bool() != Some(true))
     }
 
     /// Recent transactions of one account, in both endpoint dialects.
@@ -532,7 +693,7 @@ impl Service {
         let Some(body) = self
             .ton_get(
                 endpoint,
-                &format!("/v2/accounts/{owner}/transactions?limit=32"),
+                &format!("/v2/blockchain/accounts/{owner}/transactions?limit=32"),
             )
             .await?
         else {
@@ -541,114 +702,109 @@ impl Service {
         Ok(body["transactions"].as_array().cloned().unwrap_or_default())
     }
 
-    fn ton_transaction_carries(transaction: &Value, hash: &str) -> bool {
-        transaction["in_msg"]["hash"].as_str() == Some(hash)
-            || transaction["out_msgs"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|message| message["hash"].as_str() == Some(hash))
+    async fn ton_wallet_transaction(
+        &self,
+        endpoint: &str,
+        reference: &str,
+        owner: &str,
+        boc: Option<&[u8]>,
+    ) -> Result<Option<Value>> {
+        let owner_raw =
+            canonical_address(owner).ok_or_else(|| invalid("invalid TON wallet address"))?;
+        let normalized = boc
+            .map(super::super::temp_wallet::ton::message_hash)
+            .transpose()?;
+        let body_hash = boc
+            .map(super::super::temp_wallet::ton::message_body_hash)
+            .transpose()?;
+        let center = Self::is_toncenter(endpoint);
+        let reference = normalized.as_deref().unwrap_or(reference);
+        let found = if center {
+            self.toncenter_transaction(endpoint, reference).await
+        } else {
+            self.ton_transaction(endpoint, reference).await
+        };
+        let matches_owner = |transaction: &Value| {
+            Self::ton_address_value(&transaction["account"])
+                .and_then(canonical_address)
+                .as_deref()
+                == Some(owner_raw.as_str())
+        };
+        let matches = |transaction: &Value| {
+            matches_owner(transaction)
+                && ton_incoming_matches(&transaction["in_msg"], reference, body_hash.as_deref())
+        };
+        if let Ok(Some(transaction)) = found {
+            if matches(&transaction) || (boc.is_none() && matches_owner(&transaction)) {
+                return Ok(Some(transaction));
+            }
+        }
+        if let Some(body_hash) = body_hash.as_deref().filter(|_| center) {
+            if let Ok(transactions) = self
+                .toncenter_transactions_by_message(endpoint, "body_hash", body_hash)
+                .await
+            {
+                if let Some(transaction) = transactions.into_iter().find(matches) {
+                    return Ok(Some(transaction));
+                }
+            }
+        }
+        let history = if center {
+            self.toncenter_account_transactions(endpoint, owner).await?
+        } else {
+            self.tonapi_account_transactions(endpoint, owner).await?
+        };
+        Ok(history.into_iter().find(matches))
     }
 
-    /// `None` while the message is not indexed yet, otherwise whether the
-    /// wallet transaction that carried it succeeded. External messages are also
-    /// matched against the sending wallet's own history, because some indexers
-    /// do not serve them by message hash.
+    /// The sender's wallet may accept the external message but skip sending
+    /// its internal transfer. Require an outgoing message as well.
     pub(crate) async fn ton_message_confirmed(
         &self,
         endpoints: &[String],
         hash: &str,
         owner: &str,
+        boc: Option<&[u8]>,
     ) -> Result<Option<bool>> {
-        let mut last = None;
-        let mut answered = false;
+        if endpoints.len() < 2 {
+            return Err(invalid("two independent TON endpoints required"));
+        }
+        let mut agreed = None;
         for endpoint in endpoints.iter().take(2) {
-            if Self::is_toncenter(endpoint) {
-                match self.toncenter_transaction(endpoint, hash).await {
-                    Ok(Some(transaction)) => return Ok(Some(Self::toncents_receipt(&transaction))),
-                    Ok(None) => answered = true,
-                    Err(error) => last = Some(error),
-                }
-                match self.toncenter_account_transactions(endpoint, owner).await {
-                    Ok(transactions) => {
-                        answered = true;
-                        if let Some(transaction) = transactions
-                            .iter()
-                            .find(|transaction| Self::ton_transaction_carries(transaction, hash))
-                        {
-                            return Ok(Some(Self::toncents_receipt(transaction)));
-                        }
-                    }
-                    Err(error) => last = Some(error),
-                }
-                continue;
+            let Some(transaction) = self
+                .ton_wallet_transaction(endpoint, hash, owner, boc)
+                .await?
+            else {
+                return Ok(None);
+            };
+            let Some(receipt) = Self::finalized_ton_wallet_receipt(
+                &transaction,
+                Self::is_toncenter(endpoint),
+                Utc::now().timestamp(),
+            ) else {
+                return Ok(None);
+            };
+            if agreed.is_some_and(|previous| previous != receipt) {
+                return Err(invalid("independent TON wallet receipts disagree"));
             }
-            match self.ton_transaction(endpoint, hash).await {
-                Ok(Some(transaction)) => return Ok(Some(Self::tonapi_receipt(&transaction))),
-                Ok(None) => answered = true,
-                Err(error) => last = Some(error),
-            }
-            match self.tonapi_account_transactions(endpoint, owner).await {
-                Ok(transactions) => {
-                    answered = true;
-                    if let Some(transaction) = transactions
-                        .iter()
-                        .find(|transaction| Self::ton_transaction_carries(transaction, hash))
-                    {
-                        return Ok(Some(Self::tonapi_receipt(transaction)));
-                    }
-                }
-                Err(error) => last = Some(error),
-            }
+            agreed = Some(receipt);
         }
-        if answered {
-            return Ok(None);
-        }
-        Err(last.unwrap_or_else(|| invalid("TON message status read failed")))
+        Ok(agreed.map(|(_, success)| success))
     }
 
-    /// A jetton transfer of at least `amount` to `recipient` in the account's
-    /// recent history. This is the on-chain fact a payout asserts, so a
-    /// confirmed payout can finalize even when the RPC cannot resolve the
-    /// external message by its hash.
-    pub(crate) async fn ton_jetton_payout_seen(
-        &self,
-        endpoints: &[String],
-        owner: &str,
-        recipient: &str,
-        amount: u128,
-    ) -> Result<bool> {
-        let recipient = canonical_address(recipient)
-            .ok_or_else(|| invalid("invalid TON payout recipient address"))?;
-        let mut last = None;
-        for endpoint in endpoints.iter().take(2) {
-            let history = if Self::is_toncenter(endpoint) {
-                self.toncenter_account_transactions(endpoint, owner).await
-            } else {
-                self.tonapi_account_transactions(endpoint, owner).await
-            };
-            match history {
-                Ok(transactions) => {
-                    let seen = transactions.iter().any(|transaction| {
-                        Self::ton_outgoing(transaction, "jetton_transfer").is_some_and(|message| {
-                            Self::ton_address_value(&message["decoded_body"]["destination"])
-                                .and_then(canonical_address)
-                                .as_deref()
-                                == Some(recipient.as_str())
-                                && body_amount(message).is_some_and(|value| value >= amount)
-                        })
-                    });
-                    if seen {
-                        return Ok(true);
-                    }
-                }
-                Err(error) => last = Some(error),
-            }
-        }
-        match last {
-            Some(error) => Err(error),
-            None => Ok(false),
-        }
+    fn finalized_ton_wallet_receipt(tx: &Value, center: bool, now: i64) -> Option<(i64, bool)> {
+        let (timestamp, success) = if center {
+            (
+                tx["now"].as_i64()?,
+                tx["description"]["aborted"]
+                    .as_bool()
+                    .map(|_| Self::toncents_receipt(tx))?,
+            )
+        } else {
+            (tx["utime"].as_i64()?, Self::tonapi_receipt(tx)?)
+        };
+        (timestamp <= now - FINALITY_SECONDS)
+            .then_some((timestamp, success && !tx["out_msgs"].as_array()?.is_empty()))
     }
 
     pub(crate) async fn ton_jetton_wallet(
@@ -696,10 +852,11 @@ impl Service {
         reference: &str,
         leg: &Leg,
         master: &str,
+        boc: Option<&[u8]>,
     ) -> Result<Option<Evidence>> {
         if Self::is_toncenter(endpoint) {
             return self
-                .toncenter_observed(endpoint, reference, leg, master)
+                .toncenter_observed(endpoint, reference, leg, master, boc)
                 .await;
         }
         let Some(sender_wallet) = self
@@ -708,7 +865,10 @@ impl Service {
         else {
             return Ok(None);
         };
-        let Some(wallet_tx) = self.ton_transaction(endpoint, reference).await? else {
+        let Some(wallet_tx) = self
+            .ton_wallet_transaction(endpoint, reference, &leg.sender, boc)
+            .await?
+        else {
             return Ok(None);
         };
         let sender =
@@ -726,7 +886,7 @@ impl Service {
         let Some(transfer) = Self::ton_outgoing(&wallet_tx, "jetton_transfer") else {
             return Ok(None);
         };
-        if address(&transfer["decoded_body"]["destination"])
+        if Self::ton_address_value(&transfer["decoded_body"]["destination"])
             .and_then(canonical_address)
             .as_deref()
             != Some(recipient.as_str())
@@ -745,7 +905,7 @@ impl Service {
         if canonical_address(address(&transfer_tx["account"]).unwrap_or_default()).as_deref()
             != Some(sender_wallet.as_str())
             || transfer_tx["in_msg"]["decoded_op_name"].as_str() != Some("jetton_transfer")
-            || address(&transfer_tx["in_msg"]["decoded_body"]["destination"])
+            || Self::ton_address_value(&transfer_tx["in_msg"]["decoded_body"]["destination"])
                 .and_then(canonical_address)
                 .as_deref()
                 != Some(recipient.as_str())
@@ -758,10 +918,10 @@ impl Service {
         let Some(internal) = Self::ton_outgoing(&transfer_tx, "jetton_internal_transfer") else {
             return Ok(None);
         };
-        if address(&internal["decoded_body"]["from"])
+        if Self::ton_address_value(&internal["decoded_body"]["from"])
             .and_then(canonical_address)
             .as_deref()
-            != Some(sender_wallet.as_str())
+            != Some(sender.as_str())
             || body_amount(internal) != Some(expected)
         {
             return Err(invalid(
@@ -838,6 +998,18 @@ impl Service {
         master: &str,
         endpoints: &[String],
     ) -> Result<Option<Evidence>> {
+        self.ton_evidence_for_message(reference, leg, master, endpoints, None)
+            .await
+    }
+
+    pub(crate) async fn ton_evidence_for_message(
+        &self,
+        reference: &str,
+        leg: &Leg,
+        master: &str,
+        endpoints: &[String],
+        boc: Option<&[u8]>,
+    ) -> Result<Option<Evidence>> {
         if wallet::unhex(reference)?.len() != 32 {
             return Err(invalid("invalid TON message reference"));
         }
@@ -849,7 +1021,10 @@ impl Service {
         }
         let mut readings = Vec::new();
         for endpoint in endpoints.iter().take(2) {
-            let Some(evidence) = self.ton_observed(endpoint, reference, leg, master).await? else {
+            let Some(evidence) = self
+                .ton_observed(endpoint, reference, leg, master, boc)
+                .await?
+            else {
                 return Ok(None);
             };
             readings.push(evidence);
@@ -895,5 +1070,62 @@ mod tests {
         let message = json!({"decoded_body": {"amount": "1000000"}});
         assert_eq!(body_amount(&message), Some(1_000_000));
         assert_eq!(body_amount(&json!({"decoded_body": {}})), None);
+    }
+
+    #[test]
+    fn tonapi_reads_contract_seqno_without_defaulting_an_active_wallet_to_zero() {
+        assert_eq!(
+            tonapi_seqno(&json!({"decoded": {"seqno": 37}})).unwrap(),
+            37
+        );
+        assert_eq!(
+            tonapi_seqno(&json!({"stack": [{"num": "0x25"}]})).unwrap(),
+            37
+        );
+        assert!(tonapi_seqno(&json!({"status": "active", "balance": 500_000_000})).is_err());
+        assert!(ton_uninitialized_seqno(Some("active")).is_err());
+        assert_eq!(ton_uninitialized_seqno(Some("uninit")).unwrap(), 0);
+    }
+
+    #[test]
+    fn ton_confirms_only_the_signed_inbound_and_a_finalized_wallet_receipt() {
+        let hash = "aa".repeat(32);
+        let body = "bb".repeat(32);
+        let indexed_body = base64::engine::general_purpose::STANDARD.encode([0xbb; 32]);
+        assert!(ton_incoming_matches(
+            &json!({"hash_norm": hash}),
+            &hash,
+            Some(&body)
+        ));
+        assert!(ton_incoming_matches(
+            &json!({"message_content": {"hash": indexed_body}}),
+            &hash,
+            Some(&body)
+        ));
+        assert!(!ton_incoming_matches(
+            &json!({"hash": "cc".repeat(32)}),
+            &hash,
+            Some(&body)
+        ));
+
+        let tonapi = json!({"utime": 1000, "success": true, "aborted": false, "out_msgs": [{}]});
+        let center = json!({"now": 1000, "description": {"aborted": false}, "out_msgs": [{}]});
+        assert_eq!(
+            Service::finalized_ton_wallet_receipt(&tonapi, false, 1299),
+            None
+        );
+        assert_eq!(
+            Service::finalized_ton_wallet_receipt(&tonapi, false, 1300),
+            Some((1000, true))
+        );
+        assert_eq!(
+            Service::finalized_ton_wallet_receipt(&center, true, 1300),
+            Some((1000, true))
+        );
+        let skipped = json!({"utime": 1000, "success": true, "aborted": false, "out_msgs": []});
+        assert_eq!(
+            Service::finalized_ton_wallet_receipt(&skipped, false, 1300),
+            Some((1000, false))
+        );
     }
 }

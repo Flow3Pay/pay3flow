@@ -3,12 +3,8 @@ use chrono::Utc;
 use serde_json::json;
 impl Service {
     pub(crate) async fn tick(&self) -> Result<()> {
-        if self.p2p_available() {
-            if let Err(error) = self.p2p_tick().await {
-                tracing::warn!(error=%error,"otc.p2p.tick_failed");
-            }
-        }
-        if !self.cfg.enabled {
+        let p2p_available = self.p2p_available();
+        if !self.cfg.enabled && !p2p_available {
             let pending = repo::workers::open_trades(&self.pool.get().await?).await?;
             if pending == 0 {
                 return Ok(());
@@ -19,6 +15,19 @@ impl Service {
         let mode = repo::workers::mode(&client).await?;
         if mode != self.cfg.demo {
             return Err(super::error::Error::Disabled);
+        }
+        drop(client);
+        if p2p_available {
+            if let Err(error) = self.p2p_tick().await {
+                tracing::warn!(error=%error,"otc.p2p.tick_failed");
+            }
+        }
+        if !self.cfg.enabled && repo::workers::open_trades(&self.pool.get().await?).await? == 0 {
+            if p2p_available {
+                self.custody_alert_tick().await?;
+                self.notify_incidents().await?;
+            }
+            return Ok(());
         }
         if !self.cfg.demo {
             self.observer_tick().await?;
@@ -261,27 +270,33 @@ impl Service {
             self.incident(&format!("fee:{id}"), "P2", Some(id), "fees", json!({}))
                 .await?;
         }
-        for id in repo::workers::stalled_settlements(&client).await? {
+        repo::workers::expire_quotes(&client).await?;
+        drop(client);
+        self.custody_alert_tick().await
+    }
+
+    async fn custody_alert_tick(&self) -> Result<()> {
+        let client = self.pool.get().await?;
+        for (id, state) in repo::workers::stalled_settlements(&client).await? {
             self.incident(
                 &format!("custody:{id}"),
                 "P1",
-                Some(id),
+                None,
                 "payout",
-                json!({"settlement":"stalled","runbook":"docs/otc-temp-wallet-runbook.md"}),
+                json!({"p2p_trade_id":id,"settlement":state,"runbook":"docs/otc-temp-wallet-runbook.md"}),
             )
             .await?;
         }
-        for (id, role) in repo::workers::failed_gas_funding(&client).await? {
+        for (id, role, state) in repo::workers::failed_gas_funding(&client).await? {
             self.incident(
                 &format!("custody-gas:{id}:{role}"),
                 "P1",
-                Some(id),
+                None,
                 "payout",
-                json!({"gas_funding":"failed","role":role,"runbook":"docs/otc-temp-wallet-runbook.md"}),
+                json!({"p2p_trade_id":id,"gas_funding":state,"role":role,"runbook":"docs/otc-temp-wallet-runbook.md"}),
             )
             .await?;
         }
-        repo::workers::expire_quotes(&client).await?;
         Ok(())
     }
 }

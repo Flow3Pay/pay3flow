@@ -13,6 +13,169 @@ use uuid::Uuid;
 fn config() -> Config {
     Config { enabled:true, demo:true, origin:"https://app.example".into(), relay_origin:"https://relay.example".into(),matcher_actor:"https://relay.example/actors/matcher".into(),desk_actor:"https://relay.example/actors/desk".into(),desk_name:"Fixture desk".into(),ever_resource:"https://assets.example/native-ever-everscale-42".into(),usdt_resource:"https://assets.example/usdt-ethereum-1-dac17f958d2ee523a2206206994597c13d831ec7".into(),ever_wallet:format!("0:{}","a".repeat(64)),usdt_wallet:format!("0x{}","a".repeat(40)),ever_gas_reserve:"1".into(),eth_gas_reserve:"0.01".into(),min_usdt:"1".into(),max_usdt:"100000".into(),quote_seconds:120,payment_seconds:300,payout_seconds:600,staffed_utc_start:0,staffed_utc_end:24,support_owner:"support".into(),incident_owner:"engineer".into(),incident_backup:"backup".into(),refund_policy:"Return verified payment to the booked proved customer wallet after original payout is resolved.".into(),net_delivery_policy:"Verify exact balance increase; quoted receiving allowance covers recipient transaction cost.".into(),..Config::default() }
 }
+
+fn rpc_test_service() -> Service {
+    Service {
+        pool: crate::db::build_pool_for_tests(),
+        cfg: Arc::new(config()),
+        secrets: crate::core::crypto::SecretBox::new("fixture-key"),
+        secrets_key: Arc::from("fixture-key"),
+        jwt: crate::core::jwt::Jwt::new("fixture-jwt"),
+        http: reqwest::Client::new(),
+        near_intents: None,
+        telegram: None,
+        chat_rate: Default::default(),
+    }
+}
+
+#[tokio::test]
+async fn ton_treasury_uses_the_wallet_method_and_confirms_the_stored_boc() {
+    use super::temp_wallet::{ton, Chain, WalletMaterial};
+    use axum::{
+        extract::Path,
+        http::StatusCode,
+        routing::{get, post},
+        Json, Router,
+    };
+    use base64::Engine;
+
+    let material = WalletMaterial::from_raw(Chain::Ton, &[3; 32]).unwrap();
+    let owner = material.address().unwrap();
+    let signed = material
+        .sign_ton_transfer(&ton::TonTransfer {
+            to: format!("0:{}", "a".repeat(64)),
+            amount: 500_000_000,
+            jetton_wallet: None,
+            seqno: 37,
+            now: Utc::now().timestamp() as u32,
+            comment: None,
+        })
+        .unwrap();
+    let reference = ton::message_hash(&signed).unwrap();
+    let body_hash = ton::message_body_hash(&signed).unwrap();
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&signed);
+    let account = super::chain::ton::canonical_address(&owner).unwrap();
+    let timestamp = Utc::now().timestamp() - 301;
+    let tonapi_tx = json!({
+        "account": {"address": account}, "utime": timestamp,
+        "success": true, "aborted": false, "in_msg": {"hash": reference}, "out_msgs": [{}],
+    });
+    let toncenter_tx = json!({
+        "account": account, "now": timestamp, "description": {"aborted": false},
+        "in_msg": {"message_content": {"hash": body_hash}}, "out_msgs": [{}],
+    });
+    let expected_owner = account.clone();
+    let app = Router::new()
+        .route(
+            "/v2/blockchain/accounts/{owner}/methods/seqno",
+            get(move |Path(address): Path<String>| {
+                let owner = expected_owner.clone();
+                async move {
+                    assert_eq!(address, owner);
+                    Json(json!({"success": true, "decoded": {"seqno": 37}}))
+                }
+            }),
+        )
+        .route(
+            "/v2/blockchain/message",
+            post(move |Json(body): Json<Value>| {
+                let encoded = encoded.clone();
+                async move {
+                    assert_eq!(body["boc"], encoded);
+                    StatusCode::OK
+                }
+            }),
+        )
+        .route(
+            "/v2/blockchain/accounts/{owner}/transactions",
+            get(move || {
+                let tx = tonapi_tx.clone();
+                async move { Json(json!({"transactions": [tx]})) }
+            }),
+        )
+        .route(
+            "/toncenter/api/v3/runGetMethod",
+            post(|Json(body): Json<Value>| async move {
+                assert_eq!(body["method"], "seqno");
+                Json(json!({"exit_code": 0, "stack": [{"type": "num", "value": "0x24"}]}))
+            }),
+        )
+        .route(
+            "/toncenter/api/v3/transactionsByMessage",
+            get(
+                move |axum::extract::Query(query): axum::extract::Query<
+                    std::collections::HashMap<String, String>,
+                >| {
+                    let tx = toncenter_tx.clone();
+                    let body_hash = body_hash.clone();
+                    async move {
+                        assert_eq!(query["direction"], "in");
+                        let transactions = if query
+                            .get("body_hash")
+                            .is_some_and(|hash| hash == &body_hash)
+                        {
+                            vec![tx]
+                        } else {
+                            Vec::new()
+                        };
+                        Json(json!({"transactions": transactions}))
+                    }
+                },
+            ),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let endpoints = [base.clone(), format!("{base}/toncenter")];
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let service = rpc_test_service();
+    assert_eq!(service.ton_seqno(&endpoints, &account).await.unwrap(), 37);
+    service.ton_send_boc(&endpoints, &signed).await.unwrap();
+    assert_eq!(
+        service
+            .ton_message_confirmed(&endpoints, &reference, &account, Some(&signed))
+            .await
+            .unwrap(),
+        Some(true)
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn evm_fee_estimates_tolerate_independent_rpc_heads() {
+    use axum::{extract::Path, routing::post, Json, Router};
+    let app = Router::new().route(
+        "/{node}",
+        post(|Path(node): Path<usize>, Json(request): Json<Value>| async move {
+            let value = match request["method"].as_str().unwrap() {
+                "eth_getBlockByNumber" => json!({"number": format!("0x{node:x}"), "baseFeePerGas": format!("0x{:x}", node * 10)}),
+                "eth_maxPriorityFeePerGas" => json!(format!("0x{:x}", node * 2)),
+                "eth_estimateGas" => json!(format!("0x{:x}", node * 21_000)),
+                _ => panic!("unexpected RPC call {request}"),
+            };
+            Json(json!({"jsonrpc": "2.0", "id": request["id"], "result": value}))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let service = rpc_test_service();
+    let net = super::chain::EvmNet {
+        rpcs: vec![format!("{base}/1"), format!("{base}/2")],
+        chain_id: 1,
+        usdt: service.cfg.usdt_wallet.clone(),
+    };
+    assert_eq!(service.evm_base_fee(&net).await.unwrap(), 20);
+    assert_eq!(service.evm_max_priority_fee(&net).await.unwrap(), 4);
+    assert_eq!(
+        service
+            .evm_estimate_gas(&net, &net.usdt, &net.usdt, &[], 0)
+            .await
+            .unwrap(),
+        42_000
+    );
+    task.abort();
+}
+
 pub(super) fn terms(direction: Direction) -> Terms {
     let cfg = config();
     let now = Utc::now();
@@ -1900,8 +2063,8 @@ async fn stalled_custody_and_failed_gas_funding_page_the_operator() {
     let wallet = Uuid::new_v4();
     client
         .batch_execute(&format!(
-            "INSERT INTO otc_public_offers(id,actor,seller_ever,body,idempotency_key)
-             VALUES('{offer}','seller','0:{}','{{}}','custody-offer');
+            "INSERT INTO otc_public_offers(id,actor,seller_ever,body,idempotency_key,state)
+             VALUES('{offer}','seller','0:{}','{{}}','custody-offer','taken');
              INSERT INTO otc_p2p_trades(id,offer_id,owner_actor,taker_actor,body,state,idempotency_key,pay_by)
              VALUES('{trade}','{offer}','seller','buyer','{{}}','delivery_pending','custody-trade',now()+interval '1 hour');
              INSERT INTO otc_temp_wallets(id,trade_id,role,chain,address,derivation_index,salt,key_ciphertext)
@@ -1920,20 +2083,143 @@ async fn stalled_custody_and_failed_gas_funding_page_the_operator() {
         format!("custody:{trade}"),
         format!("custody-gas:{trade}:usd"),
     ] {
-        let severity: String = client
+        let incident = client
             .query_one(
-                "SELECT severity FROM otc_incidents WHERE incident_key=$1",
+                "SELECT severity,trade_id,evidence FROM otc_incidents WHERE incident_key=$1",
                 &[&key],
             )
             .await
-            .unwrap()
-            .get(0);
-        assert_eq!(severity, "P1", "{key}");
+            .unwrap();
+        assert_eq!(incident.get::<_, String>(0), "P1", "{key}");
+        assert_eq!(incident.get::<_, Option<Uuid>>(1), None);
+        assert_eq!(incident.get::<_, Value>(2)["p2p_trade_id"], json!(trade));
     }
+    // A restart after a successful send can clear only the matching envelope.
+    // The next operation may need a fresh shortfall after spending that gas.
+    use super::repo::temp_wallets as wallets;
+    let address = format!("0x{}", "b".repeat(40));
+    client
+        .execute("DELETE FROM otc_temp_gas WHERE trade_id=$1", &[&trade])
+        .await
+        .unwrap();
+    assert!(wallets::claim_gas(&client, &trade, "usd", &address)
+        .await
+        .unwrap());
+    assert!(
+        wallets::set_gas_signed(&client, &trade, "usd", "first", &[1, 2, 3])
+            .await
+            .unwrap()
+    );
+    assert!(wallets::pending_treasury_send(&client, "ethereum")
+        .await
+        .unwrap());
+    assert!(!wallets::claim_gas(&client, &trade, "usd", &address)
+        .await
+        .unwrap());
+    wallets::complete_gas(&client, &trade, "usd", "different")
+        .await
+        .unwrap();
+    let stored = wallets::gas_funding(&client, &trade, "usd")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.reference.as_deref(), Some("first"));
+    assert_eq!(stored.signed.as_deref(), Some(&[1, 2, 3][..]));
+    client
+        .execute(
+            "UPDATE otc_temp_gas SET submitted_at=now()-interval '31 minutes' WHERE trade_id=$1",
+            &[&trade],
+        )
+        .await
+        .unwrap();
+    assert!(
+        wallets::gas_funding(&client, &trade, "usd")
+            .await
+            .unwrap()
+            .unwrap()
+            .overdue
+    );
+    assert_eq!(
+        super::repo::workers::failed_gas_funding(&client)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    wallets::complete_gas(&client, &trade, "usd", "first")
+        .await
+        .unwrap();
+    let stored = wallets::gas_funding(&client, &trade, "usd")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.state, "pending");
+    assert_eq!(stored.signed, None);
+    assert!(!wallets::pending_treasury_send(&client, "ethereum")
+        .await
+        .unwrap());
+    assert!(wallets::claim_gas(&client, &trade, "usd", &address)
+        .await
+        .unwrap());
+    assert!(
+        wallets::set_gas_signed(&client, &trade, "usd", "second", &[4, 5])
+            .await
+            .unwrap()
+    );
+
+    // Intents deposits keep their original memo, quote and signature through
+    // output retries. The durable delivery step can complete independently.
+    wallets::set_state(&client, &trade, "payout_claim", None)
+        .await
+        .unwrap();
+    wallets::set_intents_quote(
+        &client,
+        &trade,
+        "deposit",
+        "address",
+        Some("memo"),
+        "quote",
+        "23",
+        "20",
+        &[7],
+    )
+    .await
+    .unwrap();
+    assert!(wallets::claim_intents_payout(&client, &trade)
+        .await
+        .unwrap());
+    wallets::set_intents_payout_reference(&client, &trade, "output", &[8])
+        .await
+        .unwrap();
+    wallets::reset_intents_payout(&client, &trade, "output", "expired")
+        .await
+        .unwrap();
+    let row = wallets::due_settlements(&client)
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(row.reference.as_deref(), Some("deposit"));
+    assert_eq!(row.deposit_reference.as_deref(), Some("deposit"));
+    assert_eq!(row.deposit_memo.as_deref(), Some("memo"));
+    assert_eq!(row.payout_signed_transaction.as_deref(), Some(&[7][..]));
+    assert_eq!(row.output_signed_transaction, None);
+    wallets::mark_payout_confirmed(&client, &row).await.unwrap();
+    super::repo::p2p::finish_trade(&client, &trade)
+        .await
+        .unwrap();
+    assert_eq!(trade_state(&service, trade).await, "completed");
+    let offer_state: String = client
+        .query_one("SELECT state FROM otc_public_offers WHERE id=$1", &[&offer])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(offer_state, "settled");
+
     // Resolving the deal stops the page while the terminal rows stay for audit.
     client
         .execute(
-            "UPDATE otc_p2p_trades SET state='completed' WHERE id=$1",
+            "UPDATE otc_temp_settlements SET state='stalled' WHERE trade_id=$1",
             &[&trade],
         )
         .await

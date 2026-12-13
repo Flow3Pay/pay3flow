@@ -726,7 +726,7 @@ impl Service {
             .await?
             .ok_or(Error::NotFound)?;
         let state: String = row.get("state");
-        if matches!(state.as_str(), "delivery_pending" | "completed") {
+        if state == "delivery_pending" {
             if let Some(temp_state) = repo::temp_wallets::settlement_state(&tx, &id).await? {
                 if !matches!(temp_state.as_str(), "settled" | "fee_retained") {
                     return Err(Error::Conflict(
@@ -2222,7 +2222,7 @@ impl Service {
                     repo::p2p::fail_attempt(&client, &attempt).await?;
                     tracing::warn!(trade=%id, attempt=%attempt, "otc.p2p.transfer_failed");
                 }
-                Ok(Some(_)) => {
+                Ok(Some(evidence)) if evidence.successful => {
                     // The exact authorized transfer is in a block but the chain
                     // has not finalized it: the recipient already holds the
                     // funds, so record the sighting before the wait for
@@ -2230,7 +2230,7 @@ impl Service {
                     repo::p2p::mark_deposit_seen(&client, &attempt).await?;
                     tracing::debug!(trade=%id, attempt=%attempt, "otc.p2p.deposit_seen");
                 }
-                Ok(None) => {}
+                Ok(_) => {}
                 Err(error) => {
                     // A reader disagreement or a transient RPC fault says nothing about the
                     // transfer itself; keeping the attempt open is what prevents a resend.
@@ -2239,21 +2239,25 @@ impl Service {
                 }
             }
         }
+        drop(client);
         if let Err(error) = self.temp_settlement_tick().await {
             tracing::warn!(error=%error, "otc.p2p.temp_settlement_failed");
         }
+        let client = self.pool.get().await?;
         // Unpaid deals expire; the offer may return to the book.
         let stale = repo::p2p::stale_trades(&client).await?;
         for (id, offer_id) in stale {
-            repo::p2p::expire_trade(&client, &id).await?;
-            repo::p2p::reopen_offer(&client, &offer_id).await?;
-            tracing::info!(trade=%id, "otc.p2p.payment_expired");
+            if repo::p2p::expire_trade(&client, &id).await? {
+                repo::p2p::reopen_offer(&client, &offer_id).await?;
+                tracing::info!(trade=%id, "otc.p2p.payment_expired");
+            }
         }
         // A deal is only valid for its lifetime. A delivery that is still open
         // when the deadline passes is closed so it stops asking for action.
         for id in repo::p2p::expired_delivery_trades(&client).await? {
-            repo::p2p::expire_delivery_trade(&client, &id).await?;
-            tracing::info!(trade=%id, "otc.p2p.deal_expired");
+            if repo::p2p::expire_delivery_trade(&client, &id).await? {
+                tracing::info!(trade=%id, "otc.p2p.deal_expired");
+            }
         }
         for id in repo::p2p::overdue_trades(&client).await? {
             tracing::warn!(trade=%id, "otc.p2p.delivery_overdue");

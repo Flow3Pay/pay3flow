@@ -9,6 +9,15 @@ use num_bigint::BigUint;
 use std::str::FromStr;
 use tonlib_core::cell::{BagOfCells, Cell, CellBuilder};
 use tonlib_core::message::{CommonMsgInfo, JettonTransferMessage, TonMessage, TransferMessage};
+use tonlib_core::tlb_types::{
+    block::{
+        coins::Grams,
+        message::{CommonMsgInfo as TlbMsgInfo, Message},
+        msg_address::{MsgAddrNone, MsgAddressExt},
+    },
+    primitives::either::EitherRefLayout,
+    tlb::TLB,
+};
 use tonlib_core::types::TonAddress;
 use tonlib_core::wallet::mnemonic::KeyPair;
 use tonlib_core::wallet::ton_wallet::TonWallet;
@@ -47,14 +56,72 @@ fn wallet(public_key: &[u8], secret_key: Vec<u8>) -> Result<TonWallet> {
     .map_err(|_| invalid("temporary wallet TON address could not be derived"))
 }
 
-/// The hash TonAPI uses to address an external message, computed locally so
-/// the settlement row can be persisted before the message is broadcast.
+fn external_message(boc: &[u8]) -> Result<Message> {
+    Message::from_boc(boc).map_err(|_| invalid("TON external message could not be parsed"))
+}
+
+/// TEP-467 identity for external messages. Validators can change the import
+/// fee or drop the deployment state init when recording the same message.
 pub(crate) fn message_hash(boc: &[u8]) -> Result<String> {
-    let boc = BagOfCells::parse(boc).map_err(|_| invalid("TON message could not be parsed"))?;
-    let root = boc
-        .root(0)
-        .map_err(|_| invalid("TON message has no root cell"))?;
-    Ok(root.cell_hash().to_hex())
+    let mut message = external_message(boc)?;
+    let TlbMsgInfo::ExtIn(info) = &mut message.info else {
+        return Err(invalid("expected a TON external-in message"));
+    };
+    info.src = MsgAddressExt::None(MsgAddrNone {});
+    info.import_fee = Grams::new(BigUint::from(0u8));
+    message.init = None;
+    message.body.layout = EitherRefLayout::ToRef;
+    Ok(message
+        .to_cell()
+        .map_err(|_| invalid("TON message could not be normalized"))?
+        .cell_hash()
+        .to_hex())
+}
+
+pub(crate) fn message_body_hash(boc: &[u8]) -> Result<String> {
+    external_message(boc)?
+        .body
+        .value
+        .cell_hash()
+        .map(|hash| hash.to_hex())
+        .map_err(|_| invalid("TON signed message body could not be hashed"))
+}
+
+/// Wallet V4R2 puts the validity window and seqno after the signature and wallet ID.
+pub(crate) fn message_validity(boc: &[u8]) -> Result<(u32, u32)> {
+    let message = external_message(boc)?;
+    let mut body = message.body.value.parser();
+    let mut read = || -> std::result::Result<_, tonlib_core::cell::TonCellError> {
+        body.seek(512 + 32)?;
+        let valid_until = body.load_u32(32)?;
+        let seqno = body.load_u32(32)?;
+        Ok((valid_until, seqno))
+    };
+    read().map_err(|_| invalid("TON wallet message validity could not be read"))
+}
+
+pub(crate) fn jetton_transfer(boc: &[u8]) -> Result<(String, String)> {
+    let message = external_message(boc)?;
+    let transfer = message
+        .body
+        .value
+        .reference(0)
+        .map_err(|_| invalid("TON wallet message has no internal transfer"))?;
+    let transfer = TransferMessage::parse(transfer)
+        .map_err(|_| invalid("TON wallet internal transfer is malformed"))?;
+    let jetton = JettonTransferMessage::parse(&transfer.body)
+        .map_err(|_| invalid("TON wallet message has no jetton transfer"))?;
+    Ok((jetton.destination.to_string(), jetton.amount.to_string()))
+}
+
+fn outgoing_message(to: &TonAddress, amount: u64, bounce: bool) -> CommonMsgInfo {
+    let mut info = CommonMsgInfo::new_default_internal(to, &BigUint::from(amount));
+    if let CommonMsgInfo::InternalMessage(message) = &mut info {
+        message.ihr_disabled = true;
+        message.bounce = bounce;
+        message.bounced = false;
+    }
+    info
 }
 
 pub(crate) fn address(public_key: &[u8]) -> Result<String> {
@@ -150,6 +217,7 @@ impl WalletMaterial {
                 let mut body =
                     JettonTransferMessage::new(&destination, &BigUint::from(transfer.amount));
                 body.query_id = u64::from(transfer.seqno);
+                body.response_destination = wallet.address.clone();
                 if let Some(comment) = comment.clone() {
                     body.forward_payload = comment.to_arc();
                     body.forward_ton_amount = BigUint::from(1u64);
@@ -158,15 +226,12 @@ impl WalletMaterial {
                     .build()
                     .map_err(|_| invalid("jetton transfer body could not be built"))?;
                 TransferMessage::new(
-                    CommonMsgInfo::new_default_internal(
-                        &jetton,
-                        &BigUint::from(JETTON_MESSAGE_VALUE),
-                    ),
+                    outgoing_message(&jetton, JETTON_MESSAGE_VALUE, true),
                     body.to_arc(),
                 )
             }
             None => TransferMessage::new(
-                CommonMsgInfo::new_default_internal(&destination, &BigUint::from(transfer.amount)),
+                outgoing_message(&destination, transfer.amount, false),
                 match comment.clone() {
                     Some(comment) => comment.to_arc(),
                     None => empty_cell()?.to_arc(),

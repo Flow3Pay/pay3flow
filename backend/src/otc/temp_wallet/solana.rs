@@ -8,12 +8,8 @@ use solana_message::Message;
 use solana_pubkey::Pubkey;
 use solana_transaction::Transaction;
 
-/// An SPL-token transfer between two token accounts owned by the temp wallet
-/// and the payee. Token-account addresses are supplied by the caller because
-/// the payer's associated account may not exist yet.
+/// An SPL-token transfer between the source and recipient's associated accounts.
 pub(crate) struct SplTransfer {
-    pub source_token_account: [u8; 32],
-    pub recipient_token_account: [u8; 32],
     /// The temporary wallet that owns the source token account.
     pub owner: [u8; 32],
     /// Owner of the receiving token account, used when it must be created.
@@ -52,6 +48,39 @@ pub(crate) fn recent_blockhash(signed: &[u8]) -> Result<String> {
     let transaction: Transaction = bincode::deserialize(signed)
         .map_err(|_| invalid("signed Solana transaction could not be read"))?;
     Ok(transaction.message.recent_blockhash.to_string())
+}
+
+/// Check legacy envelopes before replaying or crediting a booked payout.
+pub(crate) fn matches_spl_transfer(
+    signed: &[u8],
+    owner: &[u8; 32],
+    recipient: &[u8; 32],
+    mint: &[u8; 32],
+    amount: u128,
+) -> Result<bool> {
+    let transaction: Transaction = bincode::deserialize(signed)
+        .map_err(|_| invalid("signed Solana transaction could not be read"))?;
+    let message = transaction.message;
+    let Some(transfer) = message.instructions.last() else {
+        return Ok(false);
+    };
+    use spl_token_interface::instruction::TokenInstruction;
+    let account = |index: usize| {
+        transfer.accounts.get(index).and_then(|index| {
+            message
+                .account_keys
+                .get(usize::from(*index))
+                .map(|key| key.to_bytes())
+        })
+    };
+    Ok(message
+        .account_keys
+        .get(usize::from(transfer.program_id_index))
+        == Some(&spl_token_interface::id())
+        && matches!(TokenInstruction::unpack(&transfer.data), Ok(TokenInstruction::Transfer { amount: actual }) if u128::from(actual) == amount)
+        && account(0) == Some(associated_token_address(owner, mint))
+        && account(1) == Some(associated_token_address(recipient, mint))
+        && account(2) == Some(*owner))
 }
 
 pub(crate) fn address(public_key: &[u8]) -> Result<String> {
@@ -101,8 +130,12 @@ impl WalletMaterial {
         let seed = self.ed25519_secret()?;
         let keypair = keypair_from_seed(seed.as_slice())
             .map_err(|_| invalid("temporary wallet key is invalid"))?;
-        let source = Pubkey::new_from_array(transfer.source_token_account);
-        let destination = Pubkey::new_from_array(transfer.recipient_token_account);
+        let source =
+            Pubkey::new_from_array(associated_token_address(&transfer.owner, &transfer.mint));
+        let destination = Pubkey::new_from_array(associated_token_address(
+            &transfer.recipient_owner,
+            &transfer.mint,
+        ));
         let owner = Pubkey::new_from_array(transfer.owner);
         let mut instructions = Vec::new();
         if transfer.create_recipient_account {
@@ -178,8 +211,6 @@ mod tests {
         let owner: [u8; 32] = material.public_key().unwrap().try_into().unwrap();
         let bytes = material
             .sign_spl_transfer(&SplTransfer {
-                source_token_account: [3u8; 32],
-                recipient_token_account: [4u8; 32],
                 owner,
                 recipient_owner: [9u8; 32],
                 mint: [8u8; 32],
@@ -206,8 +237,6 @@ mod tests {
         let payee = [9u8; 32];
         let bytes = material
             .sign_spl_transfer(&SplTransfer {
-                source_token_account: associated_token_address(&owner, &mint),
-                recipient_token_account: associated_token_address(&payee, &mint),
                 owner,
                 recipient_owner: payee,
                 mint,
@@ -228,5 +257,7 @@ mod tests {
             .to_bytes(),
         );
         assert!(signature(&bytes).is_ok());
+        assert!(matches_spl_transfer(&bytes, &owner, &payee, &mint, 29_000_000).unwrap());
+        assert!(!matches_spl_transfer(&bytes, &owner, &[10u8; 32], &mint, 29_000_000).unwrap());
     }
 }

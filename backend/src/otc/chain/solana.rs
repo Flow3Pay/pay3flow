@@ -331,6 +331,7 @@ impl Service {
         signature: &str,
     ) -> Result<Option<bool>> {
         let mut last = None;
+        let mut pending = false;
         for endpoint in endpoints.iter().take(2) {
             match self
                 .solana_read(
@@ -346,19 +347,18 @@ impl Service {
                         .and_then(|statuses| statuses.first())
                         .cloned()
                         .unwrap_or(Value::Null);
-                    if status.is_null() {
-                        return Ok(None);
+                    if status["confirmationStatus"].as_str() == Some("finalized") {
+                        if let Some(error) = status.get("err") {
+                            return Ok(Some(error.is_null()));
+                        }
                     }
-                    if !matches!(
-                        status["confirmationStatus"].as_str(),
-                        Some("confirmed") | Some("finalized")
-                    ) {
-                        return Ok(None);
-                    }
-                    return Ok(Some(status["err"].is_null()));
+                    pending = true;
                 }
                 Err(error) => last = Some(error),
             }
+        }
+        if pending {
+            return Ok(None);
         }
         Err(last.unwrap_or_else(|| invalid("Solana signature status read failed")))
     }
@@ -380,10 +380,10 @@ impl Service {
                     json!([[signature], {"searchTransactionHistory": true}]),
                 )
                 .await?;
-            if status["value"]
+            if !status["value"]
                 .as_array()
                 .and_then(|statuses| statuses.first())
-                .is_some_and(|status| !status.is_null())
+                .is_some_and(Value::is_null)
             {
                 return Ok(false);
             }

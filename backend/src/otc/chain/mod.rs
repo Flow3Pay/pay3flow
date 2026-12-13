@@ -181,61 +181,54 @@ impl Service {
         }
         nonce.ok_or_else(|| invalid("no Ethereum RPC endpoint configured"))
     }
-    /// Broadcasts one already-signed EVM envelope to the first RPC. Sending is
+    /// Broadcasts one already-signed EVM envelope. Sending is
     /// kept separate from signing so a caller persists the envelope before it
     /// can be retried.
     pub(crate) async fn evm_send_raw(&self, net: &EvmNet, raw: &[u8]) -> Result<String> {
-        let url = net
-            .rpcs
-            .first()
-            .ok_or_else(|| invalid("no Ethereum RPC endpoint configured"))?;
-        let sent = match self
-            .evm_read(
-                url,
-                "eth_sendRawTransaction",
-                json!([format!("0x{}", wallet::hex(raw))]),
-            )
-            .await
-        {
-            Ok(sent) => sent,
-            Err(error)
-                if error
-                    .to_string()
-                    .to_ascii_lowercase()
-                    .contains("already known")
-                    || error
-                        .to_string()
-                        .to_ascii_lowercase()
-                        .contains("known transaction") =>
+        let expected = evm_transaction_hash(raw);
+        let params = json!([format!("0x{}", wallet::hex(raw))]);
+        let mut last = invalid("no Ethereum RPC endpoint configured");
+        for url in net.rpcs.iter().take(2) {
+            match self
+                .evm_read(url, "eth_sendRawTransaction", params.clone())
+                .await
             {
-                return Ok(evm_transaction_hash(raw));
+                Ok(hash)
+                    if hash
+                        .as_str()
+                        .is_some_and(|hash| hash.eq_ignore_ascii_case(&expected)) =>
+                {
+                    return Ok(expected);
+                }
+                Ok(_) => last = invalid("Ethereum RPC returned a different transaction hash"),
+                Err(error) => {
+                    let message = error.to_string().to_ascii_lowercase();
+                    if message.ends_with("already known")
+                        || message.ends_with(": known transaction")
+                        || message.contains(": known transaction:")
+                    {
+                        return Ok(expected);
+                    }
+                    last = error;
+                }
             }
-            Err(error) => return Err(error),
-        };
-        let hash = sent
-            .as_str()
-            .filter(|hash| {
-                hash.len() == 66
-                    && hash.starts_with("0x")
-                    && hash[2..].bytes().all(|byte| byte.is_ascii_hexdigit())
-            })
-            .ok_or_else(|| invalid("Ethereum RPC returned no transaction hash"))?;
-        Ok(hash.to_ascii_lowercase())
+        }
+        Err(last)
     }
 
     pub(crate) async fn evm_base_fee(&self, net: &EvmNet) -> Result<u128> {
-        let block = self
-            .evm_agree(net, "eth_getBlockByNumber", json!(["latest", false]))
-            .await?;
-        number(&block["baseFeePerGas"])
+        self.evm_upper_estimate(
+            net,
+            "eth_getBlockByNumber",
+            json!(["latest", false]),
+            |block| number(&block["baseFeePerGas"]),
+        )
+        .await
     }
 
     pub(crate) async fn evm_max_priority_fee(&self, net: &EvmNet) -> Result<u128> {
-        number(
-            &self
-                .evm_agree(net, "eth_maxPriorityFeePerGas", json!([]))
-                .await?,
-        )
+        self.evm_upper_estimate(net, "eth_maxPriorityFeePerGas", json!([]), number)
+            .await
     }
 
     pub(crate) async fn evm_estimate_gas(
@@ -246,36 +239,80 @@ impl Service {
         data: &[u8],
         value: u128,
     ) -> Result<u128> {
-        number(
-            &self
-                .evm_agree(
-                    net,
-                    "eth_estimateGas",
-                    json!([{
-                        "from": from,
-                        "to": to,
-                        "data": format!("0x{}", wallet::hex(data)),
-                        "value": format!("0x{value:x}"),
-                    }]),
-                )
-                .await?,
+        self.evm_upper_estimate(
+            net,
+            "eth_estimateGas",
+            json!([{
+                "from": from,
+                "to": to,
+                "data": format!("0x{}", wallet::hex(data)),
+                "value": format!("0x{value:x}"),
+            }]),
+            number,
         )
+        .await
     }
 
-    /// Signs and broadcasts a stablecoin transfer from a temporary wallet.
-    /// Fee, gas and nonce are read from both configured RPCs before signing.
-    pub(crate) async fn evm_temp_token_transfer(
+    async fn evm_upper_estimate(
         &self,
-        material: &WalletMaterial,
         net: &EvmNet,
-        token: &str,
-        to: &str,
-        amount: u128,
-    ) -> Result<String> {
-        let raw = self
-            .evm_sign_temp_token_transfer(material, net, token, to, amount)
-            .await?;
-        self.evm_send_raw(net, &raw).await
+        method: &str,
+        params: Value,
+        parse: fn(&Value) -> Result<u128>,
+    ) -> Result<u128> {
+        let [first, second, ..] = net.rpcs.as_slice() else {
+            return Err(invalid("two independent Ethereum RPCs required"));
+        };
+        let (first, second) = tokio::try_join!(
+            self.evm_read(first, method, params.clone()),
+            self.evm_read(second, method, params),
+        )?;
+        Ok(parse(&first)?.max(parse(&second)?))
+    }
+
+    pub(crate) async fn evm_finalized_receipt(
+        &self,
+        net: &EvmNet,
+        reference: &str,
+    ) -> Result<Option<bool>> {
+        let [first, second, ..] = net.rpcs.as_slice() else {
+            return Err(invalid("two independent Ethereum RPCs required"));
+        };
+        let (first, second) = tokio::try_join!(
+            self.evm_read(first, "eth_getTransactionReceipt", json!([reference])),
+            self.evm_read(second, "eth_getTransactionReceipt", json!([reference])),
+        )?;
+        if first.is_null() || second.is_null() {
+            return Ok(None);
+        }
+        let identity = |receipt: &Value| {
+            receipt["transactionHash"]
+                .as_str()
+                .is_some_and(|identity| identity.eq_ignore_ascii_case(reference))
+        };
+        let (Some(first_block), Some(second_block)) =
+            (first["blockHash"].as_str(), second["blockHash"].as_str())
+        else {
+            return Err(invalid("Ethereum RPC receipt is missing its block hash"));
+        };
+        let (height, status) = (number(&first["blockNumber"])?, number(&first["status"])?);
+        if !identity(&first) || !identity(&second) {
+            return Err(invalid(
+                "Ethereum RPC receipt has a different transaction hash",
+            ));
+        }
+        if !first_block.eq_ignore_ascii_case(second_block)
+            || height != number(&second["blockNumber"])?
+            || status != number(&second["status"])?
+            || height > self.evm_finalized_height(net).await?
+        {
+            return Ok(None);
+        }
+        match status {
+            0 => Ok(Some(false)),
+            1 => Ok(Some(true)),
+            _ => Err(invalid("Ethereum RPC receipt has an invalid status")),
+        }
     }
 
     /// Builds and signs an ERC-20 transfer without broadcasting it. Callers
