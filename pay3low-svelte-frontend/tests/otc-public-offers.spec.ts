@@ -1,13 +1,14 @@
 import { expect, test, type Page } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
+import type { PublicOffer } from "../src/lib/otc/public-offers";
 
 const ever = `0:${"a".repeat(64)}`, eth = `0x${"b".repeat(40)}`;
 const trustEth = `0x${"d".repeat(40)}`;
-async function setup(page: Page, options: { signedIn?: boolean; lostResponse?: boolean; verifiedEthereum?: boolean; advertiseWallets?: boolean; cancelledReplay?: boolean; failPublicRefresh?: boolean; failPrivateRefresh?: boolean; deals?: any[]; balances?: { ever?: string | null; usdt?: string | null; state?: "ok" | "unverified" | "unavailable"; fail?: boolean; networks?: Array<{ symbol: "USDT" | "USDC"; network: string; amount: string | null; state?: "ok" | "unverified" | "unavailable" }> }; destinationAssets?: any[]; minStablecoinAmount?: string } = {}) {
+async function setup(page: Page, options: { signedIn?: boolean; lostResponse?: boolean; verifiedEthereum?: boolean; advertiseWallets?: boolean; cancelledReplay?: boolean; failPublicRefresh?: boolean; failPrivateRefresh?: boolean; initialOffers?: PublicOffer[]; deals?: any[]; balances?: { ever?: string | null; usdt?: string | null; state?: "ok" | "unverified" | "unavailable"; fail?: boolean; networks?: Array<{ symbol: "USDT" | "USDC"; network: string; amount: string | null; state?: "ok" | "unverified" | "unavailable" }> }; destinationAssets?: any[]; minStablecoinAmount?: string } = {}) {
   const session = { token: "seller-token", actor: "https://relay.example/actors/seller", desk: false, expires_at: "2099-01-01T00:00:00Z", signing_wallet: { chain: "everscale", address: ever }, wallets: [{ chain: "everscale", address: ever, verified_at: new Date().toISOString() }] };
   if (options.verifiedEthereum) session.wallets.push({chain:"ethereum",address:eth,verified_at:new Date().toISOString()});
   const calls: { path: string; method: string; body: any; key: string | undefined }[] = [];
-  const offers: any[] = [];
+  const offers = [...(options.initialOffers ?? [])];
   const keys = new Map<string, any>();
   let lost = options.lostResponse;
   let cancelledReplay = options.cancelledReplay;
@@ -102,7 +103,7 @@ async function setup(page: Page, options: { signedIn?: boolean; lostResponse?: b
   await page.goto("/#/otc?market=EVER-USDT&side=sell");
   await expect(page.getByTestId("otc-workspace")).toHaveAttribute("data-state", "connected", { timeout: 20_000 });
   await expect(page.locator(".bridgeForm .sideTabs").getByRole("button", {name:"Sell EVER",exact:true})).toHaveAttribute("aria-pressed", "true");
-  return { calls, offers };
+  return { calls };
 }
 async function fill(page: Page) {
   await page.getByTestId("otc-offer-ever").fill("10.000000001");
@@ -610,11 +611,12 @@ test("a cancelled publication replay is never reported as a newly published offe
 });
 
 test("a saved publication populates the book and chart even if the following public refresh fails",async({page})=>{
+  await page.emulateMedia({ reducedMotion: "reduce" });
   await setup(page,{signedIn:true,failPublicRefresh:true});
   await setConnectedWallet(page, "evm", eth);
   await fill(page);
   await page.getByTestId("otc-publish-offer").click();
-  await expect(page.locator(".serviceControls [role=alert]")).toHaveText("Public offer refresh unavailable");
+  await expect(page.getByRole("region", { name: "Create Order" }).getByRole("status")).toHaveText("Public offer refresh unavailable");
   await expect(page.locator(".bookColumn").getByTestId("otc-public-offer")).toHaveCount(1);
   await expect(page.locator(".chartColumn .marketChart")).toHaveAttribute("data-points", "1");
   await page.locator(".bookColumn").getByTestId("otc-offer-take").click();
@@ -624,12 +626,14 @@ test("a saved publication populates the book and chart even if the following pub
 });
 
 test("public book loads despite a failed private history, with asks ascending and bids descending",async({page,isMobile})=>{
-  const f=await setup(page,{signedIn:true,failPrivateRefresh:true});
-  for(const [id,direction,amount,total] of [["ask-high","sell","10","3"],["bid-low","buy","10","1"],["ask-low","sell","10","2"],["bid-high","buy","10","1.5"]]){
-    f.offers.push({id,seller_ever:ever,state:"open",terms:{direction,ever_amount:amount,usdt_amount:total,usdt_address:eth},created_at:new Date().toISOString(),expires_at:"2099-01-01T00:00:00Z"});
-  }
-  await page.reload();
-  await expect(page.locator(".serviceControls [role=alert]")).toHaveText("Private offer list unavailable");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const pricesByOffer = [["ask-high", "sell", "3"], ["bid-low", "buy", "1"], ["ask-low", "sell", "2"], ["bid-high", "buy", "1.5"]] as const;
+  const initialOffers = pricesByOffer.map(([id, direction, total]) => ({
+    id, seller_ever: ever, state: "open", terms: { direction, ever_amount: "10", usdt_amount: total, usdt_address: eth },
+    created_at: new Date().toISOString(), expires_at: "2099-01-01T00:00:00Z",
+  }));
+  await setup(page, { signedIn: true, failPrivateRefresh: true, initialOffers });
+  await expect(page.getByRole("region", { name: "Create Order" }).getByRole("status")).toHaveText("Private offer list unavailable");
   const prices = page.locator(".bookColumn").getByTestId("otc-book-price");
   if (isMobile) {
     await expect(prices).toHaveText(["0.15", "0.1"]);
