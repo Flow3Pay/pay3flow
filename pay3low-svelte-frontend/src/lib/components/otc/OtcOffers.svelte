@@ -1,12 +1,12 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { locale } from "$lib/i18n";
-  import { getBalances, request, otcP2pNetwork, walletNetwork, type Session, type Direction, type WalletBalance } from "$lib/otc/service";
-  import { connectWallet, wallets } from "$lib/wallet-session";
-  import { requestOtcWallet } from "$lib/wallet-dialog";
+  import { getBalances, request, type Session, type Direction, type WalletBalance } from "$lib/otc/service";
+  import { wallets } from "$lib/wallet-session";
+  import { requestWalletConnection } from "$lib/wallet-dialog";
   import { sameWalletAddress } from "$lib/wallet-amount";
   import { isValidWalletAddress } from "$lib/wallet-address";
-  import { chainIdForNetwork, walletFamily } from "$lib/wallet-execution";
+  import { walletFamily } from "$lib/wallet-execution";
 import { fetchMarketPrices } from "$lib/exchange";
 import { otcNetworkAllowed } from "$lib/otc/p2p";
   import { saleRate, offerDecimal, offerTotal, offerEver, offerUnits, offerFloored, balanceUnits, offerShortfall, marketUsdtPerEver, marketUsdPerEver, walletNetworkBalance, MAX_OFFER_EVER_UNITS, MAX_OFFER_USDT_UNITS, type PublicOffer as Offer, type OfferHistoryPoint, type SaleTicketState, type Stablecoin } from "$lib/otc/public-offers";
@@ -19,19 +19,18 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
   export let direction: Direction = "sell";
   export let posting = false;
   export let onPublished: (side: Direction) => void = () => {};
-  let suggestionKey = "";
   let offers: Offer[] = [], mine: Offer[] = [], history: OfferHistoryPoint[] = [], error = "";
   let amountSource: "ever" | "usdt" = "ever";
   let stablecoin: Stablecoin = "USDT";
   let priceInput = "", priceMode = false, loadedDirection: Direction = "sell";
   let marketRate = "", marketUsdRate = "", marketPrice = true;
-  let everAmount = "", usdtAmount = "", receivingAddress = "", key = "";
+  let everAmount = "", usdtAmount = "", savedAddress = "", key = "";
   let stablecoinNetwork = "ethereum";
   let stablecoinAssets: Array<{ asset: string; symbol: Stablecoin; network: string; asset_id: string }> = [];
   let swapMinimums: Record<string, { incoming: string; outgoing: string; fee?: { incoming: string; outgoing: string } }> = {};
   // Server-owned product floor: fees must not dominate a small deal.
   let minStablecoinAmount = "30";
-  let linkingWallet = false, mounted = false, generation = 0, loadedActor = "";
+  let mounted = false, generation = 0, loadedActor = "";
   let marketAbort: AbortController | null = null;
   let balances: WalletBalance[] = [], balanceGeneration = 0;
   $: say = (en: string, ru: string) => $locale === "ru" ? ru : en;
@@ -40,15 +39,16 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
   $: if (mounted && (session?.actor || "") !== loadedActor) {
     const previousActor = loadedActor;
     loadedActor = session?.actor || ""; loadedDirection = direction; mine = []; error = "";
-    if (previousActor || !loadedActor) { everAmount = ""; usdtAmount = ""; stablecoin = "USDT"; receivingAddress = ""; key = ""; priceInput = ""; priceMode = false; marketPrice = true; }
+    if (previousActor || !loadedActor) { everAmount = ""; usdtAmount = ""; stablecoin = "USDT"; savedAddress = ""; key = ""; priceInput = ""; priceMode = false; marketPrice = true; }
     try {
       const draft = JSON.parse(localStorage.getItem(draftKey) || "null");
       if (draft && (draft.direction || "sell") === direction && [draft.ever_amount, draft.usdt_amount, draft.usdt_address, draft.key].every(value => typeof value === "string")) {
-        everAmount = draft.ever_amount; usdtAmount = draft.usdt_amount; receivingAddress = draft.usdt_address; key = draft.key; priceMode = !!draft.price_mode; priceInput = typeof draft.price_input === "string" ? draft.price_input : ""; amountSource = draft.amount_source === "usdt" ? "usdt" : "ever";
+        everAmount = draft.ever_amount; usdtAmount = draft.usdt_amount; savedAddress = draft.usdt_address; key = draft.key; priceMode = !!draft.price_mode; priceInput = typeof draft.price_input === "string" ? draft.price_input : ""; amountSource = draft.amount_source === "usdt" ? "usdt" : "ever";
         stablecoin = draft.stablecoin === "USDC" ? "USDC" : "USDT";
         const OTC_COMING_SOON = new Set(["avalanche-c", "polygon-pos", "aptos"]);
         const savedNetwork = typeof draft.stablecoin_network === "string" ? draft.stablecoin_network : "ethereum";
         stablecoinNetwork = OTC_COMING_SOON.has(savedNetwork) ? "ethereum" : savedNetwork;
+        if (stablecoinNetwork !== savedNetwork || !isValidWalletAddress(stablecoinNetwork, savedAddress)) key = "";
         if (typeof draft.market_price === "boolean") marketPrice = draft.market_price;
         else marketPrice = true;
       }
@@ -98,7 +98,12 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
   // row of the selected network is that payer's own balance. A non-EVM payment
   // is signed by the booked address itself, so its balance is read from that
   // address on the selected chain, not from the Ethereum rows.
-  $: stablecoinPaysFromEthereum = walletFamily(stablecoinNetwork) === "evm";
+  $: stablecoinFamily = walletFamily(stablecoinNetwork);
+  $: stablecoinPaysFromEthereum = stablecoinFamily === "evm";
+  // An unresolved publication must retry the exact address associated with its key.
+  $: connectedAddress = stablecoinFamily ? $wallets[stablecoinFamily]?.address ?? "" : "";
+  $: receivingAddress = key ? savedAddress : connectedAddress;
+  $: walletReady = isValidWalletAddress(stablecoinNetwork, receivingAddress);
   $: selectedNetworkBalance = walletNetworkBalance(balances, stablecoin, networkLabels[stablecoinNetwork] ?? stablecoinNetwork);
   let payerBalance = "", payerBalanceKey = "";
   $: {
@@ -147,53 +152,18 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
     ? say(`Minimum offer is ${minStablecoinAmount} ${stablecoin}.`, `Минимальная сумма предложения — ${minStablecoinAmount} ${stablecoin}.`)
     : swapMinimum && usdtUnits !== null && usdtUnits < (offerUnits(swapMinimum,6) ?? 0)
     ? say(`Minimum for the NEAR Intents swap is ${swapMinimum} ${stablecoin}.`, `Минимум для свопа через NEAR Intents — ${swapMinimum} ${stablecoin}.`)
-    : !isValidWalletAddress(stablecoinNetwork, receivingAddress)
-      ? say(`Enter a valid receiving ${stablecoin} address for ${networkLabel(stablecoinNetwork)}.`, `Укажите корректный адрес получения ${stablecoin} в сети ${networkLabel(stablecoinNetwork)}.`)
-      : "";
+    : "";
   const networkLabels: Record<string, string> = { ethereum: "Ethereum", sei: "Sei", "bnb-smart-chain": "BNB Smart Chain", "polygon-pos": "Polygon", "avalanche-c": "Avalanche", "arbitrum-one": "Arbitrum One", base: "Base", optimism: "Optimism", gnosis: "Gnosis", near: "NEAR", solana: "Solana", ton: "TON", sui: "Sui", aptos: "Aptos" };
   const networkLabel = (network: string) => networkLabels[network] ?? network;
   $: valid = !blockingReason;
   $: if (direction !== loadedDirection) resetDirection(direction);
-  function resetDirection(next: Direction) { loadedDirection = next; amountSource = next === "buy" ? "usdt" : "ever"; stablecoinNetwork = "ethereum"; receivingAddress = ""; key = ""; suggestionKey = ""; }
-  $: if (mounted) {
-    const family = walletFamily(stablecoinNetwork);
-    const connected = family && $wallets[family]?.address;
-    const address = connected || (family === "evm" ? ethereumWallet : "");
-    suggestRecipient(direction, stablecoinNetwork, address, session?.actor || "");
-  }
-  function suggestRecipient(side: Direction, network: string, address: string, actor: string) {
-    const next = `${actor}:${side}:${network}:${address}`;
-    if (next === suggestionKey) return;
-    suggestionKey = next;
-    if (address && !receivingAddress) { receivingAddress = address; edited(); }
-  }
+  function resetDirection(next: Direction) { loadedDirection = next; amountSource = next === "buy" ? "usdt" : "ever"; stablecoinNetwork = "ethereum"; key = ""; }
   function edited() { key = ""; }
-  async function useNetworkWallet() {
-    if (posting || busy || linkingWallet) return;
-    const family = walletFamily(stablecoinNetwork);
-    if (!family) {
-      error = say(`Connect a ${networkLabel(stablecoinNetwork)} wallet from the wallet menu.`, `Подключите кошелёк ${networkLabel(stablecoinNetwork)} через меню кошельков.`);
-      return;
-    }
-    if (!$wallets[family]) {
-      requestOtcWallet(stablecoinNetwork);
-      return;
-    }
-    const actor = session?.actor; linkingWallet = true; error = "";
-    try {
-      const target = stablecoinNetwork === "ethereum" ? walletNetwork("ethereum", otcP2pNetwork()) : stablecoinNetwork;
-      const wallet = await connectWallet(target);
-      if (session?.actor !== actor) return;
-      if (wallet.family !== family) throw new Error(say(`Select a ${networkLabel(stablecoinNetwork)} wallet.`, `Выберите кошелёк ${networkLabel(stablecoinNetwork)}.`));
-      if (wallet.family === "evm") {
-        const expected = stablecoinNetwork === "ethereum" ? otcP2pNetwork().chainId : chainIdForNetwork(stablecoinNetwork);
-        if (expected == null || wallet.chainId !== expected) {
-          throw new Error(say(`Select ${networkLabel(stablecoinNetwork)}.`, `Выберите сеть ${networkLabel(stablecoinNetwork)}.`));
-        }
-      }
-      receivingAddress = wallet.address; edited();
-    } catch (e) { if (session?.actor === actor) error = e instanceof Error ? e.message : "Connection failed"; }
-    finally { linkingWallet = false; }
+  function requestOffer() {
+    if (posting || busy) return;
+    if (!seller) onConnect();
+    else if (!walletReady) requestWalletConnection(stablecoinNetwork);
+    else void publish();
   }
   async function refresh() {
     if (!enabled) return;
@@ -228,21 +198,23 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
     }
   }
   async function publish() {
-    if (!enabled || !session || !seller || posting || busy || linkingWallet || !valid) return;
-    key ||= crypto.randomUUID();
+    if (!enabled || !session || !seller || posting || busy || !walletReady || !valid) return;
     const selectedAsset = stablecoinAssets.find(item => item.symbol === stablecoin && item.network === stablecoinNetwork);
     if (stablecoinNetwork !== "ethereum" && !selectedAsset) {
       error = say("That network is no longer available. Select it again.", "Эта сеть больше недоступна. Выберите её снова.");
       return;
     }
     const body = { direction, stablecoin, ever_amount: offerDecimal(everAmount,9)!, usdt_amount: offerDecimal(usdtAmount,6)!, usdt_address: receivingAddress.trim(), stablecoin_network: stablecoinNetwork, stablecoin_asset_id: selectedAsset?.asset_id };
+    const publicationKey = key || crypto.randomUUID();
     try {
-      localStorage.setItem(draftKey, JSON.stringify({ ...body, key, price_mode: priceMode, price_input: priceInput, amount_source: amountSource, market_price: marketPrice }));
+      localStorage.setItem(draftKey, JSON.stringify({ ...body, key: publicationKey, price_mode: priceMode, price_input: priceInput, amount_source: amountSource, market_price: marketPrice }));
     } catch { error = say("Enable browser storage to publish and safely retry an offer.", "Разрешите хранение данных в браузере для безопасной публикации и повторной проверки."); return; }
+    savedAddress = body.usdt_address;
+    key = publicationKey;
     posting = true; error = "";
     const owner = session;
     try {
-      const published = await request<Offer>("/offers", owner.token, body, key);
+      const published = await request<Offer>("/offers", owner.token, body, publicationKey);
       if (session?.token !== owner.token) return;
       generation++;
       mine = [published, ...mine.filter(offer => offer.id !== published.id)];
@@ -331,29 +303,21 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
     edited();
   }
   function changeStablecoin(value: Stablecoin) { stablecoin = value; edited(); if (marketAbort) void refreshMarket(marketAbort.signal); }
-  function changeAddress(value: string) { receivingAddress = value; edited(); }
   function changeStablecoinNetwork(value: string) {
     if (stablecoinNetwork === value) return;
-    const keepAddress = walletFamily(stablecoinNetwork) === "evm" && walletFamily(value) === "evm";
     stablecoinNetwork = value;
-    // A lowercase Ethereum address also passes NEAR's account syntax.
-    // Reuse addresses only between EVM networks where they identify the same account.
-    if (!keepAddress || !isValidWalletAddress(value, receivingAddress)) receivingAddress = "";
-    suggestionKey = "";
     edited();
   }
   $: ticket = {
-    direction, stablecoin, price, priceRounded, roundingAsset, amountFloored, shortfall, fundedBalance, blockingReason, belowMinimum, everAmount, usdtAmount, receivingAddress, addressValid: isValidWalletAddress(stablecoinNetwork, receivingAddress), stablecoinNetwork, swapMinimum, swapFee, swapOptions, supportedStablecoinAssets: stablecoinAssets.map(({ symbol, network }) => ({ symbol, network })), seller, askingRate, valid, linkingWallet,
+    direction, stablecoin, price, priceRounded, roundingAsset, amountFloored, shortfall, fundedBalance, blockingReason, belowMinimum, everAmount, usdtAmount, walletReady, stablecoinNetwork, swapMinimum, swapFee, swapOptions, supportedStablecoinAssets: stablecoinAssets.map(({ symbol, network }) => ({ symbol, network })), seller, askingRate, valid,
     marketPrice, marketRate, marketUsdRate, usdtApprox, everApprox, error,
     onPrice: changePrice,
     onEver: changeEver,
     onUsdt: changeUsdt,
     onStablecoin: changeStablecoin,
-    onAddress: changeAddress,
     onStablecoinNetwork: changeStablecoinNetwork,
-    onUseWallet: useNetworkWallet,
     onMarketPrice: useMarketPrice,
-    onRequest: () => seller ? void publish() : onConnect(),
+    onRequest: requestOffer,
   } satisfies SaleTicketState;
 </script>
 

@@ -24,11 +24,11 @@ export type OtcWalletDialog = {
 };
 
 export const otcWalletDialog = writable<OtcWalletDialog | null>(null);
-export const otcWalletAutoNetwork = writable<string | null>(null);
+export const walletConnectionNetwork = writable<string | null>(null);
 
-export function requestOtcWallet(network: string) {
-  otcWalletAutoNetwork.set(network);
-  openWalletDialog("otc");
+export function requestWalletConnection(network: string) {
+  walletConnectionNetwork.set(network);
+  openWalletDialog("wallets");
 }
 export const walletDialogMode = writable<"wallets" | "otc" | null>(null);
 /** Active venues can supply their own wallet connector and profile dialog. */
@@ -41,5 +41,6 @@ export function openWalletDialog(mode: "wallets" | "otc") {
 export function closeWalletDialog() {
   const mode = get(walletDialogMode);
   walletDialogMode.set(null);
+  walletConnectionNetwork.set(null);
   if (mode === "otc") get(otcWalletDialog)?.onClose();
 }

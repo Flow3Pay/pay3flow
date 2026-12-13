@@ -12,9 +12,9 @@
   import { avatarRevision, resolveAvatarTarget, type AvatarTarget } from "$lib/avatar-profile";
   import { getAnonymousUserId } from "$lib/anonymous-user";
 import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesAppKitEvm, walletConnectEvmAvailable, WALLETCONNECT_EVM_CONNECTOR_ID, walletFamily, type WalletFamily } from "$lib/wallet-execution";
-  import { getWalletCustody, otcEvmNetwork, setWalletCustody, type WalletCustodyPreference } from "$lib/otc/service";
+  import { getWalletCustody, otcEvmNetwork, otcP2pNetwork, setWalletCustody, walletNetwork, type WalletCustodyPreference } from "$lib/otc/service";
   import { mobileWalletLinks, type MobileWalletLink } from "$lib/mobile-wallet-links";
-  import { walletDialogMode, otcWalletDialog, otcWalletAutoNetwork, venueWalletMenu, openWalletDialog, closeWalletDialog } from "$lib/wallet-dialog";
+  import { walletDialogMode, otcWalletDialog, walletConnectionNetwork, venueWalletMenu, openWalletDialog, closeWalletDialog } from "$lib/wallet-dialog";
   import PickerOptionCard from "./PickerOptionCard.svelte";
   import AvatarStudio from "./AvatarStudio.svelte";
 
@@ -29,13 +29,8 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
     { family: "near", network: "near", label: "NEAR", icon: assetIcon("near"), keywords: "NEAR Protocol нир" },
   ];
   $: open = $walletDialogMode !== null;
-  $: if (open && account && $otcWalletAutoNetwork) {
-    const network = $otcWalletAutoNetwork;
-    otcWalletAutoNetwork.set(null);
-    const family = walletFamily(network);
-    if (family) void selectChoice(family, network);
-  }
   $: account = $walletDialogMode === "otc" ? $otcWalletDialog : null;
+  $: if (open && $walletConnectionNetwork) void openRequestedConnection($walletConnectionNetwork);
   let query = "";
   $: if (!open) { query = ""; error = ""; connectorStep = null; evmStep = null; }
   let searchInput: HTMLInputElement;
@@ -267,6 +262,16 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
     if (options.length > 1) return true;
     return walletConnectEvmAvailable() && options.some(option => option.id !== WALLETCONNECT_EVM_CONNECTOR_ID);
   }
+  async function openRequestedConnection(network: string) {
+    const family = walletFamily(network);
+    if (!family) return;
+    if (family !== "evm") {
+      await selectChoice(family, network);
+      return;
+    }
+    const options = await evmWalletChoices().catch(() => []);
+    if (get(walletConnectionNetwork) === network) openConnectorStep(family, network, options);
+  }
   async function selectChoice(family: WalletFamily, network: string) {
     if (working) return;
     if (family === "evm" && !network) {
@@ -350,8 +355,12 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
   }
   async function connect(family: WalletFamily, network: string, connectorId?: string) {
     if (busy) return;
+    const requested = get(walletConnectionNetwork) === network;
     busy = family;
     error = "";
+    if (requested && (family === "near" || family === "ton" || connectorId === WALLETCONNECT_EVM_CONNECTOR_ID)) {
+      providerHandoff = true;
+    }
     const hadConnectorStep = Boolean(connectorStep);
     try {
       const context = account;
@@ -366,12 +375,15 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
         else await connectWallet(network, connectorId);
         if (!hadConnectorStep) return;
       } else {
-        await connectWallet(network, connectorId);
+        const target = requested && network === "ethereum" ? walletNetwork(network, otcP2pNetwork()) : network;
+        await connectWallet(target, connectorId);
       }
+      if (requested && get(walletConnectionNetwork) === network) closeWalletDialog();
     }
     catch (cause) { error = cause instanceof Error ? copy(cause.message) : copy("Wallet connection failed"); }
     finally {
       busy = null;
+      providerHandoff = false;
       void focusChoice(network);
     }
     // Drop the step only when the connection succeeded; keep it if it failed so the user can retry.
@@ -539,7 +551,7 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
             {#if !visibleChoices.length}<div class="emptySearch" role="status"><strong>{copy("No wallets found")}</strong><span>{copy("Try a different search.")}</span></div>{/if}
             {/if}
           </section>
-          {#if mobile && !$wallets.evm && !connectorStep && !evmStep}
+          {#if mobile && !$wallets.evm && !evmStep && (!connectorStep || ($walletConnectionNetwork && connectorStep.family === "evm"))}
             <section class="mobileWallets" aria-label={copy("Mobile wallet apps")}>
               <h3>{copy("Open Pay3Flow in a wallet app")}</h3>
               <p>{copy("Choose your wallet app. Pay3Flow will reopen inside its browser, where the wallet can connect directly.")}</p>
