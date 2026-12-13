@@ -193,6 +193,9 @@ published for, the supported receiving networks are offered as a picker instead
 of a raw option list, and where the verified EVM address is valid on the chosen
 network it is prefilled and remains editable; other formats must be entered by
 hand and are validated before the button enables. The accept request carries the
+explicit `stablecoin_address` and `stablecoin_asset_id` for a Buy offer whose
+receiving network is outside Ethereum. Ethereum can use the taker's verified
+wallet address when `stablecoin_address` is omitted. For a Sell offer it carries the
 stablecoin source network and asset ID chosen on that card (`payment_source`,
 `payment_source_asset_id`), so the server can freeze a routable payer source and
 the deal window opens on it after confirmation. A sell offer's taker only

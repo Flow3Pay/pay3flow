@@ -1160,6 +1160,15 @@ const OPERATIONS: &[Operation] = &[
         true,
     ),
     (
+        "/api/otc/offers/{id}/accept",
+        "post",
+        "Accept an OTC offer",
+        "Reserve an open offer and create a deal. A Buy offer with a non-Ethereum receiving network requires its stablecoin_address and stablecoin_asset_id. Ethereum defaults to the taker's verified Ethereum address. A Sell offer uses the offer's receiving terms.",
+        "OTC",
+        true,
+        true,
+    ),
+    (
         "/api/otc/p2p/trades/{id}/prepare",
         "post",
         "Prepare an OTC deal transfer",
@@ -1736,7 +1745,7 @@ fn add_operation(paths: &mut Map<String, Value>, operation: Operation) {
 
     if request_body {
         operation["requestBody"] = json!({
-            "required": true,
+            "required": path != "/api/otc/offers/{id}/accept",
             "content": { "application/json": { "schema": request_schema(path, method) } }
         });
     }
@@ -1795,6 +1804,16 @@ fn request_schema(path: &str, method: &str) -> Value {
             "usdt_address":{"type":"string"},
             "stablecoin_network":{"type":"string","default":"ethereum"},
             "stablecoin_asset_id":{"type":"string","nullable":true}
+        }});
+    }
+    if path == "/api/otc/offers/{id}/accept" && method == "post" {
+        return json!({"type":"object", "additionalProperties":false, "properties":{
+            "stablecoin_network":{"type":"string","default":"ethereum"},
+            "stablecoin_asset_id":{"type":"string","description":"Required when accepting a Buy offer on a non-Ethereum receiving network."},
+            "stablecoin_address":{"type":"string","description":"The taker's receiving address. Required when accepting a Buy offer on a non-Ethereum receiving network."},
+            "payment_source":{"type":"string","description":"Source asset for the taker of a Sell offer, written as SYMBOL@network."},
+            "payment_source_asset_id":{"type":"string"},
+            "taker_ever":{"type":"string","description":"EVER receiving address for the taker of a Sell offer."}
         }});
     }
     if path == "/api/otc/p2p/trades/{id}/prepare" && method == "post" {
@@ -1939,7 +1958,11 @@ fn success_response(path: &str, method: &str) -> Value {
 
 fn extra_parameters(path: &str, method: &str) -> Vec<Value> {
     let mut parameters = Vec::new();
-    if matches!(path, "/api/otc/offers" | "/api/otc/p2p/trades/{id}/prepare") && method == "post" {
+    if matches!(
+        path,
+        "/api/otc/offers" | "/api/otc/offers/{id}/accept" | "/api/otc/p2p/trades/{id}/prepare"
+    ) && method == "post"
+    {
         parameters.push(json!({
             "name":"Idempotency-Key", "in":"header", "required":true,
             "schema":{"type":"string","minLength":1,"maxLength":128}

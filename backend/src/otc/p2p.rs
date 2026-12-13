@@ -110,7 +110,8 @@ fn accepted_destination(
         destination
             .stablecoin_address
             .as_deref()
-            .unwrap_or(default_address)
+            .or((network == "ethereum").then_some(default_address))
+            .ok_or_else(|| invalid("stablecoin receiving address is required for this network"))?
             .trim()
             .to_string()
     } else {
