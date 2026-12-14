@@ -76,7 +76,7 @@ impl From<&str> for DealPrepareRequest {
 fn accepted_destination(
     direction: Direction,
     offer_terms: &Value,
-    default_address: &str,
+    default_address: Option<&str>,
     destination: AcceptOfferRequest,
 ) -> Result<(String, Option<String>, String)> {
     if direction == Direction::Sell
@@ -110,12 +110,16 @@ fn accepted_destination(
         destination
             .stablecoin_address
             .as_deref()
-            .or((network == "ethereum").then_some(default_address))
+            .or(default_address.filter(|_| network == "ethereum"))
             .ok_or_else(|| invalid("stablecoin receiving address is required for this network"))?
             .trim()
             .to_string()
     } else {
-        default_address.trim().to_string()
+        offer_terms["usdt_address"]
+            .as_str()
+            .ok_or_else(|| invalid("offer terms are malformed"))?
+            .trim()
+            .to_string()
     };
     crate::route_execution::validate_otc_wallet_address(&network, &address)
         .map_err(|_| invalid("invalid stablecoin receiving address"))?;
@@ -239,15 +243,6 @@ impl Service {
         if !self.p2p_available() {
             return Err(Error::Disabled);
         }
-        let taker_eth = self.wallet(actor, "ethereum").await?;
-        // The taker of a buy offer signs the EVER leg and therefore needs a
-        // verified EVER wallet. The taker of a sell offer only receives EVER, so
-        // a missing wallet is tolerated until the destination is resolved.
-        let taker_ever_wallet = match self.wallet(actor, "everscale").await {
-            Ok(address) => Some(address),
-            Err(Error::VerificationRequired("everscale")) => None,
-            Err(error) => return Err(error),
-        };
         let mut client = self.pool.get().await?;
         let tx = client.transaction().await?;
         repo::p2p::lock_offer(&tx, &format!("otc-p2p-offer:{offer_id}")).await?;
@@ -351,7 +346,7 @@ impl Service {
             ));
         }
         let taker_ever = match direction {
-            Direction::Buy => taker_ever_wallet.ok_or(Error::VerificationRequired("everscale"))?,
+            Direction::Buy => repo::verified_wallet(&tx, actor, "everscale").await?,
             Direction::Sell => match destination
                 .taker_ever
                 .as_deref()
@@ -360,18 +355,10 @@ impl Service {
             {
                 Some(address) => super::wallet::address("everscale", address)
                     .map_err(|_| invalid("invalid EVER receiving address"))?,
-                None => taker_ever_wallet.ok_or(Error::VerificationRequired("everscale"))?,
+                None => repo::verified_wallet(&tx, actor, "everscale").await?,
             },
         };
-        let (usdt_payer, default_usdt_payee, ever_payer, ever_payee) = match direction {
-            Direction::Sell => (taker_eth, usdt_address.clone(), seller_ever, taker_ever),
-            Direction::Buy => (usdt_address, taker_eth, taker_ever, seller_ever),
-        };
-        // Read the payer's chosen source before the destination request is
-        // consumed below.
         let payer_source = accepted_payer_source(&destination, &stablecoin)?;
-        let (output_network, mut output_asset_id, usdt_payee) =
-            accepted_destination(direction, &terms, &default_usdt_payee, destination)?;
         let (payer_network, payer_asset_id) = if direction == Direction::Buy {
             (
                 offer_network.to_string(),
@@ -383,6 +370,37 @@ impl Service {
                 // original Ethereum default so they keep working.
                 ("ethereum".to_string(), None)
             })
+        };
+        let default_usdt_payee = if direction == Direction::Buy
+            && destination.stablecoin_address.is_none()
+            && crate::route_engine::canonical_network_id(
+                destination
+                    .stablecoin_network
+                    .as_deref()
+                    .unwrap_or("ethereum"),
+            ) == "ethereum"
+        {
+            Some(repo::verified_wallet(&tx, actor, "ethereum").await?)
+        } else {
+            None
+        };
+        let (output_network, mut output_asset_id, usdt_payee) = accepted_destination(
+            direction,
+            &terms,
+            default_usdt_payee.as_deref(),
+            destination,
+        )?;
+        let (usdt_payer, ever_payer, ever_payee) = match direction {
+            Direction::Buy => (Some(usdt_address), taker_ever, seller_ever),
+            Direction::Sell => {
+                let payer = if super::config::evm_chain_id(&payer_network).is_some() {
+                    Some(repo::verified_wallet(&tx, actor, "ethereum").await?)
+                } else {
+                    // The handoff binds the signing address on the booked network.
+                    None
+                };
+                (payer, seller_ever, taker_ever)
+            }
         };
         ensure_no_tron_route(&payer_network, &output_network)?;
         let mut output_contract = token_contract.to_string();
@@ -467,7 +485,7 @@ impl Service {
                 }
             }
         }
-        if usdt_payer == usdt_payee || ever_payer == ever_payee {
+        if usdt_payer.as_deref() == Some(usdt_payee.as_str()) || ever_payer == ever_payee {
             return Err(Error::Conflict(
                 "offer uses the same wallet as your verified accounts".into(),
             ));
@@ -996,10 +1014,10 @@ impl Service {
         }
         if direct_non_evm_payment {
             let booked = body["usdt_payer"].as_str().unwrap_or_default();
-            let is_login_address = body["direction"] == "sell"
+            let needs_binding = body["direction"] == "sell"
                 && body["payer_wallet_bound"].as_bool() != Some(true)
-                && super::wallet::address("ethereum", booked).is_ok();
-            if is_login_address {
+                && (booked.is_empty() || super::wallet::address("ethereum", booked).is_ok());
+            if needs_binding {
                 let address = request
                     .source_address
                     .as_deref()
@@ -2821,7 +2839,7 @@ mod route_status_tests {
         let destination = accepted_destination(
             Direction::Buy,
             &json!({}),
-            &format!("0x{}", "a".repeat(40)),
+            None,
             AcceptOfferRequest {
                 stablecoin_network: Some("NEAR".into()),
                 stablecoin_asset_id: Some("nep141:usdt.near".into()),
@@ -2841,7 +2859,7 @@ mod route_status_tests {
         assert!(accepted_destination(
             Direction::Buy,
             &json!({}),
-            &default_address,
+            Some(&default_address),
             AcceptOfferRequest {
                 stablecoin_network: Some("near".into()),
                 stablecoin_address: Some("alice.near".into()),
@@ -2852,7 +2870,7 @@ mod route_status_tests {
         assert!(accepted_destination(
             Direction::Buy,
             &json!({}),
-            &default_address,
+            Some(&default_address),
             AcceptOfferRequest {
                 stablecoin_network: Some("ethereum".into()),
                 stablecoin_address: Some(format!("0x{}", "0".repeat(40))),
@@ -2863,7 +2881,7 @@ mod route_status_tests {
         assert!(accepted_destination(
             Direction::Sell,
             &json!({"stablecoin_network":"near","stablecoin_asset_id":"nep141:usdt.near"}),
-            "alice.near",
+            None,
             AcceptOfferRequest {
                 stablecoin_address: Some("mallory.near".into()),
                 ..AcceptOfferRequest::default()

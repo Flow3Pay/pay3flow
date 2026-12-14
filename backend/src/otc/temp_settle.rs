@@ -2536,9 +2536,6 @@ impl Service {
                 if !repo::temp_wallets::claim_refund(&client, &row.trade_id).await? {
                     return Ok(());
                 }
-                let payer = row.body["usdt_payer"]
-                    .as_str()
-                    .ok_or_else(|| invalid("deal payer is missing"))?;
                 let balance = self.refund_balance(row, chain, rpcs).await?;
                 if balance == 0 {
                     self.release_refunded(
@@ -2550,6 +2547,9 @@ impl Service {
                     tracing::info!(trade=%row.trade_id, "otc.temp.refund_empty");
                     return Ok(());
                 }
+                let payer = row.body["usdt_payer"].as_str().ok_or_else(|| {
+                    invalid("temporary wallet holds funds without a booked payer")
+                })?;
                 let Some((reference, signed)) = self
                     .sign_refund(&client, row, chain, rpcs, payer, balance)
                     .await?

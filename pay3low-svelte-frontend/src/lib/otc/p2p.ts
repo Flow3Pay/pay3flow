@@ -98,7 +98,7 @@ export interface P2pDealTerms {
   usdt_amount: string;
   ever_units: string;
   usdt_units: string;
-  usdt_payer: string;
+  usdt_payer: string | null;
   usdt_payee: string;
   /** Network and exact asset identity the stablecoin payer sends from. */
   payer_network?: string;

@@ -1163,7 +1163,7 @@ const OPERATIONS: &[Operation] = &[
         "/api/otc/offers/{id}/accept",
         "post",
         "Accept an OTC offer",
-        "Reserve an open offer and create a deal. A Buy offer with a non-Ethereum receiving network requires its stablecoin_address and stablecoin_asset_id. Ethereum defaults to the taker's verified Ethereum address. A Sell offer uses the offer's receiving terms.",
+        "Reserve an open offer and create a deal. A Buy offer requires a verified EVER wallet to send EVER. An explicit stablecoin_address is sufficient to receive stablecoin; non-Ethereum destinations also require stablecoin_asset_id. With no Ethereum receiving address, the taker's verified Ethereum address is the fallback. A Sell offer uses the offer's stablecoin receiving terms and accepts taker_ever as an EVER receiving address. The taker needs a verified Ethereum wallet when the booked payment source is EVM. For a non-EVM source, terms.usdt_payer may be null before transfer preparation.",
         "OTC",
         true,
         true,

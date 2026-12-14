@@ -259,10 +259,15 @@ is requested again when the payer prepares the separate fee transfer.
 
 The route deliberately bypasses the desk: it works with `enabled: false`, needs no
 inventory, relay account, RFQ, federation or staffed-hours gate, and the worker
-runs `p2p_tick` before the desk enablement check. Acceptance requires both a
-verified Ethereum and a verified EVER wallet for the acting account, refuses an
-actor's own offer, and refuses a counterparty address that equals one of the
-actor's verified wallets. A prepared leg stays locked until it resolves: a second
+runs `p2p_tick` before the desk enablement check. The taker of a Buy offer verifies
+the EVER wallet that sends EVER and can enter a stablecoin receiving address.
+If the receiving network is Ethereum and no address is supplied, the verified
+Ethereum address is the fallback. The taker of a Sell offer can enter an EVER
+receiving address. An EVM source needs a verified Ethereum payer. For a NEAR,
+Solana or TON source, the direct-payment handoff binds the connected source
+address. The on-chain deposit must match that address.
+The API refuses self-acceptance and equal payer and payee addresses.
+A prepared leg stays locked until it resolves: a second
 attempt for the same leg conflicts, cancellation is only possible while no
 payment handoff exists, and an unreadable observer reading keeps the attempt in
 `confirming` rather than `failed`, because marking a real payment failed would

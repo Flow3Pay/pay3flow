@@ -10,7 +10,7 @@ const custodyAddresses = {
   ton: "UQC4PWxCucg-jsDID6jHrvaEFQL0CY9N3Nq4jpLSBXanotqc",
 };
 
-type Fixture = { takerEver: string | null; takerUsdt: string | null; acceptError?: string; offerDirection?: "sell" | "buy"; offerNetwork?: string; sessionEver?: boolean; custodyNetwork?: "near" | "solana" | "ton" };
+type Fixture = { takerEver: string | null; takerUsdt: string | null; acceptError?: string; offerDirection?: "sell" | "buy"; offerNetwork?: string; sessionEver?: boolean; sessionEthereum?: boolean; custodyNetwork?: "near" | "solana" | "ton" };
 
 async function setup(page: Page, options: Fixture) {
   const session = {
@@ -18,7 +18,7 @@ async function setup(page: Page, options: Fixture) {
     signing_wallet: { chain: "everscale", address: ever },
     wallets: [
       ...(options.sessionEver === false ? [] : [{ chain: "everscale", address: ever, verified_at: new Date().toISOString() }]),
-      { chain: "ethereum", address: eth, verified_at: new Date().toISOString() },
+      ...(options.sessionEthereum === false ? [] : [{ chain: "ethereum", address: eth, verified_at: new Date().toISOString() }]),
     ],
   };
   const offer = {
@@ -77,6 +77,7 @@ async function setup(page: Page, options: Fixture) {
       buy_destination_assets: [
         { symbol: "USDT", network: "ethereum", asset_id: "nep141:eth-usdt" },
         { symbol: "USDT", network: "polygon-pos", asset_id: "nep141:pol-usdt" },
+        { symbol: "USDT", network: "near", asset_id: `nep141:${nearToken}` },
         { symbol: "USDT", network: "tron", asset_id: "nep141:trx-usdt" },
       ],
     };
@@ -84,11 +85,21 @@ async function setup(page: Page, options: Fixture) {
     else if (path === `/offers/${offer.id}/accept`) {
       if (options.acceptError) { status = 409; response = { error: options.acceptError }; }
       else {
+        const buy = offer.terms.direction === "buy";
         const deal = {
           id: "deal-1", offer_id: offer.id, state: "payment_pending", role: "taker", counterparty: offer.seller_ever,
-          my_leg: "payment", counterparty_leg: "payout", my_ever: ever, counterparty_ever: sellerEver,
+          my_leg: buy ? "payout" : "payment", counterparty_leg: buy ? "payment" : "payout",
+          my_ever: ever, counterparty_ever: sellerEver,
           my_confirmed: false, counterparty_confirmed: false, attempts: [],
-          terms: { ...offer.terms, usdt_payer: eth, usdt_payee: sellerEth, ever_payer: sellerEver, ever_payee: ever, stablecoin_asset_id: null },
+          terms: {
+            ...offer.terms,
+            usdt_payer: buy ? sellerEth : eth,
+            usdt_payee: buy ? body.stablecoin_address : sellerEth,
+            ever_payer: buy ? ever : sellerEver,
+            ever_payee: buy ? sellerEver : body.taker_ever,
+            stablecoin_network: buy ? body.stablecoin_network : offer.terms.stablecoin_network,
+            stablecoin_asset_id: buy ? body.stablecoin_asset_id : null,
+          },
           fee_accrued: false, pay_by: "2099-01-01T00:00:00Z", payout_by: null,
           expires_at: "2099-01-01T00:00:00Z", created_at: new Date().toISOString(),
         };
@@ -236,7 +247,7 @@ test("the receiving network picker excludes TRON and keeps the verified EVM addr
   await setup(page, { takerEver: "500", takerUsdt: "500", offerDirection: "buy" });
   const dialog = await openOffer(page, "buy");
   const choices = dialog.getByTestId("otc-buy-destination-network");
-  await expect(choices).toHaveCount(2);
+  await expect(choices).toHaveCount(3);
   await expect(choices.nth(0)).toHaveText("Ethereum");
   await expect(choices.nth(1)).toHaveText("Polygon");
   await expect(choices.nth(0)).toHaveAttribute("aria-pressed", "true");
@@ -248,6 +259,24 @@ test("the receiving network picker excludes TRON and keeps the verified EVM addr
   await expect(choices.nth(1)).toHaveAttribute("aria-pressed", "true");
   await expect(address).toHaveValue(eth);
   await expect(choices.getByText("TRON")).toHaveCount(0);
+});
+
+test("an EVER payer accepts a buy offer with a NEAR receiving address and only an EVER session", async ({ page }) => {
+  const { calls } = await setup(page, {
+    takerEver: "500", takerUsdt: null, offerDirection: "buy", sessionEthereum: false,
+  });
+  const dialog = await openOffer(page, "buy");
+  await dialog.getByRole("button", { name: "NEAR", exact: true }).click();
+  await dialog.getByTestId("otc-buy-destination-address").fill(nearPayer);
+  await dialog.getByTestId("otc-accept-offer").click();
+  await expect(page.getByTestId("otc-p2p-deal-id")).toBeVisible();
+  expect(calls.find(call => call.path === "/offers/offer-foreign/accept")?.body).toEqual({
+    stablecoin_network: "near",
+    stablecoin_asset_id: `nep141:${nearToken}`,
+    stablecoin_address: nearPayer,
+  });
+  expect(calls.some(call => call.path.endsWith("/challenge") || call.path.endsWith("/proof"))).toBe(false);
+  await expect(page.locator("#near-wallet-selector-modal .nws-modal-wrapper.open")).toHaveCount(0);
 });
 
 test("a rejected acceptance reports why instead of closing silently", async ({ page }) => {

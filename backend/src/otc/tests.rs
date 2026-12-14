@@ -1726,6 +1726,17 @@ async fn p2p_sell_offer_accepts_an_ever_destination_without_a_verified_wallet() 
 #[ignore = "requires OTC_TEST_DATABASE_URL; run cargo test otc::tests -- --include-ignored"]
 async fn p2p_buy_offer_flips_which_side_pays_usdt() {
     let (service, task, owner, taker) = p2p_fixture().await;
+    service
+        .pool
+        .get()
+        .await
+        .unwrap()
+        .execute(
+            "DELETE FROM otc_wallets WHERE actor=$1 AND chain='ethereum'",
+            &[&taker],
+        )
+        .await
+        .unwrap();
     let offer_id = published_offer(&service, &owner, Direction::Buy).await;
     // The taker of a buy offer names where they receive the stablecoin.
     let mut destination = acceptance();
@@ -1780,6 +1791,35 @@ async fn p2p_buy_offer_flips_which_side_pays_usdt() {
         matches!(error, super::error::Error::Conflict(_)),
         "{error:?}"
     );
+    // The owner pays from Ethereum while the taker receives on NEAR. Attach
+    // the reserved source wallet as the custody allocator does in production.
+    let escrow = format!("0x{}", "f".repeat(40));
+    let mut terms = deal["terms"].clone();
+    terms["temp_wallet"] = json!({
+        "chain": "ethereum",
+        "address": escrow,
+        "token": super::config::USDT,
+    });
+    service
+        .pool
+        .get()
+        .await
+        .unwrap()
+        .execute(
+            "UPDATE otc_p2p_trades SET body=$2 WHERE id=$1",
+            &[&id, &terms],
+        )
+        .await
+        .unwrap();
+    let payment = service
+        .p2p_prepare(&owner, id, "pay", "payment")
+        .await
+        .unwrap();
+    let instructions = &payment["attempt"]["instructions"];
+    assert_eq!(instructions["leg"]["sender"], deal["terms"]["usdt_payer"]);
+    assert_eq!(instructions["leg"]["recipient"], json!(escrow));
+    assert_eq!(instructions["call"]["chain_id"], json!(1));
+    assert_eq!(instructions["call"]["to"], json!(super::config::USDT));
     // An explicit NEAR destination needs a NEAR address. Older clients that
     // omit the destination still use the taker's verified Ethereum wallet.
     let another = published_offer(&service, &owner, Direction::Buy).await;
@@ -1796,6 +1836,24 @@ async fn p2p_buy_offer_flips_which_side_pays_usdt() {
         matches!(&error, super::error::Error::Invalid(message) if message.contains("receiving")),
         "{error:?}"
     );
+    assert!(matches!(
+        service
+            .accept_offer(&taker, another, "default-destination", acceptance())
+            .await,
+        Err(super::error::Error::VerificationRequired("ethereum"))
+    ));
+    let taker_eth = format!("0x{}", "d".repeat(40));
+    service
+        .pool
+        .get()
+        .await
+        .unwrap()
+        .execute(
+            "INSERT INTO otc_wallets VALUES($1,'ethereum',$2,now())",
+            &[&taker, &taker_eth],
+        )
+        .await
+        .unwrap();
     let defaulted = service
         .accept_offer(&taker, another, "default-destination", acceptance())
         .await
@@ -1865,6 +1923,17 @@ async fn p2p_prepare_builds_the_payment_handoff_and_blocks_duplicates() {
 #[ignore = "requires OTC_TEST_DATABASE_URL; run cargo test otc::tests -- --include-ignored"]
 async fn a_sell_order_binds_the_connected_wallet_before_preparing_a_custody_deposit() {
     let (mut service, task, owner, taker) = p2p_fixture().await;
+    service
+        .pool
+        .get()
+        .await
+        .unwrap()
+        .execute(
+            "DELETE FROM otc_wallets WHERE actor=$1 AND chain='ethereum'",
+            &[&taker],
+        )
+        .await
+        .unwrap();
     for (network, sender, escrow, token, another_wallet) in [
         (
             "near",
@@ -1893,14 +1962,20 @@ async fn a_sell_order_binds_the_connected_wallet_before_preparing_a_custody_depo
             vec!["http://127.0.0.1:1".into(), "http://127.0.0.1:2".into()],
         );
         let offer_id = published_offer(&service, &owner, Direction::Sell).await;
+        let destination = super::p2p::AcceptOfferRequest {
+            payment_source: Some(format!("USDT@{network}")),
+            payment_source_asset_id: Some(format!("nep141:{token}")),
+            ..acceptance()
+        };
         let deal = service
-            .accept_offer(&taker, offer_id, network, acceptance())
+            .accept_offer(&taker, offer_id, network, destination)
             .await
             .unwrap();
+        assert_eq!(deal["terms"]["usdt_payer"], Value::Null);
+        assert_eq!(deal["terms"]["payer_network"], json!(network));
         let id = deal_id(&deal).await;
         let mut terms = deal["terms"].clone();
         terms["temp_wallet"] = json!({"chain": network, "address": escrow, "token": token});
-        terms["payer_network"] = json!(network);
         service
             .pool
             .get()
