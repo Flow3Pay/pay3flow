@@ -1868,6 +1868,60 @@ async fn p2p_buy_offer_flips_which_side_pays_usdt() {
 
 #[tokio::test]
 #[ignore = "requires OTC_TEST_DATABASE_URL; run cargo test otc::tests -- --include-ignored"]
+async fn p2p_buy_offer_can_settle_on_its_booked_near_network_without_an_ethereum_route() {
+    let (mut service, task, owner, taker) = p2p_fixture().await;
+    let cfg = Arc::make_mut(&mut service.cfg);
+    cfg.fee_recipients.insert("near".into(), "fees.near".into());
+    cfg.p2p_chain_rpcs.insert(
+        "near".into(),
+        vec!["http://127.0.0.1:1".into(), "http://127.0.0.1:2".into()],
+    );
+    let provider = service.near_intents.as_ref().unwrap();
+    let near_tokens = provider
+        .supported_tokens()
+        .await
+        .into_iter()
+        .filter(|token| token.blockchain == "near")
+        .collect();
+    provider.set_supported_tokens(near_tokens);
+    let asset_id = "nep141:usdt.tether-token.near";
+    let offer = service
+        .post_public_offer(
+            &owner,
+            "offer",
+            super::public_offers::PublicOfferDraft {
+                stablecoin_network: "near".into(),
+                stablecoin_asset_id: Some(asset_id.into()),
+                ..draft(Direction::Buy, "owner.near")
+            },
+        )
+        .await
+        .unwrap();
+    let deal = service
+        .accept_offer(
+            &taker,
+            deal_id(&offer).await,
+            "accept",
+            super::p2p::AcceptOfferRequest {
+                stablecoin_network: Some("near".into()),
+                stablecoin_asset_id: Some(asset_id.into()),
+                stablecoin_address: Some("taker.near".into()),
+                ..acceptance()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(deal["terms"]["payer_network"], "near");
+    assert_eq!(deal["terms"]["payer_asset_id"], asset_id);
+    assert_eq!(deal["terms"]["usdt_payer"], "owner.near");
+    assert_eq!(deal["terms"]["stablecoin_network"], "near");
+    assert_eq!(deal["terms"]["usdt_payee"], "taker.near");
+    assert_eq!(deal["terms"]["intents_delivery"], Value::Null);
+    cleanup(service, task).await;
+}
+
+#[tokio::test]
+#[ignore = "requires OTC_TEST_DATABASE_URL; run cargo test otc::tests -- --include-ignored"]
 async fn p2p_prepare_builds_the_payment_handoff_and_blocks_duplicates() {
     let (service, task, owner, taker) = p2p_fixture().await;
     let offer_id = published_offer(&service, &owner, Direction::Sell).await;

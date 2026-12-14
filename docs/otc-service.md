@@ -229,7 +229,10 @@ selected route. The OTC asset catalog excludes TRON, and new TRON offers or
 acceptance of older TRON offers are rejected. The generator still supports TRON
 addresses for wallet tooling.
 `GET /api/otc/p2p/assets` returns the product floor as `min_stablecoin_amount`
-and per-network technical limits in `swap_minimums`.
+and per-network technical limits in `swap_minimums`. The buy-offer receiving
+picker matches the published paying asset to its `destination_asset_ids` in
+the route catalog. Acceptance checks the booked source for cross-network
+payouts. Same-network deals use the exact booked token.
 
 Each P2P deal accrues a service fee exactly once from the gross USDT
 leg (`otc_p2p_fees`; startup also applies `backend/migrations/otc_p2p_fees.sql`).

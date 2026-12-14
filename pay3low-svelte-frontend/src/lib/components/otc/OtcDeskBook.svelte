@@ -41,13 +41,15 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
   let selectedOffer: PublicOffer | null = null;
   let dialog: HTMLDialogElement;
   let copied = "";
-  let buyDestinationAssets: Array<{ symbol: "USDT" | "USDC"; network: string; asset_id: string }> = [];
+  type DestinationAsset = { symbol: "USDT" | "USDC"; network: string; asset_id: string };
+  let buyDestinationAssets: DestinationAsset[] = [];
+  let destinationAssets: DestinationAsset[] | undefined;
   type PaymentSource = { asset: string; symbol: "USDT" | "USDC"; network: string; asset_id: string; destination_asset_ids: string[] };
   let paymentSourceAssets: PaymentSource[] = [];
   let paymentSourceAsset = "";
   let destinationAssetId = "";
   $: offerToken = selectedOffer ? offerStablecoin(selectedOffer) : "USDT";
-  $: buyDestinationNetworks = buyDestinationAssets.filter(asset => asset.symbol === offerToken);
+  $: buyDestinationNetworks = buyDestinations(selectedOffer, destinationAssets, paymentSourceAssets, buyDestinationAssets);
   $: selectedBuyDestination = buyDestinationNetworks.find(asset => asset.asset_id === destinationAssetId)
     || buyDestinationNetworks.find(asset => asset.network === "ethereum")
     || buyDestinationNetworks[0]
@@ -69,7 +71,7 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
   // source network the provider can route to the seller's receiving network.
   $: paymentDestinationId = selectedOffer
     ? selectedOffer.terms.stablecoin_asset_id
-      || buyDestinationAssets.find(asset => asset.symbol === offerToken && asset.network === (selectedOffer?.terms.stablecoin_network || "ethereum"))?.asset_id
+      || (destinationAssets || buyDestinationAssets).find(asset => asset.symbol === offerToken && asset.network === (selectedOffer?.terms.stablecoin_network || "ethereum"))?.asset_id
       || ""
     : "";
   $: paymentNetworks = selectedOffer && takerPaysToken
@@ -90,8 +92,28 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
   // Reuse a connected wallet on the selected network. A verified EVM address is
   // still valid on every EVM chain, so it remains the fallback there.
   const defaultDestinationAddress = (network: string) => destinationAddressFor(network, wallets, evmAddress);
-  /** Prefer a network the trader already has a wallet for, without hiding the explicit picker. */
-  const preferredDestination = (symbol: string) => preferredDestinationAsset(buyDestinationAssets, symbol, wallets);
+  function buyDestinations(
+    offer: PublicOffer | null,
+    destinations: DestinationAsset[] | undefined,
+    sources: PaymentSource[],
+    legacyDestinations: DestinationAsset[],
+  ): DestinationAsset[] {
+    if (!offer || offerDirection(offer) !== "buy") return [];
+    const symbol = offerStablecoin(offer);
+    if (!destinations) return legacyDestinations.filter(asset => asset.symbol === symbol);
+    const sourceId = offer.terms.stablecoin_asset_id;
+    const source = sourceId
+      ? sources.find(asset => asset.asset_id === sourceId)
+      : sources.find(asset => asset.symbol === symbol && asset.network === (offer.terms.stablecoin_network || "ethereum"));
+    return destinations.filter(asset => asset.symbol === symbol && source?.destination_asset_ids.includes(asset.asset_id));
+  }
+  function preferredDestination(offer: PublicOffer) {
+    return preferredDestinationAsset(
+      buyDestinations(offer, destinationAssets, paymentSourceAssets, buyDestinationAssets),
+      offerStablecoin(offer),
+      wallets,
+    );
+  }
   $: destinationValid = !!selectedBuyDestination && isValidWalletAddress(destinationNetwork, destinationAddress.trim());
   // The taker of a sell offer receives EVER without signing that leg, so a
   // typed address is enough when no EVER wallet is connected or verified.
@@ -149,7 +171,7 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
     selectedOffer = offer;
     copied = "";
     paymentSourceAsset = "";
-    const initialDestination = preferredDestination(offerStablecoin(offer));
+    const initialDestination = preferredDestination(offer);
     destinationAssetId = initialDestination?.asset_id || "";
     destinationAddress = initialDestination ? defaultDestinationAddress(initialDestination.network) : "";
     everPayoutAddress = connectedAddress("everscale") || everAddress;
@@ -166,12 +188,13 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
     catch { copied = ""; }
   }
   onMount(() => {
-    void request<{ assets?: PaymentSource[]; buy_destination_assets?: typeof buyDestinationAssets }>("/p2p/assets")
+    void request<{ assets?: PaymentSource[]; destination_assets?: DestinationAsset[]; buy_destination_assets?: DestinationAsset[] }>("/p2p/assets")
       .then(result => {
         buyDestinationAssets = (result.buy_destination_assets || []).filter(asset => otcNetworkAllowed(asset.network));
+        destinationAssets = result.destination_assets?.filter(asset => otcNetworkAllowed(asset.network));
         paymentSourceAssets = (result.assets || []).filter(asset => otcNetworkAllowed(asset.network));
         if (selectedOffer && !destinationAssetId) {
-          const fallback = preferredDestination(offerToken);
+          const fallback = preferredDestination(selectedOffer);
           destinationAssetId = fallback?.asset_id || "";
           if (fallback && !destinationAddress) destinationAddress = defaultDestinationAddress(fallback.network);
         }

@@ -10,7 +10,7 @@ const custodyAddresses = {
   ton: "UQC4PWxCucg-jsDID6jHrvaEFQL0CY9N3Nq4jpLSBXanotqc",
 };
 
-type Fixture = { takerEver: string | null; takerUsdt: string | null; acceptError?: string; offerDirection?: "sell" | "buy"; offerNetwork?: string; sessionEver?: boolean; sessionEthereum?: boolean; custodyNetwork?: "near" | "solana" | "ton" };
+type Fixture = { takerEver: string | null; takerUsdt: string | null; acceptError?: string; offerDirection?: "sell" | "buy"; offerNetwork?: string; sessionEver?: boolean; sessionEthereum?: boolean; bookedNearSource?: boolean; custodyNetwork?: "near" | "solana" | "ton" };
 
 async function setup(page: Page, options: Fixture) {
   const session = {
@@ -26,7 +26,10 @@ async function setup(page: Page, options: Fixture) {
     created_at: new Date().toISOString(), expires_at: "2099-01-01T00:00:00Z",
     terms: {
       direction: options.offerDirection ?? "sell", stablecoin: "USDT", ever_amount: "100", usdt_amount: "10",
-      usdt_address: sellerEth, stablecoin_network: options.offerNetwork ?? "ethereum", ethereum_chain_id: 1,
+      usdt_address: options.bookedNearSource ? nearPayer : sellerEth,
+      stablecoin_network: options.bookedNearSource ? "near" : options.offerNetwork ?? "ethereum",
+      stablecoin_asset_id: options.bookedNearSource ? `nep141:${nearToken}` : undefined,
+      ethereum_chain_id: 1,
     },
   };
   const deals: any[] = options.custodyNetwork ? [{
@@ -73,7 +76,16 @@ async function setup(page: Page, options: Fixture) {
       ],
     };
     else if (path === "/p2p/assets") response = {
-      assets: [], destination_assets: [],
+      ...(options.bookedNearSource ? {
+        assets: [{
+          asset: "USDT@near", symbol: "USDT", network: "near", asset_id: `nep141:${nearToken}`,
+          destination_asset_ids: [`nep141:${nearToken}`],
+        }],
+        destination_assets: [
+          { symbol: "USDT", network: "ethereum", asset_id: "nep141:eth-usdt" },
+          { symbol: "USDT", network: "near", asset_id: `nep141:${nearToken}` },
+        ],
+      } : { assets: [] }),
       buy_destination_assets: [
         { symbol: "USDT", network: "ethereum", asset_id: "nep141:eth-usdt" },
         { symbol: "USDT", network: "polygon-pos", asset_id: "nep141:pol-usdt" },
@@ -277,6 +289,24 @@ test("an EVER payer accepts a buy offer with a NEAR receiving address and only a
   });
   expect(calls.some(call => call.path.endsWith("/challenge") || call.path.endsWith("/proof"))).toBe(false);
   await expect(page.locator("#near-wallet-selector-modal .nws-modal-wrapper.open")).toHaveCount(0);
+});
+
+test("a buy offer shows only destinations available from its booked stablecoin source", async ({ page }) => {
+  const { calls } = await setup(page, {
+    takerEver: "500", takerUsdt: null, offerDirection: "buy", bookedNearSource: true,
+  });
+  const dialog = await openOffer(page, "buy");
+  const networks = dialog.getByTestId("otc-buy-destination-network");
+  await expect(networks).toHaveCount(1);
+  await expect(networks.first()).toHaveText("NEAR");
+  await expect(networks.first()).toHaveAttribute("aria-pressed", "true");
+  await dialog.getByTestId("otc-buy-destination-address").fill("taker.near");
+  await dialog.getByTestId("otc-accept-offer").click();
+  await expect(page.getByTestId("otc-p2p-deal-id")).toBeVisible();
+  expect(calls.find(call => call.path === "/offers/offer-foreign/accept")?.body).toMatchObject({
+    stablecoin_network: "near",
+    stablecoin_asset_id: `nep141:${nearToken}`,
+  });
 });
 
 test("a rejected acceptance reports why instead of closing silently", async ({ page }) => {

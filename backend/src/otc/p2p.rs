@@ -468,22 +468,6 @@ impl Service {
             if fee_usdt_contract.is_none() {
                 return Err(Error::RouteUnavailable);
             }
-            if direction == Direction::Buy && output_network != "ethereum" {
-                let source_asset = Asset::new(stablecoin.symbol(), Some("ethereum"))?;
-                let source_token = provider
-                    .token_for_asset(&source_asset)
-                    .await
-                    .map_err(|_| Error::RouteUnavailable)?;
-                if source_token.decimals != Some(6)
-                    || source_token
-                        .contract_address
-                        .as_deref()
-                        .is_none_or(|address| !address.eq_ignore_ascii_case(stablecoin.contract()))
-                    || !provider.route_available(&source_asset, &output_asset).await
-                {
-                    return Err(Error::RouteUnavailable);
-                }
-            }
         }
         if usdt_payer.as_deref() == Some(usdt_payee.as_str()) || ever_payer == ever_payee {
             return Err(Error::Conflict(
@@ -521,39 +505,44 @@ impl Service {
         // Same-network payouts are signed directly from the temporary wallet, so
         // Accept no longer requires the treasury to front the stablecoin net.
         // Treasury gas is still preflighted above.
-        let temp_token = match temp_plan {
-            Some(_) if payer_network == output_network => {
-                Some((output_contract.clone(), payer_asset_id.clone()))
+        let routed_source = if cross_network && (direction == Direction::Buy || temp_plan.is_some())
+        {
+            let provider = self.near_intents.as_ref().ok_or(Error::RouteUnavailable)?;
+            let source_asset = Asset::new(stablecoin.symbol(), Some(&payer_network))
+                .map_err(|_| invalid("unsupported stablecoin paying network"))?;
+            let token_result = match payer_asset_id.as_deref() {
+                Some(asset_id) => provider.token_for_asset_id(&source_asset, asset_id).await,
+                None => provider.token_for_asset(&source_asset).await,
+            };
+            let token = token_result.map_err(|_| Error::RouteUnavailable)?;
+            if token.decimals != Some(6) || !token.symbol.eq_ignore_ascii_case(stablecoin.symbol())
+            {
+                return Err(invalid(
+                    "selected paying network token does not match the deal",
+                ));
             }
-            Some(_) => {
-                let provider = self.near_intents.as_ref().ok_or(Error::RouteUnavailable)?;
-                let source_asset = Asset::new(stablecoin.symbol(), Some(&payer_network))
-                    .map_err(|_| invalid("unsupported stablecoin paying network"))?;
-                let token_result = match payer_asset_id.as_deref() {
-                    Some(asset_id) => provider.token_for_asset_id(&source_asset, asset_id).await,
-                    None => provider.token_for_asset(&source_asset).await,
-                };
-                let token = token_result.map_err(|_| Error::RouteUnavailable)?;
-                if token.decimals != Some(6)
-                    || !token.symbol.eq_ignore_ascii_case(stablecoin.symbol())
-                {
-                    return Err(invalid(
-                        "selected paying network token does not match the deal",
-                    ));
-                }
-                let contract = token
-                    .contract_address
-                    .clone()
-                    .filter(|contract| !contract.trim().is_empty())
-                    .ok_or(Error::RouteUnavailable)?;
-                let output_asset = Asset::new(stablecoin.symbol(), Some(&output_network))
-                    .map_err(|_| invalid("unsupported stablecoin receiving network"))?;
-                if !provider.route_available(&source_asset, &output_asset).await {
-                    return Err(Error::RouteUnavailable);
-                }
-                Some((contract, Some(token.asset_id)))
+            let contract = token
+                .contract_address
+                .filter(|contract| !contract.trim().is_empty())
+                .ok_or(Error::RouteUnavailable)?;
+            let output_asset = Asset::new(stablecoin.symbol(), Some(&output_network))
+                .map_err(|_| invalid("unsupported stablecoin receiving network"))?;
+            if (payer_network == "ethereum"
+                && !contract.eq_ignore_ascii_case(stablecoin.contract()))
+                || !provider.route_available(&source_asset, &output_asset).await
+            {
+                return Err(Error::RouteUnavailable);
             }
-            None => None,
+            Some((contract, Some(token.asset_id)))
+        } else {
+            None
+        };
+        let temp_token = if temp_plan.is_none() {
+            None
+        } else if cross_network {
+            routed_source
+        } else {
+            Some((output_contract.clone(), payer_asset_id.clone()))
         };
         let mut body = json!({
             "direction": direction,
