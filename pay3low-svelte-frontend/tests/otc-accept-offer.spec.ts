@@ -1,21 +1,27 @@
 import { expect, test, type Page } from "@playwright/test";
+import { getAddress } from "viem";
 
 const ever = `0:${"a".repeat(64)}`, eth = `0x${"b".repeat(40)}`;
 const sellerEver = `0:${"c".repeat(64)}`, sellerEth = `0x${"d".repeat(40)}`;
 const nearPayer = "payer.near", nearDeposit = "custody.near", nearToken = "usdt.tether-token.near";
 const nearHash = "7".repeat(44);
+const ethHash = `0x${"8".repeat(64)}`;
+const ethToken = `0x${"9".repeat(40)}`;
 const custodyAddresses = {
+  ethereum: `0x${"f".repeat(40)}`,
   near: nearDeposit,
   solana: "GPcpfFvrycKRemZR4DHKAFVenxtoRhTVjJ5S4AxUjhBU",
   ton: "UQC4PWxCucg-jsDID6jHrvaEFQL0CY9N3Nq4jpLSBXanotqc",
 };
 
-type Fixture = { takerEver: string | null; takerUsdt: string | null; acceptError?: string; offerDirection?: "sell" | "buy"; offerNetwork?: string; sessionEver?: boolean; sessionEthereum?: boolean; bookedNearSource?: boolean; custodyNetwork?: "near" | "solana" | "ton" };
+type Fixture = { takerEver: string | null; takerUsdt: string | null; acceptError?: string; offerDirection?: "sell" | "buy"; offerNetwork?: string; sessionEver?: boolean; sessionEthereum?: boolean; bookedNearSource?: boolean; custodyNetwork?: keyof typeof custodyAddresses };
 
 async function setup(page: Page, options: Fixture) {
   const session = {
     token: "taker-token", actor: "https://relay.example/actors/taker", desk: false, expires_at: "2099-01-01T00:00:00Z",
-    signing_wallet: { chain: "everscale", address: ever },
+    signing_wallet: options.sessionEver === false
+      ? { chain: "ethereum", address: eth }
+      : { chain: "everscale", address: ever },
     wallets: [
       ...(options.sessionEver === false ? [] : [{ chain: "everscale", address: ever, verified_at: new Date().toISOString() }]),
       ...(options.sessionEthereum === false ? [] : [{ chain: "ethereum", address: eth, verified_at: new Date().toISOString() }]),
@@ -33,12 +39,13 @@ async function setup(page: Page, options: Fixture) {
     },
   };
   const deals: any[] = options.custodyNetwork ? [{
-    id: "deal-1", offer_id: offer.id, state: "payment_pending", role: "taker", counterparty: offer.seller_ever,
+    id: "deal-1", offer_id: offer.id, state: "payment_pending", role: options.offerDirection === "buy" ? "owner" : "taker", counterparty: offer.seller_ever,
     my_leg: "payment", counterparty_leg: "payout", my_ever: ever, counterparty_ever: sellerEver,
     my_confirmed: true, counterparty_confirmed: true, owner_confirmed: true, taker_confirmed: true, attempts: [],
     terms: {
       ...offer.terms, stablecoin_asset_id: `nep141:${offer.terms.stablecoin_network}-usdt`,
-      usdt_payer: eth, usdt_payee: sellerEth, ever_payer: sellerEver, ever_payee: ever,
+      usdt_payer: eth, usdt_payee: options.offerNetwork === "near" ? "recipient.near" : sellerEth,
+      ever_payer: sellerEver, ever_payee: ever,
       payer_network: options.custodyNetwork,
       temp_wallet: { chain: options.custodyNetwork, role: "usd_in", address: custodyAddresses[options.custodyNetwork] },
     },
@@ -117,18 +124,24 @@ async function setup(page: Page, options: Fixture) {
         };
         deals.unshift(deal); response = deal;
       }
-    } else if (path === "/p2p/trades/deal-1/prepare" && options.custodyNetwork === "near") {
+    } else if (path === "/p2p/trades/deal-1/prepare" && (options.custodyNetwork === "near" || options.custodyNetwork === "ethereum")) {
+      const near = options.custodyNetwork === "near";
       const attempt = {
-        id: "near-payment", kind: "payment", state: "prepared",
+        id: near ? "near-payment" : "eth-payment", kind: "payment", state: "prepared",
         instructions: {
-          leg: { chain: "near", sender: nearPayer, recipient: nearDeposit, transfer_amount: "10300000" },
-          call: { family: "near", to: nearDeposit, contract: nearToken, amount: "10300000" },
-          submit_path: "/p2p/attempts/near-payment/reference",
+          leg: {
+            chain: options.custodyNetwork, sender: near ? nearPayer : eth,
+            recipient: custodyAddresses[options.custodyNetwork], transfer_amount: "10300000",
+          },
+          call: near
+            ? { family: "near", to: nearDeposit, contract: nearToken, amount: "10300000" }
+            : { family: "evm", to: ethToken, chain_id: 1, data: "0x1234", nonce: "0" },
+          submit_path: `/p2p/attempts/${near ? "near-payment" : "eth-payment"}/reference`,
         },
       };
       deals[0].attempts = [attempt];
       response = { ...deals[0], attempt };
-    } else if (path === "/p2p/attempts/near-payment/reference" && options.custodyNetwork === "near") {
+    } else if (path === deals[0]?.attempts[0]?.instructions.submit_path) {
       deals[0].attempts[0].state = "submitted";
       response = { tracked: true };
     } else if (path === "/p2p/trades/deal-1") response = { deal: deals.find(item => item.id === "deal-1"), attempts: [] };
@@ -231,6 +244,43 @@ test("one direct NEAR payment click prepares the deposit, signs once and submits
     .toEqual([{ kind: "payment", source_address: nearPayer }]);
   expect(await page.evaluate(() => Reflect.get(window, "nearPaymentSignatures"))).toBe(1);
   await expect(modal.getByTestId("otc-payment-network-picker")).toHaveCount(0);
+});
+
+test("an Ethereum payer can fund a deal with a NEAR recipient using only MetaMask", async ({ page }) => {
+  await page.addInitScript(({ address, hash }) => {
+    const transactions: object[] = [];
+    Reflect.set(window, "ethPaymentTransactions", transactions);
+    Reflect.set(window, "ethereum", {
+      isMetaMask: true,
+      on() {},
+      removeListener() {},
+      async request({ method, params }: { method: string; params?: object[] }) {
+        switch (method) {
+          case "eth_accounts":
+          case "eth_requestAccounts": return [address];
+          case "eth_chainId": return "0x1";
+          case "eth_sendTransaction":
+            transactions.push(params![0]);
+            return hash;
+          default: throw new Error(`Unexpected MetaMask method: ${method}`);
+        }
+      },
+    });
+  }, { address: eth, hash: ethHash });
+  const { calls } = await setup(page, {
+    takerEver: null, takerUsdt: "500", custodyNetwork: "ethereum", offerNetwork: "near",
+    offerDirection: "buy", sessionEver: false,
+  });
+  const modal = page.getByTestId("otc-p2p-modal");
+  await modal.getByRole("button", { name: "Send directly", exact: true }).click();
+  await expect.poll(() => calls.filter(call => call.path === "/p2p/attempts/eth-payment/reference").map(call => call.body))
+    .toEqual([{ reference: ethHash }]);
+  expect(calls.filter(call => call.path === "/p2p/trades/deal-1/prepare").map(call => call.body))
+    .toEqual([{ kind: "payment" }]);
+  expect(await page.evaluate(() => Reflect.get(window, "ethPaymentTransactions"))).toEqual([
+    expect.objectContaining({ from: getAddress(eth), to: ethToken, data: "0x1234" }),
+  ]);
+  await expect(page.locator("#near-wallet-selector-modal .nws-modal-wrapper.open")).toHaveCount(0);
 });
 
 test("a sell offer accepts a typed EVER address when no EVER wallet is available", async ({ page }) => {
