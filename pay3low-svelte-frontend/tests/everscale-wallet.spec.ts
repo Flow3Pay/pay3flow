@@ -275,3 +275,15 @@ test("Everscale connections cannot execute an unsupported swap action", async ({
   expect(message).toBe("Everscale swap execution is not available for this provider.");
   expect(await page.evaluate(() => (window as any).everCalls.every((call: any) => ["getProviderState", "requestPermissions"].includes(call.method)))).toBe(true);
 });
+
+test("TON shows the injected Trust Wallet bridge alongside TON Connect", async ({ page }, testInfo) => {
+  await page.addInitScript(() => {
+    Reflect.set(window, "trustwallet", { tonconnect: { connect() {} } });
+  });
+  await setup(page, "missing");
+  await page.getByRole("button", { name: "Connect TON wallet", exact: true }).click();
+  const picker = page.locator("#wallet-connections");
+  await expect(picker.getByRole("button", { name: "Connect with Trust Wallet" })).toBeVisible();
+  await expect(picker.getByRole("button", { name: "Connect with TON Connect" })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("ton-choices.png") });
+});

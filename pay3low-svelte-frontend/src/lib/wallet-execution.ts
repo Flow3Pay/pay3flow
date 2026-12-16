@@ -498,6 +498,28 @@ export async function connectEvm(network: string, connectorId?: string): Promise
   return connectInjectedEvm(config, chainId, connectorId);
 }
 
+// Only register bridges implementing the NEAR Wallet Selector interface.
+// An EVM provider or a wallet that only receives NEAR cannot sign here.
+function injectedNearModules(): import("@near-wallet-selector/core").WalletModuleFactory[] {
+  type Bridge = import("@near-wallet-selector/core").InjectedWalletBehaviour;
+  const host = window as Window & { trustwallet?: { near?: Bridge }; near?: Bridge };
+  const trust = host.trustwallet?.near;
+  const bridge = trust ?? host.near;
+  if (!bridge || typeof bridge.signIn !== "function" || typeof bridge.signOut !== "function"
+    || typeof bridge.getAccounts !== "function" || typeof bridge.signAndSendTransaction !== "function"
+    || typeof bridge.signAndSendTransactions !== "function") return [];
+  return [async () => ({
+    id: trust ? "trustwallet" : "injected-near",
+    type: "injected",
+    metadata: {
+      name: trust ? "Trust Wallet" : "Injected NEAR wallet", description: null,
+      iconUrl: trust ? "/icons/wallets/trustwallet.png" : "/icons/ui/wallet-connect.svg",
+      downloadUrl: "", deprecated: false, available: true,
+    },
+    init: async () => bridge,
+  })];
+}
+
 async function nearSelector() {
   if (!nearApp) {
     nearApp = (async () => {
@@ -509,7 +531,7 @@ async function nearSelector() {
       ]);
       return setupWalletSelector({
         network: "mainnet",
-        modules: [setupMyNearWallet(), setupHereWallet(), setupMeteorWallet()],
+        modules: [...injectedNearModules(), setupMyNearWallet(), setupHereWallet(), setupMeteorWallet()],
       });
     })();
   }

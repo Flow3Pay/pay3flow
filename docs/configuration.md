@@ -189,11 +189,17 @@ shared between the header and route instructions. Networks with more than one
 compatible connection open a searchable connector step with a back action:
 Solana and Sui list their injected adapters, and EVM lists injected providers
 next to WalletConnect. The optional frontend `PUBLIC_REOWN_PROJECT_ID` enables
-the Reown wallet picker and the branded WalletConnect option; without it EVM
-falls back to injected wallets only. WalletConnect is offered only for EVM
-because that is the only family with the Reown AppKit adapter wired up; the
-other networks use their native connectors rather than a relabelled
-WalletConnect entry. All connector icons are served from local static assets.
+WalletConnect on EVM and Solana mainnet. Without a project ID the picker
+still lists installed extensions. Solana uses the WalletConnect Solana adapter
+for transaction and message signing. Solflare uses the local App-Icon.svg
+from https://www.solflare.com/wp-content/uploads/2024/11/App-Icon.svg.
+
+TON offers Trust Wallet directly when its TON Connect bridge is injected.
+NEAR Wallet Selector also lists an injected provider at `trustwallet.near`
+or `window.near` when it implements the selector's account and signing methods.
+Receiving a token alone does not establish signing support. The OTC buy-offer
+recipient follows the connected wallet or verified EVM address. Selecting a
+missing wallet opens connection options. The order remains visible during signing.
 
 NEAR Intents execution supports deposits from the supported EVM networks, NEAR,
 and TRON. CoW execution is limited to supported same-chain ERC20 pairs.

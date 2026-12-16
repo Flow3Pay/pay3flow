@@ -289,6 +289,13 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
     const login = loginChain(network);
     const canSignIn = !!(context && !context.session && login && context.enabled && context.chains.includes(login));
     const canProve = !!(context?.session && (context.proofChains.includes(network) || (login && context.chains.includes(login))));
+    if ((family === "solana" || family === "sui" || family === "ton") && !wallet) {
+      const options = await extraExecutionWalletChoices(network).catch(() => []);
+      if (options.length > 1 || options.some(option => option.id === "walletconnect")) {
+        openConnectorStep(family, network, options);
+        return;
+      }
+    }
     if (context && (canSignIn || canProve)) {
       const proof = context.bound.find(value => value.startsWith(`${network}:`))?.slice(network.length + 1).trim();
       if (wallet && proof && sameWalletAddress(family, proof, wallet.address)) {
@@ -311,10 +318,11 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
         }
       }
       busy = family; error = "";
+      providerHandoff = family === "near" || family === "ton";
       try {
         if (context.session) await context.onVerify(network);
         else if (login) await context.onConnect(login);
-      } finally { busy = null; void focusChoice(network); }
+      } finally { busy = null; providerHandoff = false; void focusChoice(network); }
       return;
     }
     if (family === "evm" && !wallet) {
@@ -322,13 +330,6 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
       // trader pick which wallet should answer before opening its prompt.
       const options = await evmWalletChoices().catch(() => []);
       if (evmNeedsPicker(options)) {
-        openConnectorStep(family, network, options);
-        return;
-      }
-    }
-    if ((family === "solana" || family === "sui") && !wallet) {
-      const options = await extraExecutionWalletChoices(network).catch(() => []);
-      if (options.length > 1) {
         openConnectorStep(family, network, options);
         return;
       }
@@ -358,14 +359,14 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
     const requested = get(walletConnectionNetwork) === network;
     busy = family;
     error = "";
-    if (requested && (family === "near" || family === "ton" || connectorId === WALLETCONNECT_EVM_CONNECTOR_ID)) {
+    if (family === "near" || family === "ton" || connectorId === WALLETCONNECT_EVM_CONNECTOR_ID) {
       providerHandoff = true;
     }
     const hadConnectorStep = Boolean(connectorStep);
     try {
       const context = account;
       const login = loginChain(network);
-      if (context && connectorId !== undefined && family === "evm"
+      if (context && connectorId !== undefined
         && ((context.session && (context.proofChains.includes(network) || (login && context.chains.includes(login))))
           || (!context.session && login && context.enabled && context.chains.includes(login)))) {
         // OTC picker selection: verify/sign-in with the chosen connector so
