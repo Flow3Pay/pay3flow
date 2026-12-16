@@ -291,6 +291,10 @@ async fn route_socket(state: AppState, mut socket: WebSocket) {
             }
             update = updates_rx.recv() => {
                 let Some(mut response) = update else { break };
+                // Updates are cumulative. Enrich only the newest queued snapshot.
+                for _ in 0..updates_rx.len() {
+                    if let Ok(newer) = updates_rx.try_recv() { response = newer; }
+                }
                 if let Err(error) = enrich_routes(&state, &mut response, Some(request.anonymous_id)).await {
                     search_task.abort();
                     let _ = state.reputation.update_search(search_id, last_routes_found, "failed").await;
@@ -474,11 +478,11 @@ async fn enrich_routes(
         route.service_links = route_links(state, response.search_id, route, &stats)?;
         state.route_executions.attach_descriptor(route);
     }
-    rank_close_routes_by_votes(&mut response.routes);
+    rank_routes_by_output(&mut response.routes);
     Ok(())
 }
 
-fn rank_close_routes_by_votes(routes: &mut [P2pRoute]) {
+fn rank_routes_by_output(routes: &mut [P2pRoute]) {
     routes.sort_by(|left, right| {
         let left_amount = left.target_amount.parse::<f64>().unwrap_or_default();
         let right_amount = right.target_amount.parse::<f64>().unwrap_or_default();
@@ -494,12 +498,16 @@ fn rank_close_routes_by_votes(routes: &mut [P2pRoute]) {
         let mut end = start + 1;
         while end < routes.len() {
             let amount = routes[end].target_amount.parse::<f64>().unwrap_or_default();
-            if best_amount <= 0.0 || (best_amount - amount) / best_amount > 0.01 {
+            if amount != best_amount {
                 break;
             }
             end += 1;
         }
 
+        if end == start + 1 {
+            start = end;
+            continue;
+        }
         let scores = routes[start..end]
             .iter()
             .map(|route| {
@@ -947,6 +955,26 @@ mod tests {
         route_result_cache_key, spot_url, CachedRouteResponse, P2pRouteSearchQuery,
         P2pRouteSearchResponse, RouteHttpMetadata, VoteChoice, VoteRequest,
     };
+
+    #[test]
+    fn votes_cannot_promote_a_lower_payout() {
+        let mut routes = ["16.2", "16.1678", "16.1829"].map(|amount| {
+            let mut route = provider_route_response().routes.remove(0);
+            route.target_amount = amount.into();
+            route.feedback = Some(
+                serde_json::from_value(serde_json::json!({
+                    "likes_total": if amount == "16.1678" {100} else {10}, "dislikes_total":10
+                }))
+                .unwrap(),
+            );
+            route
+        });
+        super::rank_routes_by_output(&mut routes);
+        assert_eq!(
+            routes.map(|route| route.target_amount),
+            ["16.2", "16.1829", "16.1678"]
+        );
+    }
 
     fn provider_route_response() -> P2pRouteSearchResponse {
         let mut response: P2pRouteSearchResponse = serde_json::from_value(serde_json::json!({
