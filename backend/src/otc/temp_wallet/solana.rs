@@ -8,12 +8,8 @@ use solana_message::Message;
 use solana_pubkey::Pubkey;
 use solana_transaction::Transaction;
 
-/// An SPL-token transfer between two token accounts owned by the temp wallet
-/// and the payee. Token-account addresses are supplied by the caller because
-/// the payer's associated account may not exist yet.
+/// An SPL-token transfer between the source and recipient's associated accounts.
 pub(crate) struct SplTransfer {
-    pub source_token_account: [u8; 32],
-    pub recipient_token_account: [u8; 32],
     /// The temporary wallet that owns the source token account.
     pub owner: [u8; 32],
     /// Owner of the receiving token account, used when it must be created.
@@ -48,10 +44,60 @@ pub(crate) fn signature(signed: &[u8]) -> Result<String> {
         .ok_or_else(|| invalid("signed Solana transaction carries no signature"))
 }
 
-pub(crate) fn recent_blockhash(signed: &[u8]) -> Result<String> {
+// A legacy wire transaction starts with a nonzero compact signature count.
+// The zero prefix identifies our persisted format carrying the expiry height.
+const WALLET_ENVELOPE: &[u8] = b"\0OTCSOL\x01";
+
+pub(crate) fn with_expiry(signed: &[u8], last_valid_height: u64) -> Vec<u8> {
+    let mut stored = Vec::with_capacity(WALLET_ENVELOPE.len() + 8 + signed.len());
+    stored.extend_from_slice(WALLET_ENVELOPE);
+    stored.extend_from_slice(&last_valid_height.to_le_bytes());
+    stored.extend_from_slice(signed);
+    stored
+}
+
+pub(crate) fn stored_transaction(stored: &[u8]) -> Result<(&[u8], Option<u64>)> {
+    let Some(envelope) = stored.strip_prefix(WALLET_ENVELOPE) else {
+        return Ok((stored, None));
+    };
+    let (height, signed) = envelope
+        .split_first_chunk::<8>()
+        .ok_or_else(|| invalid("persisted Solana transaction is missing its expiry"))?;
+    Ok((signed, Some(u64::from_le_bytes(*height))))
+}
+
+/// Check legacy envelopes before replaying or crediting a booked payout.
+pub(crate) fn matches_spl_transfer(
+    signed: &[u8],
+    owner: &[u8; 32],
+    recipient: &[u8; 32],
+    mint: &[u8; 32],
+    amount: u128,
+) -> Result<bool> {
+    let (signed, _) = stored_transaction(signed)?;
     let transaction: Transaction = bincode::deserialize(signed)
         .map_err(|_| invalid("signed Solana transaction could not be read"))?;
-    Ok(transaction.message.recent_blockhash.to_string())
+    let message = transaction.message;
+    let Some(transfer) = message.instructions.last() else {
+        return Ok(false);
+    };
+    use spl_token_interface::instruction::TokenInstruction;
+    let account = |index: usize| {
+        transfer.accounts.get(index).and_then(|index| {
+            message
+                .account_keys
+                .get(usize::from(*index))
+                .map(|key| key.to_bytes())
+        })
+    };
+    Ok(message
+        .account_keys
+        .get(usize::from(transfer.program_id_index))
+        == Some(&spl_token_interface::id())
+        && matches!(TokenInstruction::unpack(&transfer.data), Ok(TokenInstruction::Transfer { amount: actual }) if u128::from(actual) == amount)
+        && account(0) == Some(associated_token_address(owner, mint))
+        && account(1) == Some(associated_token_address(recipient, mint))
+        && account(2) == Some(*owner))
 }
 
 pub(crate) fn address(public_key: &[u8]) -> Result<String> {
@@ -101,8 +147,12 @@ impl WalletMaterial {
         let seed = self.ed25519_secret()?;
         let keypair = keypair_from_seed(seed.as_slice())
             .map_err(|_| invalid("temporary wallet key is invalid"))?;
-        let source = Pubkey::new_from_array(transfer.source_token_account);
-        let destination = Pubkey::new_from_array(transfer.recipient_token_account);
+        let source =
+            Pubkey::new_from_array(associated_token_address(&transfer.owner, &transfer.mint));
+        let destination = Pubkey::new_from_array(associated_token_address(
+            &transfer.recipient_owner,
+            &transfer.mint,
+        ));
         let owner = Pubkey::new_from_array(transfer.owner);
         let mut instructions = Vec::new();
         if transfer.create_recipient_account {
@@ -162,9 +212,14 @@ mod tests {
             &transaction.message_data(),
         ));
         let reference = signature(&signed).unwrap();
+        let stored = with_expiry(&signed, 123);
         assert_eq!(
-            recent_blockhash(&signed).unwrap(),
-            Hash::new_from_array([5u8; 32]).to_string()
+            stored_transaction(&stored).unwrap(),
+            (signed.as_slice(), Some(123))
+        );
+        assert_eq!(
+            stored_transaction(&signed).unwrap(),
+            (signed.as_slice(), None)
         );
         assert_eq!(
             reference,
@@ -178,8 +233,6 @@ mod tests {
         let owner: [u8; 32] = material.public_key().unwrap().try_into().unwrap();
         let bytes = material
             .sign_spl_transfer(&SplTransfer {
-                source_token_account: [3u8; 32],
-                recipient_token_account: [4u8; 32],
                 owner,
                 recipient_owner: [9u8; 32],
                 mint: [8u8; 32],
@@ -206,8 +259,6 @@ mod tests {
         let payee = [9u8; 32];
         let bytes = material
             .sign_spl_transfer(&SplTransfer {
-                source_token_account: associated_token_address(&owner, &mint),
-                recipient_token_account: associated_token_address(&payee, &mint),
                 owner,
                 recipient_owner: payee,
                 mint,
@@ -228,5 +279,7 @@ mod tests {
             .to_bytes(),
         );
         assert!(signature(&bytes).is_ok());
+        assert!(matches_spl_transfer(&bytes, &owner, &payee, &mint, 29_000_000).unwrap());
+        assert!(!matches_spl_transfer(&bytes, &owner, &[10u8; 32], &mint, 29_000_000).unwrap());
     }
 }

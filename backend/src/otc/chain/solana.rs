@@ -232,7 +232,10 @@ impl Service {
     }
 
     /// Fetches the latest finalized blockhash for signing.
-    pub(crate) async fn solana_recent_blockhash(&self, endpoints: &[String]) -> Result<[u8; 32]> {
+    pub(crate) async fn solana_recent_blockhash(
+        &self,
+        endpoints: &[String],
+    ) -> Result<([u8; 32], u64)> {
         let mut last = None;
         for endpoint in endpoints.iter().take(2) {
             match self
@@ -255,7 +258,10 @@ impl Service {
                     }
                     let mut arr = [0u8; 32];
                     arr.copy_from_slice(&bytes);
-                    return Ok(arr);
+                    let last_valid_height = value["value"]["lastValidBlockHeight"]
+                        .as_u64()
+                        .ok_or_else(|| invalid("Solana last valid block height is missing"))?;
+                    return Ok((arr, last_valid_height));
                 }
                 Err(error) => last = Some(error),
             }
@@ -331,6 +337,7 @@ impl Service {
         signature: &str,
     ) -> Result<Option<bool>> {
         let mut last = None;
+        let mut pending = false;
         for endpoint in endpoints.iter().take(2) {
             match self
                 .solana_read(
@@ -346,19 +353,18 @@ impl Service {
                         .and_then(|statuses| statuses.first())
                         .cloned()
                         .unwrap_or(Value::Null);
-                    if status.is_null() {
-                        return Ok(None);
+                    if status["confirmationStatus"].as_str() == Some("finalized") {
+                        if let Some(error) = status.get("err") {
+                            return Ok(Some(error.is_null()));
+                        }
                     }
-                    if !matches!(
-                        status["confirmationStatus"].as_str(),
-                        Some("confirmed") | Some("finalized")
-                    ) {
-                        return Ok(None);
-                    }
-                    return Ok(Some(status["err"].is_null()));
+                    pending = true;
                 }
                 Err(error) => last = Some(error),
             }
+        }
+        if pending {
+            return Ok(None);
         }
         Err(last.unwrap_or_else(|| invalid("Solana signature status read failed")))
     }
@@ -367,12 +373,27 @@ impl Service {
         &self,
         endpoints: &[String],
         signature: &str,
-        blockhash: &str,
+        last_valid_height: u64,
     ) -> Result<bool> {
         if endpoints.len() < 2 {
             return Err(invalid("two independent Solana endpoints required"));
         }
         for endpoint in endpoints.iter().take(2) {
+            // Read the finalized height before checking history. An unknown
+            // signature observed before expiry can still land in the meantime.
+            let height = self
+                .solana_read(
+                    endpoint,
+                    "getBlockHeight",
+                    json!([{"commitment": "finalized"}]),
+                )
+                .await?;
+            if !height
+                .as_u64()
+                .is_some_and(|height| height > last_valid_height)
+            {
+                return Ok(false);
+            }
             let status = self
                 .solana_read(
                     endpoint,
@@ -380,21 +401,11 @@ impl Service {
                     json!([[signature], {"searchTransactionHistory": true}]),
                 )
                 .await?;
-            if status["value"]
+            if !status["value"]
                 .as_array()
                 .and_then(|statuses| statuses.first())
-                .is_some_and(|status| !status.is_null())
+                .is_some_and(Value::is_null)
             {
-                return Ok(false);
-            }
-            let validity = self
-                .solana_read(
-                    endpoint,
-                    "isBlockhashValid",
-                    json!([blockhash, {"commitment": "finalized"}]),
-                )
-                .await?;
-            if validity["value"].as_bool() != Some(false) {
                 return Ok(false);
             }
         }

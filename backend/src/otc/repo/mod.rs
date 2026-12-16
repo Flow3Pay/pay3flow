@@ -119,14 +119,7 @@ impl Service {
     }
     pub(crate) async fn wallet(&self, actor: &str, chain: &'static str) -> Result<String> {
         let client = self.pool.get().await?;
-        let row = client
-            .query_opt(
-                VERIFIED_WALLET,
-                &[&actor, &chain, &WALLET_VERIFICATION_DAYS],
-            )
-            .await?
-            .ok_or(Error::VerificationRequired(chain))?;
-        Ok(row.get(0))
+        verified_wallet(&client, actor, chain).await
     }
     pub(crate) fn desk(&self, actor: &str) -> Result<()> {
         if actor != self.cfg.desk_actor {
@@ -174,4 +167,19 @@ impl Service {
             json!({"trade":trade,"attempts":attempts,"evidence":evidence,"customer_updates":updates}),
         )
     }
+}
+
+pub(super) async fn verified_wallet(
+    client: &impl GenericClient,
+    actor: &str,
+    chain: &'static str,
+) -> Result<String> {
+    let row = client
+        .query_opt(
+            VERIFIED_WALLET,
+            &[&actor, &chain, &WALLET_VERIFICATION_DAYS],
+        )
+        .await?
+        .ok_or(Error::VerificationRequired(chain))?;
+    Ok(row.get(0))
 }

@@ -21,6 +21,7 @@ pub(crate) struct FtTransfer {
     pub nonce: u64,
     pub block_hash: [u8; 32],
     pub memo: Option<String>,
+    pub storage_deposit: Option<u128>,
 }
 
 /// Implicit account id: the hex encoding of the ed25519 public key, which NEAR
@@ -41,18 +42,6 @@ pub(crate) fn public_key_string(public_key: &[u8]) -> Result<String> {
         "ed25519:{}",
         bs58::encode(public_key).into_string()
     ))
-}
-
-/// A `storage_deposit` call that registers a payee or the treasury with a
-/// NEP-141 token before it can receive a transfer.
-pub(crate) struct NearStorageDeposit {
-    pub contract: String,
-    pub account_id: String,
-    /// Attached deposit; 0.00125 NEAR is the usual storage cost.
-    pub amount_yocto: u128,
-    pub gas: u64,
-    pub nonce: u64,
-    pub block_hash: [u8; 32],
 }
 
 /// A native NEAR transfer from the temp wallet to another account.
@@ -135,12 +124,26 @@ impl WalletMaterial {
             "memo": transfer.memo,
         }))
         .map_err(|_| invalid("NEP-141 arguments could not be encoded"))?;
-        let action = Action::FunctionCall(Box::new(FunctionCallAction {
+        let mut actions = Vec::with_capacity(2);
+        if let Some(deposit) = transfer.storage_deposit {
+            let args = serde_json::to_vec(&serde_json::json!({
+                "account_id": transfer.recipient_id,
+                "registration_only": true,
+            }))
+            .map_err(|_| invalid("NEAR storage-deposit arguments could not be encoded"))?;
+            actions.push(Action::FunctionCall(Box::new(FunctionCallAction {
+                method_name: "storage_deposit".to_string(),
+                args,
+                gas: NearGas::from_gas(transfer.gas),
+                deposit: NearToken::from_yoctonear(deposit),
+            })));
+        }
+        actions.push(Action::FunctionCall(Box::new(FunctionCallAction {
             method_name: "ft_transfer".to_string(),
             args,
             gas: NearGas::from_gas(transfer.gas),
             deposit: NearToken::from_yoctonear(1),
-        }));
+        })));
         let transaction = Transaction::V0(TransactionV0 {
             signer_id: self
                 .address()?
@@ -153,7 +156,7 @@ impl WalletMaterial {
                 .parse::<AccountId>()
                 .map_err(|_| invalid("NEP-141 token account is invalid"))?,
             block_hash: CryptoHash(transfer.block_hash),
-            actions: vec![action],
+            actions,
         });
         let signature = secret.sign(transaction.get_hash());
         Ok(SignedTransaction::new(signature, transaction))
@@ -176,51 +179,6 @@ impl WalletMaterial {
         let bytes = borsh::to_vec(&signed)
             .map_err(|_| invalid("NEAR transaction could not be serialized"))?;
         Ok((hash, bytes))
-    }
-
-    /// Borsh bytes of a signed `storage_deposit` call.
-    pub(crate) fn sign_near_storage_deposit(
-        &self,
-        deposit: &NearStorageDeposit,
-    ) -> Result<Vec<u8>> {
-        if self.chain() != super::Chain::Near {
-            return Err(invalid(
-                "NEAR storage deposits require a NEAR temporary wallet",
-            ));
-        }
-        let public = self.public_key()?;
-        let public: [u8; 32] = public
-            .try_into()
-            .map_err(|_| invalid("NEAR public key has the wrong length"))?;
-        let seed = self.ed25519_secret()?;
-        let secret = SecretKey::ED25519(ED25519SecretKey::from_secret_key(*seed));
-        let args = serde_json::to_vec(&serde_json::json!({
-            "account_id": deposit.account_id,
-        }))
-        .map_err(|_| invalid("NEAR storage-deposit arguments could not be encoded"))?;
-        let action = Action::FunctionCall(Box::new(FunctionCallAction {
-            method_name: "storage_deposit".to_string(),
-            args,
-            gas: NearGas::from_gas(deposit.gas),
-            deposit: NearToken::from_yoctonear(deposit.amount_yocto),
-        }));
-        let transaction = Transaction::V0(TransactionV0 {
-            signer_id: self
-                .address()?
-                .parse::<AccountId>()
-                .map_err(|_| invalid("temporary wallet account id is invalid"))?,
-            public_key: PublicKey::ED25519(ED25519PublicKey(public)),
-            nonce: deposit.nonce,
-            receiver_id: deposit
-                .contract
-                .parse::<AccountId>()
-                .map_err(|_| invalid("NEP-141 token account is invalid"))?,
-            block_hash: CryptoHash(deposit.block_hash),
-            actions: vec![action],
-        });
-        let signature = secret.sign(transaction.get_hash());
-        let signed = SignedTransaction::new(signature, transaction);
-        borsh::to_vec(&signed).map_err(|_| invalid("NEAR transaction could not be serialized"))
     }
 }
 
@@ -262,6 +220,7 @@ mod tests {
             nonce: 7,
             block_hash: [9u8; 32],
             memo: None,
+            storage_deposit: None,
         };
         let signed = material.near_ft_transfer(&transfer).unwrap();
         assert!(signed.signature.verify(
@@ -286,18 +245,38 @@ mod tests {
     }
 
     #[test]
-    fn storage_deposit_is_signed_before_broadcast() {
+    fn storage_deposit_precedes_the_token_transfer_in_one_transaction() {
         let material = material();
-        let bytes = material
-            .sign_near_storage_deposit(&NearStorageDeposit {
-                contract: "usdt.near".into(),
-                account_id: "ab".repeat(32),
-                amount_yocto: 1_250_000_000_000_000_000_000,
+        let recipient_id = "ab".repeat(32);
+        let storage_deposit = 1_250_000_000_000_000_000_000;
+        let signed = material
+            .near_ft_transfer(&FtTransfer {
+                receiver_id: "usdt.near".into(),
+                recipient_id: recipient_id.clone(),
+                amount: 29_000_000,
                 gas: 30_000_000_000_000,
                 nonce: 9,
-                block_hash: [4u8; 32],
+                block_hash: [4; 32],
+                memo: Some("deal".into()),
+                storage_deposit: Some(storage_deposit),
             })
             .unwrap();
-        assert!(!bytes.is_empty());
+        let [Action::FunctionCall(register), Action::FunctionCall(transfer)] =
+            signed.transaction.actions()
+        else {
+            panic!("expected storage_deposit followed by ft_transfer");
+        };
+        assert_eq!(register.method_name, "storage_deposit");
+        assert_eq!(register.deposit.as_yoctonear(), storage_deposit);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&register.args).unwrap(),
+            serde_json::json!({"account_id": recipient_id, "registration_only": true})
+        );
+        assert_eq!(transfer.method_name, "ft_transfer");
+        assert_eq!(transfer.deposit.as_yoctonear(), 1);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&transfer.args).unwrap(),
+            serde_json::json!({"receiver_id": recipient_id, "amount": "29000000", "memo": "deal"})
+        );
     }
 }

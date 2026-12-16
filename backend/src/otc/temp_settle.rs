@@ -110,7 +110,22 @@ impl Service {
                 let reading = self.solana_native_balance(&rpcs, &treasury.address).await;
                 match reading {
                     Ok(balance) => {
-                        let required = TokenChain::Solana.gas_reserve().saturating_mul(2);
+                        let required = match self
+                            .token_native_requirement(TokenChain::Solana, &rpcs)
+                            .await
+                        {
+                            Ok(required) => required.saturating_mul(2),
+                            Err(error) => {
+                                status.insert(
+                                    chain.to_string(),
+                                    json!({
+                                        "ready": false, "treasury_address": treasury.address,
+                                        "reason": format!("Solana rent lookup failed: {error}"),
+                                    }),
+                                );
+                                continue;
+                            }
+                        };
                         status.insert(
                             chain.to_string(),
                             json!({
@@ -260,7 +275,7 @@ impl Service {
             "enabled": self.cfg.temp_wallets,
             "minimum_native_reserve": self.cfg.temp_gas_reserve,
             "networks": status,
-            "note": "The treasury wallet pays temporary-wallet gas; the service fee is swept to the configured fee recipient. Readiness checks the treasury's native balance against twice OTC_TEMP_GAS_RESERVE (one reserve funds the deal wallet, the other pays the treasury's own transaction) and reports whether that wallet is also the fee recipient. It does not report token inventory or guarantee a route quote.",
+            "note": "The treasury wallet pays temporary-wallet gas. Readiness checks a chain-specific native balance threshold for the deal-wallet reserve and the treasury's own fees, then reports whether the treasury is also the configured fee recipient. Token inventory and quote availability are checked separately.",
         })
     }
 
@@ -268,14 +283,22 @@ impl Service {
         if !self.cfg.temp_wallets {
             return Ok(());
         }
+        let mut worker = self.pool.get().await?;
+        let lock = worker.transaction().await?;
+        if !repo::temp_wallets::lock_settlement_worker(&lock).await? {
+            return Ok(());
+        }
         let client = self.pool.get().await?;
-        // Provision durable treasuries for every EVM network whose temp-wallet
+        // Provision durable treasuries for every network whose temp-wallet
         // signer and independent RPC pair are configured. These rows are
         // operator-funded and never recycled or deleted.
         for chain in self.cfg.temp_wallet_networks() {
-            self.ensure_treasury(&client, &chain).await?;
+            if let Err(error) = self.ensure_treasury(&client, &chain).await {
+                tracing::warn!(%chain, %error, "otc.temp.treasury_provision_failed");
+            }
         }
         drop(client);
+        self.reconcile_submitted_gas().await?;
         // Top up treasury gas before processing settlements so deal wallets can
         // always be funded.
         if let Err(error) = self.treasury_gas_topup_tick().await {
@@ -285,9 +308,11 @@ impl Service {
         let rows = repo::temp_wallets::due_settlements(&client).await?;
         drop(client);
         for row in rows {
-            if let Err(error) = self.settle_temp(&row).await {
+            let result = self.settle_temp(&row).await;
+            let client = self.pool.get().await?;
+            repo::temp_wallets::mark_polled(&client, &row.trade_id).await?;
+            if let Err(error) = result {
                 tracing::warn!(trade=%row.trade_id, error=%error, "otc.temp.settlement_failed");
-                let client = self.pool.get().await?;
                 repo::temp_wallets::note_error(&client, &row.trade_id, &error.to_string()).await?;
             }
         }
@@ -298,10 +323,15 @@ impl Service {
         if let Err(error) = self.ever_settlement_tick().await {
             tracing::warn!(error=%error, "otc.temp.ever_settlement_failed");
         }
+        lock.rollback().await?;
         Ok(())
     }
 
     fn temp_net(&self, chain: &str, body: &Value) -> Result<super::chain::EvmNet> {
+        self.temp_evm_net(chain, temp_token(body)?)
+    }
+
+    fn temp_evm_net(&self, chain: &str, token: &str) -> Result<super::chain::EvmNet> {
         let chain_id = super::config::evm_chain_id(chain)
             .ok_or_else(|| invalid("temporary wallet network is not EVM"))?;
         let rpcs = self
@@ -312,7 +342,7 @@ impl Service {
         Ok(super::chain::EvmNet {
             rpcs: rpcs.to_vec(),
             chain_id,
-            usdt: temp_token(body)?.to_string(),
+            usdt: token.to_string(),
         })
     }
 
@@ -339,110 +369,220 @@ impl Service {
         WalletMaterial::from_seed(chain, &seed[..], index, false)
     }
 
+    pub(super) async fn reconcile_submitted_gas(&self) -> Result<()> {
+        let client = self.pool.get().await?;
+        for funding in repo::temp_wallets::gas_to_reconcile(&client).await? {
+            if let Err(error) = self.reconcile_gas_transfer(&client, &funding).await {
+                tracing::warn!(trade=%funding.trade_id, role=%funding.role, %error, "otc.temp.gas_reconciliation_failed");
+            }
+        }
+        Ok(())
+    }
+
+    async fn reconcile_gas_transfer(
+        &self,
+        client: &deadpool_postgres::Client,
+        funding: &repo::temp_wallets::SubmittedGas,
+    ) -> Result<()> {
+        let chain = funding
+            .chain
+            .as_deref()
+            .ok_or_else(|| invalid("gas network is missing"))?;
+        let reference = funding
+            .reference
+            .as_deref()
+            .ok_or_else(|| invalid("gas reference is missing"))?;
+        let signed = funding
+            .signed
+            .as_deref()
+            .ok_or_else(|| invalid("signed gas transaction is missing"))?;
+        let result = if let Some(token_chain) = TokenChain::parse(chain) {
+            let rpcs = self
+                .cfg
+                .p2p_chain_endpoints(chain)
+                .ok_or_else(|| invalid("gas network endpoints are missing"))?;
+            let sender = match &funding.sender {
+                Some(sender) => sender.clone(),
+                None => {
+                    repo::temp_wallets::treasury(client, chain)
+                        .await?
+                        .ok_or_else(|| invalid("gas treasury is missing"))?
+                        .address
+                }
+            };
+            let result = if token_chain == TokenChain::Ton {
+                self.ton_message_confirmed(
+                    rpcs,
+                    reference,
+                    &sender,
+                    Some(signed),
+                    Some(&funding.address),
+                )
+                .await?
+            } else {
+                self.token_confirmed(token_chain, rpcs, reference, &sender, Some(signed))
+                    .await?
+            };
+            if result.is_none() {
+                if self
+                    .token_transaction_expired(token_chain, rpcs, reference, &sender, signed)
+                    .await?
+                {
+                    return repo::temp_wallets::note_gas_error(
+                        client,
+                        &funding.trade_id,
+                        &funding.role,
+                        Some(reference),
+                        "native gas funding expired before execution",
+                    )
+                    .await;
+                }
+                if !funding.overdue {
+                    self.note_gas_broadcast(
+                        client,
+                        &funding.trade_id,
+                        &funding.role,
+                        reference,
+                        self.broadcast_token(token_chain, rpcs, signed).await,
+                    )
+                    .await?;
+                }
+            }
+            result
+        } else {
+            let net = self.temp_evm_net(chain, self.cfg.p2p_usdt())?;
+            let result = self.evm_finalized_receipt(&net, reference).await?;
+            if result.is_none() && !funding.overdue {
+                self.note_gas_broadcast(
+                    client,
+                    &funding.trade_id,
+                    &funding.role,
+                    reference,
+                    self.evm_send_raw(&net, signed).await.map(|_| ()),
+                )
+                .await?;
+            }
+            result
+        };
+        match result {
+            Some(true) => {
+                repo::temp_wallets::complete_gas(
+                    client,
+                    &funding.trade_id,
+                    &funding.role,
+                    reference,
+                )
+                .await
+            }
+            Some(false) => {
+                repo::temp_wallets::note_gas_error(
+                    client,
+                    &funding.trade_id,
+                    &funding.role,
+                    Some(reference),
+                    "native gas funding failed on chain",
+                )
+                .await
+            }
+            None => Ok(()),
+        }
+    }
+
+    async fn funded_evm_transfer(
+        &self,
+        client: &deadpool_postgres::Client,
+        row: &repo::temp_wallets::SettlementRow,
+        material: &WalletMaterial,
+        net: &super::chain::EvmNet,
+        to: &str,
+        amount: u128,
+    ) -> Result<Option<Vec<u8>>> {
+        let funding =
+            repo::temp_wallets::gas_funding_state(client, &row.trade_id, &row.role).await?;
+        if funding.as_deref() == Some("submitted") {
+            return Ok(None);
+        }
+        let (signed, gas_cost) = self
+            .evm_sign_temp_token_transfer(material, net, &net.usdt, to, amount)
+            .await?;
+        let required = amount::units(&self.cfg.temp_gas_reserve, 18)?.max(gas_cost);
+        let ready = self
+            .ensure_temp_gas(client, row, net, funding.as_deref(), required)
+            .await?;
+        Ok(ready.then_some(signed))
+    }
+
     /// Makes sure a deal wallet can pay its own transaction. Gas comes from
     /// the permanent treasury through a signed envelope that is persisted
     /// before broadcast, so an ambiguous RPC response replays the same
     /// transfer instead of signing a second one. Returns `true` once the
-    /// wallet holds the configured reserve.
+    /// wallet can cover the signed transfer's fee cap and configured minimum.
     async fn ensure_temp_gas(
         &self,
         client: &deadpool_postgres::Client,
-        trade_id: &uuid::Uuid,
-        role: &str,
-        chain: &str,
+        row: &repo::temp_wallets::SettlementRow,
         net: &super::chain::EvmNet,
-        address: &str,
+        funding: Option<&str>,
+        required: u128,
     ) -> Result<bool> {
-        let latest = json!("latest");
-        let required = amount::units(&self.cfg.temp_gas_reserve, 18)?;
+        let (trade_id, role, chain, address) = (&row.trade_id, &row.role, &row.chain, &row.address);
         let balance = super::chain::number(
             &self
-                .evm_agree(net, "eth_getBalance", json!([address, latest]))
+                .evm_agree(net, "eth_getBalance", json!([address, "latest"]))
                 .await?,
         )?;
-        if balance >= required {
+        let Some(shortfall) = gas_shortfall(funding, balance, required)? else {
             return Ok(true);
-        }
-        // Top up exactly what is missing instead of sending the whole reserve
-        // again, so a partially funded wallet is not overpaid.
-        let shortfall = required.saturating_sub(balance);
-        match repo::temp_wallets::gas_funding(client, trade_id, role).await? {
-            Some((state, reference)) if state == "submitted" => {
-                let reference =
-                    reference.ok_or_else(|| invalid("gas funding reference is missing"))?;
-                let receipt = self
-                    .evm_agree(net, "eth_getTransactionReceipt", json!([reference]))
-                    .await?;
-                if receipt.is_null() {
-                    if let Some(signed) =
-                        repo::temp_wallets::gas_signed(client, trade_id, role).await?
-                    {
-                        if let Err(error) = self.evm_send_raw(net, &signed).await {
-                            repo::temp_wallets::note_gas_broadcast_error(
-                                client,
-                                trade_id,
-                                role,
-                                &error.to_string(),
-                            )
-                            .await?;
-                            tracing::warn!(trade=%trade_id, error=%error, "otc.temp.gas_funding_replay_failed");
-                        }
-                    } else {
-                        return Err(invalid("persisted gas funding transaction is missing"));
-                    }
-                    return Ok(false);
-                }
-                if super::chain::number(&receipt["status"])? != 1 {
-                    repo::temp_wallets::note_gas_error(
-                        client,
-                        trade_id,
-                        role,
-                        "gas funding transaction reverted",
-                    )
-                    .await?;
-                    return Ok(false);
-                }
-                let balance = super::chain::number(
-                    &self
-                        .evm_agree(net, "eth_getBalance", json!([address, latest]))
-                        .await?,
-                )?;
-                return Ok(balance >= required);
-            }
-            _ => {}
+        };
+        if repo::temp_wallets::pending_treasury_send(client, chain).await? {
+            return Ok(false);
         }
         let treasury = self.ensure_treasury(client, chain).await?;
         if !repo::temp_wallets::claim_gas(client, trade_id, role, address).await? {
             return Ok(false);
         }
-        let material = self.treasury_material(&treasury)?;
-        let signed = match self
-            .evm_sign_temp_native_transfer(&material, net, address, shortfall)
-            .await
-        {
+        let signing = async {
+            let material = self.treasury_material(&treasury)?;
+            self.evm_sign_temp_native_transfer(&material, net, address, shortfall)
+                .await
+        };
+        let signed = match signing.await {
             Ok(signed) => signed,
             Err(error) => {
-                repo::temp_wallets::note_gas_error(client, trade_id, role, &error.to_string())
-                    .await?;
+                repo::temp_wallets::note_gas_error(
+                    client,
+                    trade_id,
+                    role,
+                    None,
+                    &error.to_string(),
+                )
+                .await?;
                 return Err(error);
             }
         };
         let reference = super::chain::evm_transaction_hash(&signed);
-        if !repo::temp_wallets::set_gas_signed(client, trade_id, role, &reference, &signed).await? {
+        if !repo::temp_wallets::set_gas_signed(
+            client,
+            trade_id,
+            role,
+            &reference,
+            &signed,
+            chain,
+            &treasury.address,
+        )
+        .await?
+        {
             return Ok(false);
         }
-        if let Err(error) = self.evm_send_raw(net, &signed).await {
-            repo::temp_wallets::note_gas_broadcast_error(
-                client,
-                trade_id,
-                role,
-                &error.to_string(),
-            )
-            .await?;
-            tracing::warn!(trade=%trade_id, error=%error, "otc.temp.gas_funding_broadcast_failed");
-        } else {
-            tracing::info!(trade=%trade_id, treasury=%treasury.address, to=%address, amount=shortfall, reference, "otc.temp.gas_funded");
-        }
+        self.note_gas_broadcast(
+            client,
+            trade_id,
+            role,
+            &reference,
+            self.evm_send_raw(net, &signed).await.map(|_| ()),
+        )
+        .await?;
+        tracing::info!(trade=%trade_id, treasury=%treasury.address, to=%address, amount=shortfall, reference, "otc.temp.gas_funding_submitted");
         Ok(false)
     }
 
@@ -473,6 +613,13 @@ impl Service {
         let client = self.pool.get().await?;
         match row.state.as_str() {
             "awaiting_payment" => {
+                if repo::temp_wallets::gas_funding_state(&client, &row.trade_id, &row.role)
+                    .await?
+                    .as_deref()
+                    == Some("submitted")
+                {
+                    return Ok(());
+                }
                 if !repo::temp_wallets::claim_awaiting(&client, &row.trade_id).await? {
                     return Ok(());
                 }
@@ -480,26 +627,6 @@ impl Service {
                 if balance < gross {
                     repo::temp_wallets::set_state(&client, &row.trade_id, "awaiting_payment", None)
                         .await?;
-                    return Ok(());
-                }
-                if !self
-                    .ensure_temp_gas(
-                        &client,
-                        &row.trade_id,
-                        &row.role,
-                        &row.chain,
-                        &net,
-                        &row.address,
-                    )
-                    .await?
-                {
-                    repo::temp_wallets::set_state(
-                        &client,
-                        &row.trade_id,
-                        "awaiting_payment",
-                        Some("temporary wallet gas funding is in progress"),
-                    )
-                    .await?;
                     return Ok(());
                 }
                 let material = self.material(row)?;
@@ -514,21 +641,28 @@ impl Service {
                     let payee = row.body["usdt_payee"]
                         .as_str()
                         .ok_or_else(|| invalid("deal payee is missing"))?;
-                    self.temp_treasury_payout(&client, row, &net, payee, payout)
+                    self.send_evm_temp_payout(&client, row, &material, &net, payee, payout)
                         .await
                 };
                 match result {
-                    Ok(reference) => {
+                    Ok(Some(reference)) => {
                         tracing::info!(trade=%row.trade_id, reference, "otc.temp.payout_sent");
                     }
-                    Err(error) => {
-                        // Nothing is known to be on chain; release the claim so
-                        // the balance gate can decide whether a retry is safe.
+                    Ok(None) => {
                         repo::temp_wallets::set_state(
                             &client,
                             &row.trade_id,
                             "awaiting_payment",
-                            Some(&error.to_string()),
+                            Some("temporary wallet gas funding is in progress"),
+                        )
+                        .await?;
+                    }
+                    Err(error) => {
+                        // A broadcast error must keep the persisted envelope.
+                        repo::temp_wallets::release_payout_claim(
+                            &client,
+                            &row.trade_id,
+                            &error.to_string(),
                         )
                         .await?;
                         return Err(error);
@@ -552,16 +686,22 @@ impl Service {
                     .reference
                     .as_deref()
                     .ok_or_else(|| invalid("payout reference is missing"))?;
-                let receipt = self
-                    .evm_agree(&net, "eth_getTransactionReceipt", json!([reference]))
-                    .await?;
-                if receipt.is_null() {
+                let receipt = self.evm_finalized_receipt(&net, reference).await?;
+                let Some(success) = receipt else {
                     if let Some(raw) = &row.payout_signed_transaction {
-                        self.evm_send_raw(&net, raw).await?;
+                        if let Err(error) = self.evm_send_raw(&net, raw).await {
+                            tracing::debug!(trade=%row.trade_id, %error, "otc.temp.evm_payout_replay_failed");
+                        }
                     }
+                    repo::temp_wallets::stall_unconfirmed(
+                        &client,
+                        row,
+                        "EVM payout remains unconfirmed; reconcile the persisted transaction",
+                    )
+                    .await?;
                     return Ok(());
-                }
-                if super::chain::number(&receipt["status"])? != 1 {
+                };
+                if !success {
                     repo::temp_wallets::set_state(
                         &client,
                         &row.trade_id,
@@ -571,62 +711,11 @@ impl Service {
                     .await?;
                     return Ok(());
                 }
-                self.after_paid(&client, row).await?;
+                repo::temp_wallets::mark_payout_confirmed(&client, row).await?;
             }
             "intents_submitted" => {
-                let Some(provider) = &self.near_intents else {
-                    return Err(invalid("NEAR Intents is not configured"));
-                };
-                let deposit = row
-                    .deposit_address
-                    .as_deref()
-                    .ok_or_else(|| invalid("Intents deposit address is missing"))?;
-                let status = provider
-                    .status_with_memo(deposit, row.deposit_memo.as_deref())
-                    .await
-                    .map_err(|error| {
-                        tracing::warn!(trade=%row.trade_id, error=%error, "otc.temp.intents_status_failed");
-                        super::error::Error::RouteUnavailable
-                    })?;
-                match status.status.to_ascii_uppercase().as_str() {
-                    "SUCCESS" => {
-                        let delivered = intents_output(&status)
-                            .ok_or_else(|| invalid("Intents success has no delivered amount"))?;
-                        if delivered < payout {
-                            tracing::warn!(trade=%row.trade_id, delivered, payout, "otc.temp.intents_shortfall");
-                            return Ok(());
-                        }
-                        if direct_delivery(&row.body) {
-                            // Intents already delivered to the payee: sweep the
-                            // withheld fee from the source wallet and finish.
-                            self.after_paid(&client, row).await?;
-                        } else {
-                            self.submit_intents_output_payout(&client, row, payout)
-                                .await?;
-                        }
-                    }
-                    "REFUNDED" => {
-                        repo::temp_wallets::set_state(
-                            &client,
-                            &row.trade_id,
-                            "intents_refunded",
-                            Some("Intents refunded the deposit; funds are back on the temporary wallet"),
-                        )
-                        .await?;
-                    }
-                    "FAILED" => {
-                        repo::temp_wallets::set_state(
-                            &client,
-                            &row.trade_id,
-                            "failed",
-                            Some("Intents failed the swap; check the temporary wallet balance"),
-                        )
-                        .await?;
-                    }
-                    "PENDING" => {
-                        repo::temp_wallets::stall_expired_intents(&client, &row.trade_id).await?;
-                    }
-                    _ => {}
+                if self.poll_intents_settlement(&client, row, payout).await? {
+                    repo::temp_wallets::mark_payout_confirmed(&client, row).await?;
                 }
             }
             "intents_payout_claim" => {
@@ -641,99 +730,32 @@ impl Service {
                 .await?;
             }
             "intents_payout_submitted" => {
-                let output_chain = row.body["stablecoin_network"]
-                    .as_str()
-                    .ok_or_else(|| invalid("deal output network is missing"))?;
-                let output_wallet = row.body["temp_wallets"]
-                    .as_array()
-                    .and_then(|wallets| wallets.iter().find(|wallet| wallet["role"] == "usd_out"))
-                    .and_then(|wallet| wallet["address"].as_str())
-                    .ok_or_else(|| invalid("cross-network USD temporary wallet is missing"))?;
-                let reference = row
-                    .reference
-                    .as_deref()
-                    .ok_or_else(|| invalid("cross-network payout reference is missing"))?;
-                if let Some(chain) = TokenChain::parse(output_chain) {
-                    let rpcs = self.cfg.p2p_chain_endpoints(chain.id()).ok_or_else(|| {
-                        invalid("temporary-wallet RPC endpoints are not configured")
-                    })?;
-                    match self
-                        .token_confirmed(chain, rpcs, reference, output_wallet)
-                        .await?
-                    {
-                        None => {
-                            let payee = row.body["usdt_payee"].as_str().unwrap_or_default();
-                            if self
-                                .token_payout_on_chain(chain, rpcs, output_wallet, payee, payout)
-                                .await
-                            {
-                                // The payout already executed; a stale TON
-                                // envelope can only be rejected with
-                                // `exitcode=33`, so finalize instead of retrying.
-                                tracing::info!(trade=%row.trade_id, reference, "otc.temp.token_payout_confirmed_by_history");
-                                self.token_after_paid(&client, row, chain, rpcs).await?;
-                                return Ok(());
-                            }
-                            if let Some(raw) = &row.output_signed_transaction {
-                                if let Err(error) = self.broadcast_token(chain, rpcs, raw).await {
-                                    tracing::warn!(trade=%row.trade_id, error=%error, "otc.temp.token_payout_replay_failed");
-                                }
-                            }
-                            return Ok(());
-                        }
-                        Some(false) => {
-                            repo::temp_wallets::reset_intents_payout(
-                                &client,
-                                &row.trade_id,
-                                "cross-network temp payout reverted; safe to retry",
-                            )
-                            .await?;
-                            return Ok(());
-                        }
-                        Some(true) => {
-                            self.after_paid(&client, row).await?;
-                        }
-                    }
-                } else {
-                    let net = self.output_temp_net(row)?;
-                    let receipt = self
-                        .evm_agree(&net, "eth_getTransactionReceipt", json!([reference]))
-                        .await?;
-                    if receipt.is_null() {
-                        if let Some(raw) = &row.output_signed_transaction {
-                            // Re-broadcasting the exact persisted envelope is
-                            // idempotent even when the first response was lost.
-                            self.evm_send_raw(&net, raw).await?;
-                        }
-                        return Ok(());
-                    }
-                    if super::chain::number(&receipt["status"])? != 1 {
-                        repo::temp_wallets::reset_intents_payout(
-                            &client,
-                            &row.trade_id,
-                            "cross-network temp payout reverted; safe to retry",
-                        )
-                        .await?;
-                        return Ok(());
-                    }
-                    self.after_paid(&client, row).await?;
+                if self.confirm_intents_output_payout(&client, row).await? {
+                    repo::temp_wallets::mark_payout_confirmed(&client, row).await?;
                 }
             }
+            "payout_confirmed" => self.after_paid(&client, row).await?,
             "fee_submitted" => {
                 let reference = row
                     .fee_reference
                     .as_deref()
                     .ok_or_else(|| invalid("fee reference is missing"))?;
-                let receipt = self
-                    .evm_agree(&net, "eth_getTransactionReceipt", json!([reference]))
-                    .await?;
-                if receipt.is_null() {
+                let receipt = self.evm_finalized_receipt(&net, reference).await?;
+                let Some(success) = receipt else {
                     if let Some(raw) = &row.fee_signed_transaction {
-                        self.evm_send_raw(&net, raw).await?;
+                        if let Err(error) = self.evm_send_raw(&net, raw).await {
+                            tracing::debug!(trade=%row.trade_id, %error, "otc.temp.evm_fee_replay_failed");
+                        }
                     }
+                    repo::temp_wallets::stall_unconfirmed(
+                        &client,
+                        row,
+                        "EVM fee sweep remains unconfirmed; reconcile the persisted transaction",
+                    )
+                    .await?;
                     return Ok(());
-                }
-                if super::chain::number(&receipt["status"])? != 1 {
+                };
+                if !success {
                     repo::temp_wallets::set_state(
                         &client,
                         &row.trade_id,
@@ -744,8 +766,8 @@ impl Service {
                     return Ok(());
                 }
                 self.recycle(&client, row).await?;
-                repo::temp_wallets::set_state(&client, &row.trade_id, "settled", None).await?;
                 self.retire_reserved_roles(&client, &row.trade_id).await?;
+                repo::temp_wallets::set_state(&client, &row.trade_id, "settled", None).await?;
                 repo::p2p::finish_trade(&client, &row.trade_id).await?;
                 tracing::info!(trade=%row.trade_id, "otc.temp.settled");
             }
@@ -770,7 +792,7 @@ impl Service {
         material: &WalletMaterial,
         gross: u128,
         payout: u128,
-    ) -> Result<String> {
+    ) -> Result<Option<String>> {
         let provider = self
             .near_intents
             .as_ref()
@@ -780,17 +802,7 @@ impl Service {
             .ok_or_else(|| invalid("deal network is missing"))?;
         // Direct delivery sends the output straight to the payee; the custodial
         // route delivers to the output temporary wallet first.
-        let recipient = if direct_delivery(&row.body) {
-            row.body["usdt_payee"]
-                .as_str()
-                .ok_or_else(|| invalid("deal payee is missing"))?
-        } else {
-            row.body["temp_wallets"]
-                .as_array()
-                .and_then(|wallets| wallets.iter().find(|wallet| wallet["role"] == "usd_out"))
-                .and_then(|wallet| wallet["address"].as_str())
-                .ok_or_else(|| invalid("cross-network USD temporary wallet is missing"))?
-        };
+        let recipient = intents_recipient(&row.body)?;
         let symbol = row.body["stablecoin"].as_str().unwrap_or("USDT");
         let from = Asset::new(symbol, Some(&row.chain))?;
         let to = Asset::new(symbol, Some(output_network))?;
@@ -823,7 +835,7 @@ impl Service {
             ));
         }
         let source_units = amount::units(&quote.input.value, 6)?;
-        if source_units > gross {
+        if source_units == 0 || source_units > gross {
             return Err(super::error::Error::Conflict(
                 "the cross-network route costs exceed the withheld service fee".into(),
             ));
@@ -835,32 +847,36 @@ impl Service {
             .ok_or(super::error::Error::RouteUnavailable)?;
         let memo = crate::route_engine::first_string(&quote.raw, &["depositMemo", "deposit_memo"]);
         let token = temp_token(&row.body)?;
-        let reference = if let Some(src_chain) = TokenChain::parse(&row.chain) {
+        let source_chain = TokenChain::parse(&row.chain);
+        let (reference, signed) = if let Some(chain) = source_chain {
             let rpcs = self
                 .cfg
-                .p2p_chain_endpoints(src_chain.id())
+                .p2p_chain_endpoints(chain.id())
                 .ok_or_else(|| invalid("temporary-wallet RPC endpoints are not configured"))?;
-            let (reference, signed) = self
-                .sign_token_transfer(
-                    src_chain,
-                    rpcs,
-                    material,
-                    &row.address,
-                    deposit,
-                    token,
-                    deposit,
-                    source_units,
-                    true,
-                )
-                .await?;
-            if let Err(error) = self.broadcast_token(src_chain, rpcs, &signed).await {
-                tracing::warn!(trade=%row.trade_id, error=%error, "otc.temp.source_deposit_broadcast_failed");
-            }
-            reference
+            self.sign_token_transfer(
+                chain,
+                rpcs,
+                material,
+                &row.address,
+                token,
+                deposit,
+                source_units,
+                true,
+                memo.as_deref(),
+            )
+            .await?
         } else {
+            if memo.is_some() {
+                return Err(invalid("EVM Intents deposits with a memo are unsupported"));
+            }
             let net = self.temp_net(&row.chain, &row.body)?;
-            self.evm_temp_token_transfer(material, &net, token, deposit, source_units)
+            let Some(signed) = self
+                .funded_evm_transfer(client, row, material, &net, deposit, source_units)
                 .await?
+            else {
+                return Ok(None);
+            };
+            (super::chain::evm_transaction_hash(&signed), signed)
         };
         repo::temp_wallets::set_intents_quote(
             client,
@@ -871,9 +887,137 @@ impl Service {
             &quote.quote_id,
             &source_units.to_string(),
             &payout.to_string(),
+            &signed,
         )
         .await?;
-        Ok(reference)
+        if let Err(error) = self
+            .broadcast_settlement_transfer(
+                row,
+                source_chain,
+                source_chain.and_then(|chain| self.cfg.p2p_chain_endpoints(chain.id())),
+                &signed,
+            )
+            .await
+        {
+            tracing::warn!(trade=%row.trade_id, %error, "otc.temp.source_deposit_broadcast_failed");
+        }
+        Ok(Some(reference))
+    }
+
+    /// Returns true once Intents has paid the final receiving wallet directly.
+    async fn poll_intents_settlement(
+        &self,
+        client: &deadpool_postgres::Client,
+        row: &repo::temp_wallets::SettlementRow,
+        payout: u128,
+    ) -> Result<bool> {
+        let provider = self
+            .near_intents
+            .as_ref()
+            .ok_or(super::error::Error::RouteUnavailable)?;
+        let deposit = row
+            .deposit_address
+            .as_deref()
+            .ok_or_else(|| invalid("Intents deposit address is missing"))?;
+        let status = match provider
+            .status_with_memo(deposit, row.deposit_memo.as_deref())
+            .await
+        {
+            Ok(status) => status,
+            Err(error) => {
+                // A missing status (including before Intents sees any deposit)
+                // must not prevent replay of the original source transaction.
+                tracing::debug!(trade=%row.trade_id, %error, "otc.temp.intents_status_failed");
+                self.resume_intents_deposit(client, row).await?;
+                return Ok(false);
+            }
+        };
+        match status.status.to_ascii_uppercase().as_str() {
+            "SUCCESS" => {
+                if intents_output(&status).is_none_or(|delivered| delivered < payout) {
+                    return Err(invalid(
+                        "Intents success has no verifiable booked payout amount",
+                    ));
+                }
+                validate_intents_recipient(&row.body, &status.raw)?;
+                if direct_delivery(&row.body) {
+                    return Ok(true);
+                }
+                self.submit_intents_output_payout(client, row, payout)
+                    .await?;
+            }
+            "REFUNDED" => {
+                repo::temp_wallets::set_state(
+                    client,
+                    &row.trade_id,
+                    "intents_refunded",
+                    Some("Intents refunded the source temporary wallet; reconcile both trade legs"),
+                )
+                .await?;
+            }
+            "FAILED" => {
+                repo::temp_wallets::set_state(
+                    client,
+                    &row.trade_id,
+                    "failed",
+                    Some("Intents failed the swap; reconcile both trade legs"),
+                )
+                .await?;
+            }
+            _ => self.resume_intents_deposit(client, row).await?,
+        }
+        Ok(false)
+    }
+
+    async fn resume_intents_deposit(
+        &self,
+        client: &deadpool_postgres::Client,
+        row: &repo::temp_wallets::SettlementRow,
+    ) -> Result<()> {
+        if repo::temp_wallets::stall_expired_intents(client, &row.trade_id).await? {
+            return Ok(());
+        }
+        // Older rows have only the reference. Keep polling their original quote.
+        let (Some(reference), Some(signed)) =
+            (&row.deposit_reference, &row.payout_signed_transaction)
+        else {
+            return Ok(());
+        };
+        let chain = TokenChain::parse(&row.chain);
+        let rpcs = chain.and_then(|chain| self.cfg.p2p_chain_endpoints(chain.id()));
+        match self
+            .settlement_transfer_confirmed(row, chain, rpcs, reference)
+            .await?
+        {
+            Some(true) => {}
+            Some(false) => {
+                repo::temp_wallets::set_state(
+                    client, &row.trade_id, "failed",
+                    Some("Intents source deposit failed on chain; review the temporary wallet balance"),
+                ).await?;
+            }
+            None => {
+                if let Some((chain, rpcs)) = chain.zip(rpcs) {
+                    if self
+                        .token_transaction_expired(chain, rpcs, reference, &row.address, signed)
+                        .await?
+                    {
+                        repo::temp_wallets::reset_intents_deposit(client, &row.trade_id, reference)
+                            .await?;
+                        return Err(invalid(
+                            "Intents deposit expired without execution; a fresh quote is required",
+                        ));
+                    }
+                }
+                if let Err(error) = self
+                    .broadcast_settlement_transfer(row, chain, rpcs, signed)
+                    .await
+                {
+                    tracing::debug!(trade=%row.trade_id, %error, "otc.temp.source_deposit_replay_failed");
+                }
+            }
+        }
+        Ok(())
     }
 
     fn output_temp_net(
@@ -921,11 +1065,11 @@ impl Service {
             .ok_or_else(|| invalid("deal output network is missing"))?;
         // The output payout spends the stablecoin that Intents delivered on
         // the destination chain, not the source mint.
-        let token = row.body["stablecoin_contract"]
-            .as_str()
-            .or_else(|| row.body["usdt_contract"].as_str())
-            .ok_or_else(|| invalid("deal output token is missing"))?
-            .to_string();
+        let token = output_token(&row.body)?.to_string();
+        let mut gas_row = row.clone();
+        gas_row.chain = output_chain.to_string();
+        gas_row.role = "usd_out".to_string();
+        gas_row.address = output_wallet.to_string();
         // Non-EVM destinations are settled by the destination temp wallet's own
         // signed token transfer. EVM destinations keep the existing EVM path.
         if let Some(chain) = TokenChain::parse(output_chain) {
@@ -944,12 +1088,9 @@ impl Service {
                     Some("Intents output is not yet visible on the USD temporary wallet"),
                 )
                 .await?;
+                repo::temp_wallets::stall_expired_intents(client, &row.trade_id).await?;
                 return Ok(());
             }
-            let mut gas_row = row.clone();
-            gas_row.chain = output_chain.to_string();
-            gas_row.role = "usd_out".to_string();
-            gas_row.address = output_wallet.to_string();
             if !self
                 .ensure_token_native_gas(client, &gas_row, chain, rpcs)
                 .await?
@@ -982,11 +1123,11 @@ impl Service {
                     rpcs,
                     &material,
                     output_wallet,
-                    payee,
                     &token,
                     payee,
                     payout,
                     true,
+                    None,
                 )
                 .await?;
             repo::temp_wallets::set_intents_payout_reference(
@@ -1014,26 +1155,7 @@ impl Service {
                 Some("Intents output is not yet visible on the USD temporary wallet"),
             )
             .await?;
-            return Ok(());
-        }
-        if !self
-            .ensure_temp_gas(
-                client,
-                &row.trade_id,
-                "usd_out",
-                output_chain,
-                &net,
-                output_wallet,
-            )
-            .await?
-        {
-            repo::temp_wallets::set_state(
-                client,
-                &row.trade_id,
-                "intents_submitted",
-                Some("USD output temporary wallet gas funding is in progress"),
-            )
-            .await?;
+            repo::temp_wallets::stall_expired_intents(client, &row.trade_id).await?;
             return Ok(());
         }
         let secret = repo::temp_wallets::wallet_secret_for_role(client, &row.trade_id, "usd_out")
@@ -1048,9 +1170,19 @@ impl Service {
         let payee = row.body["usdt_payee"]
             .as_str()
             .ok_or_else(|| invalid("deal payee is missing"))?;
-        let signed = self
-            .evm_sign_temp_token_transfer(&material, &net, &net.usdt, payee, payout)
+        let Some(signed) = self
+            .funded_evm_transfer(client, &gas_row, &material, &net, payee, payout)
+            .await?
+        else {
+            repo::temp_wallets::set_state(
+                client,
+                &row.trade_id,
+                "intents_submitted",
+                Some("USD output temporary wallet gas funding is in progress"),
+            )
             .await?;
+            return Ok(());
+        };
         let reference = super::chain::evm_transaction_hash(&signed);
         // Persist the exact envelope before broadcasting it. A restart or a
         // lost RPC response can safely retry the same transaction hash.
@@ -1065,44 +1197,91 @@ impl Service {
         Ok(())
     }
 
-    /// Same-network payout directly from the temporary wallet, leaving the
-    /// withheld fee on that wallet until the fee sweep. Treasury only funds
-    /// native gas; it does not need to front the stablecoin net.
-    async fn temp_treasury_payout(
+    async fn confirm_intents_output_payout(
         &self,
         client: &deadpool_postgres::Client,
         row: &repo::temp_wallets::SettlementRow,
+    ) -> Result<bool> {
+        let output_chain = row.body["stablecoin_network"]
+            .as_str()
+            .ok_or_else(|| invalid("deal output network is missing"))?;
+        let wallet = row.body["temp_wallets"]
+            .as_array()
+            .and_then(|wallets| wallets.iter().find(|wallet| wallet["role"] == "usd_out"))
+            .and_then(|wallet| wallet["address"].as_str())
+            .ok_or_else(|| invalid("cross-network USD temporary wallet is missing"))?;
+        let reference = row
+            .reference
+            .as_deref()
+            .ok_or_else(|| invalid("cross-network payout reference is missing"))?;
+        let signed = row.output_signed_transaction.as_deref();
+        let confirmed = if let Some(chain) = TokenChain::parse(output_chain) {
+            let rpcs = self
+                .cfg
+                .p2p_chain_endpoints(chain.id())
+                .ok_or_else(|| invalid("temporary-wallet RPC endpoints are not configured"))?;
+            let token = output_token(&row.body)?;
+            self.confirm_token_payout(chain, rpcs, reference, wallet, token, signed)
+                .await?
+        } else {
+            let net = self.output_temp_net(row)?;
+            let receipt = self.evm_finalized_receipt(&net, reference).await?;
+            if receipt.is_none() {
+                if let Some(raw) = signed {
+                    if let Err(error) = self.evm_send_raw(&net, raw).await {
+                        tracing::debug!(trade=%row.trade_id, %error, "otc.temp.evm_output_payout_replay_failed");
+                    }
+                }
+            }
+            receipt
+        };
+        if confirmed == Some(false) {
+            repo::temp_wallets::reset_intents_payout(
+                client,
+                &row.trade_id,
+                reference,
+                "cross-network payout failed or expired without execution; safe to retry",
+            )
+            .await?;
+            return Err(invalid(
+                "cross-network payout failed or expired without execution",
+            ));
+        }
+        if confirmed.is_none() {
+            repo::temp_wallets::stall_unconfirmed(
+                client,
+                row,
+                "Intents output payout remains unconfirmed; reconcile the persisted transaction",
+            )
+            .await?;
+        }
+        Ok(confirmed == Some(true))
+    }
+
+    /// Same-network payout directly from the temporary wallet, leaving the
+    /// withheld fee on that wallet until the fee sweep. Treasury only funds
+    /// native gas; it does not need to front the stablecoin net.
+    async fn send_evm_temp_payout(
+        &self,
+        client: &deadpool_postgres::Client,
+        row: &repo::temp_wallets::SettlementRow,
+        material: &WalletMaterial,
         net: &super::chain::EvmNet,
         payee: &str,
         payout: u128,
-    ) -> Result<String> {
-        let material = self.material(row)?;
-        let latest = json!("latest");
-        let balance = self.erc20_balance_of(net, &row.address, &latest).await?;
-        if balance < payout {
-            return Err(invalid(
-                "the temporary wallet cannot cover the agreed payout; fund it before retrying",
-            ));
-        }
-        let gas = super::chain::number(
-            &self
-                .evm_agree(net, "eth_getBalance", json!([row.address, latest]))
-                .await?,
-        )?;
-        if gas < amount::units(&self.cfg.temp_gas_reserve, 18)? {
-            return Err(invalid(
-                "the temporary wallet needs native gas before payout",
-            ));
-        }
-        let signed = self
-            .evm_sign_temp_token_transfer(&material, net, temp_token(&row.body)?, payee, payout)
-            .await?;
+    ) -> Result<Option<String>> {
+        let Some(signed) = self
+            .funded_evm_transfer(client, row, material, net, payee, payout)
+            .await?
+        else {
+            return Ok(None);
+        };
         let reference = super::chain::evm_transaction_hash(&signed);
         repo::temp_wallets::set_temp_payout_reference(client, &row.trade_id, &reference, &signed)
             .await?;
         self.evm_send_raw(net, &signed).await?;
         tracing::info!(trade=%row.trade_id, address=%row.address, payout, "otc.temp.direct_payout_sent");
-        Ok(reference)
+        Ok(Some(reference))
     }
 
     /// Returns the chain's permanent treasury, generating and sealing it on
@@ -1141,7 +1320,9 @@ impl Service {
                 }
                 None => false,
             };
-            if !needs_reprovision {
+            if !needs_reprovision
+                || repo::temp_wallets::pending_treasury_send(client, chain).await?
+            {
                 return Ok(existing);
             }
             repo::temp_wallets::set_status(client, &existing.id, "deleted").await?;
@@ -1227,8 +1408,11 @@ impl Service {
         // recovered while its chain or Intents confirmation was delayed.
         if let Some(row) = repo::temp_wallets::active_gas_topup(&client, chain).await? {
             return self
-                .resume_gas_topup(&row, &treasury, chain, &net, provider)
+                .resume_gas_topup(&client, &row, &treasury, chain, &net, provider)
                 .await;
+        }
+        if repo::temp_wallets::pending_treasury_send(&client, chain).await? {
+            return Ok(());
         }
 
         let balance = super::chain::number(
@@ -1314,8 +1498,16 @@ impl Service {
             .ok_or(super::error::Error::RouteUnavailable)?;
         let memo = crate::route_engine::first_string(&quote.raw, &["depositMemo", "deposit_memo"]);
 
-        // Persist the row before signing so a crash after signing cannot lose
-        // the reference entirely.
+        let material = self.treasury_material(&treasury)?;
+        let (signed, gas_cost) = self
+            .evm_sign_temp_token_transfer(&material, &net, &net.usdt, deposit, source_units)
+            .await?;
+        if balance < gas_cost {
+            return Err(invalid(
+                "treasury gas is below the cost of the swap deposit",
+            ));
+        }
+        // Persist the signed transfer before it can move treasury funds.
         let topup_id = uuid::Uuid::new_v4();
         if !repo::temp_wallets::insert_gas_topup(&client, &topup_id, chain, &treasury.address)
             .await?
@@ -1323,10 +1515,6 @@ impl Service {
             return Ok(());
         }
 
-        let material = self.treasury_material(&treasury)?;
-        let signed = self
-            .evm_sign_temp_token_transfer(&material, &net, &net.usdt, deposit, source_units)
-            .await?;
         let reference = super::chain::evm_transaction_hash(&signed);
 
         if !repo::temp_wallets::set_gas_topup_submitted(
@@ -1359,19 +1547,19 @@ impl Service {
 
     async fn resume_gas_topup(
         &self,
+        client: &deadpool_postgres::Client,
         row: &repo::temp_wallets::GasTopupRow,
         treasury: &repo::temp_wallets::TreasuryWallet,
         chain: &str,
         net: &super::chain::EvmNet,
         provider: &crate::route_engine::NearIntentsProvider,
     ) -> Result<()> {
-        let client = self.pool.get().await?;
         match row.state.as_str() {
             "claim" => {
                 // Row exists but signing never completed; mark as failed so the
                 // next tick starts a fresh topup.
                 repo::temp_wallets::note_gas_topup_error(
-                    &client,
+                    client,
                     &row.id,
                     "topup claim was not completed before the worker stopped; retrying",
                 )
@@ -1396,12 +1584,9 @@ impl Service {
                     .reference
                     .as_deref()
                     .ok_or_else(|| invalid("gas top-up transaction reference is missing"))?;
-                let receipt = self
-                    .evm_agree(net, "eth_getTransactionReceipt", json!([reference]))
-                    .await?;
-                if receipt.is_null() {
-                    if let Some(raw) =
-                        repo::temp_wallets::gas_topup_signed(&client, &row.id).await?
+                let receipt = self.evm_finalized_receipt(net, reference).await?;
+                let Some(success) = receipt else {
+                    if let Some(raw) = repo::temp_wallets::gas_topup_signed(client, &row.id).await?
                     {
                         if let Err(error) = self.evm_send_raw(net, &raw).await {
                             tracing::warn!(
@@ -1415,21 +1600,21 @@ impl Service {
                         return Err(invalid("persisted gas top-up transaction is missing"));
                     }
                     return Ok(());
-                }
-                if super::chain::number(&receipt["status"])? != 1 {
+                };
+                if !success {
                     repo::temp_wallets::fail_gas_topup(
-                        &client,
+                        client,
                         &row.id,
                         "USDT transfer to NEAR Intents reverted on chain",
                     )
                     .await?;
                     return Ok(());
                 }
-                repo::temp_wallets::set_gas_topup_intents(&client, &row.id).await?;
+                repo::temp_wallets::set_gas_topup_intents(client, &row.id).await?;
             }
             "intents_submitted" => {
                 // Expire rows that have been pending for over two hours.
-                if repo::temp_wallets::stall_expired_gas_topup(&client, &row.id).await? {
+                if repo::temp_wallets::stall_expired_gas_topup(client, &row.id).await? {
                     tracing::warn!(chain, topup=%row.id, "otc.temp.gas_topup_stalled");
                     return Ok(());
                 }
@@ -1449,7 +1634,7 @@ impl Service {
                 };
                 match status.status.to_ascii_uppercase().as_str() {
                     "SUCCESS" => {
-                        repo::temp_wallets::set_gas_topup_completed(&client, &row.id).await?;
+                        repo::temp_wallets::set_gas_topup_completed(client, &row.id).await?;
                         tracing::info!(
                             chain,
                             treasury = treasury.address,
@@ -1458,7 +1643,7 @@ impl Service {
                     }
                     "REFUNDED" | "FAILED" => {
                         repo::temp_wallets::note_gas_topup_error(
-                            &client,
+                            client,
                             &row.id,
                             &format!("NEAR Intents {}", status.status),
                         )
@@ -1487,7 +1672,10 @@ impl Service {
             let client = self.pool.get().await?;
             let treasury = self.ensure_treasury(&client, chain).await?;
             let balance = self.solana_native_balance(rpcs, &treasury.address).await?;
-            let required = TokenChain::Solana.gas_reserve().saturating_mul(2); // 0.006 SOL
+            let required = self
+                .token_native_requirement(TokenChain::Solana, rpcs)
+                .await?
+                .saturating_mul(2);
             if balance < required {
                 return Err(super::error::Error::Conflict(format!(
                     "the {chain} treasury {} holds {} lamports but needs {}; fund it before accepting",
@@ -1505,7 +1693,7 @@ impl Service {
             let client = self.pool.get().await?;
             let treasury = self.ensure_treasury(&client, chain).await?;
             let balance = self.near_native_balance(rpcs, &treasury.address).await?;
-            let required = TokenChain::Near.gas_reserve().saturating_mul(2); // 0.0002 NEAR
+            let required = TokenChain::Near.gas_reserve().saturating_mul(2);
             if balance < required {
                 return Err(super::error::Error::Conflict(format!(
                     "the {chain} treasury {} holds {} yoctoNEAR but needs {}; fund it before accepting",
@@ -1558,110 +1746,6 @@ impl Service {
                 treasury.address,
                 amount::decimal(balance, 18),
                 amount::decimal(required, 18)
-            )));
-        }
-        Ok(())
-    }
-
-    /// Accept-time guard: a same-network deal the treasury cannot front fails
-    /// before any temporary address exists.
-    pub(crate) async fn temp_treasury_preflight(
-        &self,
-        chain: &str,
-        token: &str,
-        payout: u128,
-    ) -> Result<()> {
-        if chain == "solana" {
-            // Solana: check SOL gas balance only (token fronting not yet implemented).
-            let rpcs = self
-                .cfg
-                .p2p_chain_endpoints(chain)
-                .filter(|endpoints| endpoints.len() >= 2)
-                .ok_or_else(|| invalid("two independent Solana endpoints are required"))?;
-            let client = self.pool.get().await?;
-            let treasury = self.ensure_treasury(&client, chain).await?;
-            let balance = self.solana_native_balance(rpcs, &treasury.address).await?;
-            let required = TokenChain::Solana.gas_reserve().saturating_mul(2);
-            if balance < required {
-                return Err(super::error::Error::Conflict(format!(
-                    "the {chain} treasury {} needs native gas before accepting same-network deals",
-                    treasury.address
-                )));
-            }
-            return Ok(());
-        }
-        if chain == "near" {
-            let rpcs = self
-                .cfg
-                .p2p_chain_endpoints(chain)
-                .filter(|endpoints| endpoints.len() >= 2)
-                .ok_or_else(|| invalid("two independent NEAR endpoints are required"))?;
-            let client = self.pool.get().await?;
-            let treasury = self.ensure_treasury(&client, chain).await?;
-            let balance = self.near_native_balance(rpcs, &treasury.address).await?;
-            let required = TokenChain::Near.gas_reserve().saturating_mul(2);
-            if balance < required {
-                return Err(super::error::Error::Conflict(format!(
-                    "the {chain} treasury {} needs native gas before accepting same-network deals",
-                    treasury.address
-                )));
-            }
-            return Ok(());
-        }
-        if chain == "ton" {
-            let rpcs = self
-                .cfg
-                .p2p_chain_endpoints(chain)
-                .filter(|endpoints| endpoints.len() >= 2)
-                .ok_or_else(|| invalid("two independent TON endpoints are required"))?;
-            let client = self.pool.get().await?;
-            let treasury = self.ensure_treasury(&client, chain).await?;
-            let balance = self.ton_native_balance(rpcs, &treasury.address).await?;
-            let required = TokenChain::Ton.gas_reserve().saturating_mul(2);
-            if balance < required {
-                return Err(super::error::Error::Conflict(format!(
-                    "the {chain} treasury {} needs native gas before accepting same-network deals",
-                    treasury.address
-                )));
-            }
-            return Ok(());
-        }
-        let chain_id = super::config::evm_chain_id(chain)
-            .ok_or_else(|| invalid("temporary wallet network is not EVM"))?;
-        let rpcs = self
-            .cfg
-            .p2p_evm_rpcs(chain)
-            .filter(|endpoints| endpoints.len() >= 2)
-            .ok_or_else(|| invalid("two independent OTC EVM endpoints are required"))?;
-        let net = super::chain::EvmNet {
-            rpcs: rpcs.to_vec(),
-            chain_id,
-            usdt: token.to_string(),
-        };
-        let client = self.pool.get().await?;
-        let treasury = self.ensure_treasury(&client, chain).await?;
-        let latest = json!("latest");
-        let balance = self
-            .erc20_balance_of(&net, &treasury.address, &latest)
-            .await?;
-        if balance < payout {
-            return Err(super::error::Error::Conflict(format!(
-                "the {chain} treasury {} holds {} but the deal needs {}; fund it before accepting",
-                treasury.address,
-                amount::decimal(balance, 6),
-                amount::decimal(payout, 6)
-            )));
-        }
-        let gas = super::chain::number(
-            &self
-                .evm_agree(&net, "eth_getBalance", json!([treasury.address, latest]))
-                .await?,
-        )?;
-        let required = amount::units(&self.cfg.temp_gas_reserve, 18)?.saturating_mul(2);
-        if gas < required {
-            return Err(super::error::Error::Conflict(format!(
-                "the {chain} treasury {} needs native gas for the deal wallet and its own payout before accepting same-network deals",
-                treasury.address
             )));
         }
         Ok(())
@@ -1732,15 +1816,23 @@ impl Service {
                         .temp_intents_payout(&client, row, &material, gross, payout)
                         .await
                     {
-                        Ok(reference) => {
+                        Ok(Some(reference)) => {
                             tracing::info!(trade=%row.trade_id, reference, "otc.temp.intents_sent");
                         }
-                        Err(error) => {
+                        Ok(None) => {
                             repo::temp_wallets::set_state(
                                 &client,
                                 &row.trade_id,
                                 "awaiting_payment",
-                                Some(&error.to_string()),
+                                Some("temporary wallet gas funding is in progress"),
+                            )
+                            .await?;
+                        }
+                        Err(error) => {
+                            repo::temp_wallets::release_payout_claim(
+                                &client,
+                                &row.trade_id,
+                                &error.to_string(),
                             )
                             .await?;
                             return Err(error);
@@ -1751,22 +1843,6 @@ impl Service {
                 let payee = row.body["usdt_payee"]
                     .as_str()
                     .ok_or_else(|| invalid("deal payee is missing"))?;
-                // A NEP-141 transfer to an account without storage is rejected
-                // by the token itself, so the payee is registered first.
-                if chain == TokenChain::Near
-                    && !self.near_storage_deposited(rpcs, &token, payee).await?
-                {
-                    self.near_storage_deposit(rpcs, row, &token, payee).await?;
-                    repo::temp_wallets::set_state(
-                        &client,
-                        &row.trade_id,
-                        "awaiting_payment",
-                        Some("registered payee token storage; the payout follows"),
-                    )
-                    .await?;
-                    return Ok(());
-                }
-                let treasury = self.ensure_treasury(&client, chain.id()).await?;
                 let material = self.material(row)?;
                 let (reference, signed) = self
                     .sign_token_transfer(
@@ -1774,11 +1850,11 @@ impl Service {
                         rpcs,
                         &material,
                         &row.address,
-                        &treasury.address,
                         &token,
                         payee,
                         payout,
                         true,
+                        None,
                     )
                     .await?;
                 repo::temp_wallets::set_temp_payout_reference(
@@ -1810,100 +1886,59 @@ impl Service {
                     .reference
                     .as_deref()
                     .ok_or_else(|| invalid("payout reference is missing"))?;
-                match self
-                    .token_confirmed(chain, rpcs, reference, &row.address)
-                    .await?
-                {
-                    None => {
-                        let payee = row.body["usdt_payee"].as_str().unwrap_or_default();
-                        if self
-                            .token_payout_on_chain(chain, rpcs, &row.address, payee, payout)
-                            .await
-                        {
-                            tracing::info!(trade=%row.trade_id, reference, "otc.temp.token_payout_confirmed_by_history");
-                            self.token_after_paid(&client, row, chain, rpcs).await?;
-                            return Ok(());
-                        }
-                        if let Some(signed) = &row.payout_signed_transaction {
-                            if let Err(error) = self.broadcast_token(chain, rpcs, signed).await {
-                                tracing::warn!(trade=%row.trade_id, error=%error, "otc.temp.token_payout_replay_failed");
-                            }
-                        }
-                    }
-                    Some(false) => {
+                if chain == TokenChain::Solana {
+                    let payee = row.body["usdt_payee"]
+                        .as_str()
+                        .ok_or_else(|| invalid("deal payee is missing"))?;
+                    let matches = if let Some(signed) = &row.payout_signed_transaction {
+                        super::temp_wallet::solana::matches_spl_transfer(
+                            signed,
+                            &base58_32(&row.address)?,
+                            &base58_32(payee)?,
+                            &base58_32(&token)?,
+                            payout,
+                        )?
+                    } else {
+                        false
+                    };
+                    if !matches {
                         repo::temp_wallets::set_state(
                             &client,
                             &row.trade_id,
-                            "failed",
-                            Some("stablecoin payout failed on chain"),
-                        )
-                        .await?;
+                            "stalled",
+                            Some("signed Solana payout does not match the booked payee or amount; reconciliation required"),
+                        ).await?;
+                        return Ok(());
+                    }
+                }
+                match self
+                    .confirm_token_payout(
+                        chain,
+                        rpcs,
+                        reference,
+                        &row.address,
+                        &token,
+                        row.payout_signed_transaction.as_deref(),
+                    )
+                    .await?
+                {
+                    None => repo::temp_wallets::stall_unconfirmed(&client, row, "Stablecoin payout remains unconfirmed; reconcile the persisted transaction").await?,
+                    Some(false) => {
+                        repo::temp_wallets::reset_temp_payout(&client, &row.trade_id, reference)
+                            .await?;
+                        return Err(invalid(
+                            "stablecoin payout failed or expired without execution",
+                        ));
                     }
                     Some(true) => {
                         tracing::info!(trade=%row.trade_id, reference, "otc.temp.token_payout_confirmed");
-                        self.token_after_paid(&client, row, chain, rpcs).await?;
+                        repo::temp_wallets::mark_payout_confirmed(&client, row).await?;
                     }
                 }
             }
             "intents_submitted" => {
-                let Some(provider) = &self.near_intents else {
-                    return Err(invalid("NEAR Intents is not configured"));
-                };
-                let deposit = row
-                    .deposit_address
-                    .as_deref()
-                    .ok_or_else(|| invalid("Intents deposit address is missing"))?;
-                let status = provider
-                    .status_with_memo(deposit, row.deposit_memo.as_deref())
-                    .await
-                    .map_err(|error| {
-                        tracing::warn!(trade=%row.trade_id, error=%error, "otc.temp.intents_status_failed");
-                        super::error::Error::RouteUnavailable
-                    })?;
-                match status.status.to_ascii_uppercase().as_str() {
-                    "SUCCESS" => {
-                        let delivered = intents_output(&status)
-                            .ok_or_else(|| invalid("Intents success has no delivered amount"))?;
-                        let payout = amount::integer(
-                            row.body["fee_policy"]["net_units"]
-                                .as_str()
-                                .ok_or_else(|| invalid("deal fee terms are malformed"))?,
-                        )?;
-                        if delivered < payout {
-                            tracing::warn!(trade=%row.trade_id, delivered, payout, "otc.temp.intents_shortfall");
-                            return Ok(());
-                        }
-                        if direct_delivery(&row.body) {
-                            // Intents already delivered to the payee: sweep the
-                            // withheld fee from the source wallet and finish.
-                            self.token_after_paid(&client, row, chain, rpcs).await?;
-                        } else {
-                            self.submit_intents_output_payout(&client, row, payout)
-                                .await?;
-                        }
-                    }
-                    "REFUNDED" => {
-                        repo::temp_wallets::set_state(
-                            &client,
-                            &row.trade_id,
-                            "intents_refunded",
-                            Some("Intents refunded the deposit; funds are back on the temporary wallet"),
-                        )
-                        .await?;
-                    }
-                    "FAILED" => {
-                        repo::temp_wallets::set_state(
-                            &client,
-                            &row.trade_id,
-                            "failed",
-                            Some("Intents failed the swap; check the temporary wallet balance"),
-                        )
-                        .await?;
-                    }
-                    "PENDING" => {
-                        repo::temp_wallets::stall_expired_intents(&client, &row.trade_id).await?;
-                    }
-                    _ => {}
+                if self.poll_intents_settlement(&client, row, payout).await? {
+                    repo::temp_wallets::mark_payout_confirmed(&client, row).await?;
                 }
             }
             "intents_payout_claim" => {
@@ -1916,91 +1951,28 @@ impl Service {
                 .await?;
             }
             "intents_payout_submitted" => {
-                let output_chain = row.body["stablecoin_network"]
-                    .as_str()
-                    .ok_or_else(|| invalid("deal output network is missing"))?;
-                let output_wallet = row.body["temp_wallets"]
-                    .as_array()
-                    .and_then(|wallets| wallets.iter().find(|wallet| wallet["role"] == "usd_out"))
-                    .and_then(|wallet| wallet["address"].as_str())
-                    .ok_or_else(|| invalid("cross-network USD temporary wallet is missing"))?;
-                let reference = row
-                    .reference
-                    .as_deref()
-                    .ok_or_else(|| invalid("cross-network payout reference is missing"))?;
-                if let Some(out_chain) = TokenChain::parse(output_chain) {
-                    let out_rpcs =
-                        self.cfg
-                            .p2p_chain_endpoints(out_chain.id())
-                            .ok_or_else(|| {
-                                invalid("temporary-wallet RPC endpoints are not configured")
-                            })?;
-                    match self
-                        .token_confirmed(out_chain, out_rpcs, reference, output_wallet)
-                        .await?
-                    {
-                        None => {
-                            if let Some(raw) = &row.output_signed_transaction {
-                                if let Err(error) =
-                                    self.broadcast_token(out_chain, out_rpcs, raw).await
-                                {
-                                    tracing::warn!(trade=%row.trade_id, error=%error, "otc.temp.token_payout_replay_failed");
-                                }
-                            }
-                            return Ok(());
-                        }
-                        Some(false) => {
-                            repo::temp_wallets::reset_intents_payout(
-                                &client,
-                                &row.trade_id,
-                                "cross-network temp payout reverted; safe to retry",
-                            )
-                            .await?;
-                            return Ok(());
-                        }
-                        Some(true) => {
-                            self.token_after_paid(&client, row, chain, rpcs).await?;
-                        }
-                    }
-                } else {
-                    let net = self.output_temp_net(row)?;
-                    let receipt = self
-                        .evm_agree(&net, "eth_getTransactionReceipt", json!([reference]))
-                        .await?;
-                    if receipt.is_null() {
-                        if let Some(raw) = &row.output_signed_transaction {
-                            self.evm_send_raw(&net, raw).await?;
-                        }
-                        return Ok(());
-                    }
-                    if super::chain::number(&receipt["status"])? != 1 {
-                        repo::temp_wallets::reset_intents_payout(
-                            &client,
-                            &row.trade_id,
-                            "cross-network temp payout reverted; safe to retry",
-                        )
-                        .await?;
-                        return Ok(());
-                    }
-                    self.token_after_paid(&client, row, chain, rpcs).await?;
+                if self.confirm_intents_output_payout(&client, row).await? {
+                    repo::temp_wallets::mark_payout_confirmed(&client, row).await?;
                 }
             }
+            "payout_confirmed" => self.token_after_paid(&client, row, chain, rpcs).await?,
             "fee_submitted" => {
                 let reference = row
                     .fee_reference
                     .as_deref()
                     .ok_or_else(|| invalid("fee reference is missing"))?;
                 match self
-                    .token_confirmed(chain, rpcs, reference, &row.address)
+                    .confirm_token_payout(
+                        chain,
+                        rpcs,
+                        reference,
+                        &row.address,
+                        &token,
+                        row.fee_signed_transaction.as_deref(),
+                    )
                     .await?
                 {
-                    None => {
-                        if let Some(signed) = &row.fee_signed_transaction {
-                            if let Err(error) = self.broadcast_token(chain, rpcs, signed).await {
-                                tracing::warn!(trade=%row.trade_id, error=%error, "otc.temp.token_fee_replay_failed");
-                            }
-                        }
-                    }
+                    None => repo::temp_wallets::stall_unconfirmed(&client, row, "Stablecoin fee sweep remains unconfirmed; reconcile the persisted transaction").await?,
                     Some(false) => {
                         repo::temp_wallets::set_state(
                             &client,
@@ -2012,9 +1984,9 @@ impl Service {
                     }
                     Some(true) => {
                         self.recycle(&client, row).await?;
+                        self.retire_reserved_roles(&client, &row.trade_id).await?;
                         repo::temp_wallets::set_state(&client, &row.trade_id, "settled", None)
                             .await?;
-                        self.retire_reserved_roles(&client, &row.trade_id).await?;
                         repo::p2p::finish_trade(&client, &row.trade_id).await?;
                         tracing::info!(trade=%row.trade_id, chain=chain.id(), "otc.temp.token_settled");
                     }
@@ -2043,17 +2015,22 @@ impl Service {
         rpcs: &[String],
     ) -> Result<()> {
         repo::p2p::collect_fee(client, &row.trade_id).await?;
+        repo::p2p::finish_trade(client, &row.trade_id).await?;
         let token = token_contract(&row.body)?.to_string();
         let treasury = self.ensure_treasury(client, chain.id()).await?;
         let balance = self
             .token_custody_balance(chain, rpcs, &row.address, &token)
             .await?;
         if !fee_sweep_required(balance) {
-            repo::temp_wallets::return_to_pool(client, &row.wallet_id).await?;
-            repo::temp_wallets::set_state(client, &row.trade_id, "settled", None).await?;
             self.retire_reserved_roles(client, &row.trade_id).await?;
-            repo::p2p::finish_trade(client, &row.trade_id).await?;
+            repo::temp_wallets::return_to_pool(client, &row.wallet_id, &row.trade_id).await?;
             tracing::info!(trade=%row.trade_id, balance, "otc.temp.token_dust_slot_reused");
+            return Ok(());
+        }
+        if !self
+            .ensure_token_native_gas(client, row, chain, rpcs)
+            .await?
+        {
             return Ok(());
         }
         let sweep = sweep_amount(balance);
@@ -2064,11 +2041,11 @@ impl Service {
                 rpcs,
                 &material,
                 &row.address,
-                &treasury.address,
                 &token,
                 &treasury.address,
                 sweep,
                 true,
+                None,
             )
             .await;
         let (reference, signed) = match signed {
@@ -2137,7 +2114,8 @@ impl Service {
         let material = self.treasury_material(treasury)?;
         match chain {
             TokenChain::Solana => {
-                let recent_blockhash = self.solana_recent_blockhash(rpcs).await?;
+                let (recent_blockhash, last_valid_height) =
+                    self.solana_recent_blockhash(rpcs).await?;
                 let signed =
                     material.sign_sol_transfer(&super::temp_wallet::solana::SolTransfer {
                         from: base58_32(&treasury.address)?,
@@ -2147,7 +2125,10 @@ impl Service {
                         recent_blockhash,
                     })?;
                 let reference = super::temp_wallet::solana::signature(&signed)?;
-                Ok((reference, signed))
+                Ok((
+                    reference,
+                    super::temp_wallet::solana::with_expiry(&signed, last_valid_height),
+                ))
             }
             TokenChain::Near => {
                 let public = material.public_key()?;
@@ -2182,106 +2163,6 @@ impl Service {
         }
     }
 
-    async fn broadcast_token_gas(
-        &self,
-        client: &deadpool_postgres::Client,
-        trade_id: &uuid::Uuid,
-        role: &str,
-        chain: TokenChain,
-        rpcs: &[String],
-        treasury: &repo::temp_wallets::TreasuryWallet,
-        address: &str,
-        amount: u128,
-        reference: &str,
-        signed: &[u8],
-    ) -> Result<()> {
-        match self.broadcast_token(chain, rpcs, signed).await {
-            Ok(()) => Ok(()),
-            Err(error) if chain == TokenChain::Ton && error.to_string().contains("exitcode=33") => {
-                match self
-                    .ton_message_confirmed(rpcs, reference, &treasury.address)
-                    .await?
-                {
-                    Some(true) => return Ok(()),
-                    Some(false) => {
-                        repo::temp_wallets::note_gas_error(
-                            client,
-                            trade_id,
-                            role,
-                            "TON gas funding transaction failed on chain",
-                        )
-                        .await?;
-                        return Ok(());
-                    }
-                    None => {}
-                }
-                // Some TON endpoints report the previous accepted seqno. Keep
-                // the replacement durable before broadcasting it so a restart
-                // can only replay this exact transfer.
-                let material = self.treasury_material(treasury)?;
-                let seqno = self
-                    .ton_seqno(rpcs, &treasury.address)
-                    .await?
-                    .saturating_add(1);
-                let retry = material.sign_ton_transfer(&super::temp_wallet::ton::TonTransfer {
-                    to: address.to_string(),
-                    amount: u64::try_from(amount)
-                        .map_err(|_| invalid("TON gas amount is out of range"))?,
-                    jetton_wallet: None,
-                    seqno,
-                    now: unix_now(),
-                    comment: None,
-                })?;
-                let retry_reference = super::temp_wallet::ton::message_hash(&retry)?;
-                if !repo::temp_wallets::replace_gas_signed(
-                    client,
-                    trade_id,
-                    role,
-                    reference,
-                    &retry_reference,
-                    &retry,
-                )
-                .await?
-                {
-                    return Ok(());
-                }
-                self.broadcast_token(chain, rpcs, &retry).await
-            }
-            Err(error) => Err(error),
-        }
-    }
-
-    /// Registers a payee with a NEP-141 token so a transfer to it cannot be
-    /// rejected for missing storage.
-    async fn near_storage_deposit(
-        &self,
-        rpcs: &[String],
-        row: &repo::temp_wallets::SettlementRow,
-        token: &str,
-        payee: &str,
-    ) -> Result<()> {
-        let material = self.material(row)?;
-        let public = material.public_key()?;
-        let public = super::temp_wallet::near::public_key_string(&public)?;
-        let nonce = self
-            .near_access_key_nonce(rpcs, &row.address, &public)
-            .await?
-            .saturating_add(1);
-        let block_hash = self.near_recent_block_hash(rpcs).await?;
-        let signed =
-            material.sign_near_storage_deposit(&super::temp_wallet::near::NearStorageDeposit {
-                contract: token.to_string(),
-                account_id: payee.to_string(),
-                amount_yocto: NEAR_STORAGE_DEPOSIT_YOCTO,
-                gas: 30_000_000_000_000,
-                nonce,
-                block_hash,
-            })?;
-        self.near_send_transaction(rpcs, &signed).await?;
-        tracing::info!(trade=%row.trade_id, payee, "otc.temp.near_storage_deposited");
-        Ok(())
-    }
-
     /// Signs a stablecoin transfer from the deal wallet to `recipient` and
     /// returns its on-chain reference together with the exact envelope.
     #[allow(clippy::too_many_arguments)]
@@ -2291,28 +2172,26 @@ impl Service {
         rpcs: &[String],
         material: &WalletMaterial,
         address: &str,
-        recipient_owner: &str,
         token: &str,
         recipient: &str,
         amount: u128,
         create_recipient_account: bool,
+        memo: Option<&str>,
     ) -> Result<(String, Vec<u8>)> {
         match chain {
             TokenChain::Solana => {
+                if memo.is_some() {
+                    return Err(invalid(
+                        "Solana Intents deposits with a memo are unsupported",
+                    ));
+                }
                 let owner = base58_32(address)?;
                 let mint = base58_32(token)?;
-                let destination_owner = base58_32(recipient_owner)?;
-                let recent_blockhash = self.solana_recent_blockhash(rpcs).await?;
+                let destination_owner = base58_32(recipient)?;
+                let (recent_blockhash, last_valid_height) =
+                    self.solana_recent_blockhash(rpcs).await?;
                 let signed =
                     material.sign_spl_transfer(&super::temp_wallet::solana::SplTransfer {
-                        source_token_account: super::temp_wallet::solana::associated_token_address(
-                            &owner, &mint,
-                        ),
-                        recipient_token_account:
-                            super::temp_wallet::solana::associated_token_address(
-                                &destination_owner,
-                                &mint,
-                            ),
                         owner,
                         recipient_owner: destination_owner,
                         mint,
@@ -2322,7 +2201,10 @@ impl Service {
                         recent_blockhash,
                     })?;
                 let reference = super::temp_wallet::solana::signature(&signed)?;
-                Ok((reference, signed))
+                Ok((
+                    reference,
+                    super::temp_wallet::solana::with_expiry(&signed, last_valid_height),
+                ))
             }
             TokenChain::Near => {
                 let public = material.public_key()?;
@@ -2332,6 +2214,12 @@ impl Service {
                     .await?
                     .saturating_add(1);
                 let block_hash = self.near_recent_block_hash(rpcs).await?;
+                let storage_deposit = if self.near_storage_deposited(rpcs, token, recipient).await?
+                {
+                    None
+                } else {
+                    Some(self.near_storage_minimum(rpcs, token).await?)
+                };
                 material.sign_near_ft_transfer_with_hash(&super::temp_wallet::near::FtTransfer {
                     receiver_id: token.to_string(),
                     recipient_id: recipient.to_string(),
@@ -2339,7 +2227,8 @@ impl Service {
                     gas: 30_000_000_000_000,
                     nonce,
                     block_hash,
-                    memo: None,
+                    memo: memo.map(str::to_string),
+                    storage_deposit,
                 })
             }
             TokenChain::Ton => {
@@ -2357,7 +2246,7 @@ impl Service {
                     jetton_wallet: Some(jetton_wallet),
                     seqno,
                     now: unix_now(),
-                    comment: None,
+                    comment: memo.map(str::to_string),
                 })?;
                 let reference = super::temp_wallet::ton::message_hash(&signed)?;
                 Ok((reference, signed))
@@ -2373,6 +2262,7 @@ impl Service {
     ) -> Result<()> {
         match chain {
             TokenChain::Solana => {
+                let (signed, _) = super::temp_wallet::solana::stored_transaction(signed)?;
                 self.solana_send_transaction(rpcs, signed).await?;
             }
             TokenChain::Near => {
@@ -2391,6 +2281,7 @@ impl Service {
         rpcs: &[String],
         reference: &str,
         owner: &str,
+        signed: Option<&[u8]>,
     ) -> Result<Option<bool>> {
         match chain {
             TokenChain::Solana => self.solana_signature_confirmed(rpcs, reference).await,
@@ -2398,35 +2289,70 @@ impl Service {
                 self.near_transaction_confirmed(rpcs, reference, owner)
                     .await
             }
-            TokenChain::Ton => self.ton_message_confirmed(rpcs, reference, owner).await,
+            TokenChain::Ton => {
+                self.ton_message_confirmed(rpcs, reference, owner, signed, None)
+                    .await
+            }
         }
     }
 
-    /// True once the payout is provably on chain. TON indexers do not always
-    /// resolve an external message by the hash stored in the settlement row, and
-    /// the chain answers a replay of that stale envelope with `exitcode=33`, so
-    /// the wallet's own jetton transfer history is the confirmation of record.
-    async fn token_payout_on_chain(
+    async fn confirm_token_payout(
         &self,
         chain: TokenChain,
         rpcs: &[String],
-        wallet: &str,
-        payee: &str,
-        payout: u128,
-    ) -> bool {
-        if chain != TokenChain::Ton || payee.is_empty() || payout == 0 {
-            return false;
+        reference: &str,
+        owner: &str,
+        token: &str,
+        signed: Option<&[u8]>,
+    ) -> Result<Option<bool>> {
+        let receipt = self
+            .token_confirmed(chain, rpcs, reference, owner, signed)
+            .await?;
+        if chain == TokenChain::Ton && receipt == Some(true) {
+            return self
+                .ton_jetton_transfer_confirmed(rpcs, reference, owner, token, signed)
+                .await;
         }
-        match self
-            .ton_jetton_payout_seen(rpcs, wallet, payee, payout)
-            .await
-        {
-            Ok(seen) => seen,
-            Err(error) => {
-                tracing::warn!(error=%error, "otc.temp.payout_history_check_failed");
-                false
+        if receipt.is_some() {
+            return Ok(receipt);
+        }
+        if let Some(signed) = signed {
+            if self
+                .token_transaction_expired(chain, rpcs, reference, owner, signed)
+                .await?
+            {
+                return Ok(Some(false));
+            }
+            if let Err(error) = self.broadcast_token(chain, rpcs, signed).await {
+                tracing::debug!(%reference, %error, "otc.temp.token_payout_replay_failed");
             }
         }
+        Ok(None)
+    }
+
+    async fn ton_jetton_transfer_confirmed(
+        &self,
+        rpcs: &[String],
+        reference: &str,
+        owner: &str,
+        token: &str,
+        signed: Option<&[u8]>,
+    ) -> Result<Option<bool>> {
+        let signed = signed.ok_or_else(|| invalid("persisted TON jetton transfer is missing"))?;
+        let (recipient, units) = super::temp_wallet::ton::jetton_transfer(signed)?;
+        let leg = super::model::Leg {
+            chain: "ton".into(),
+            amount: units.clone(),
+            transfer_amount: units,
+            sender: owner.into(),
+            recipient,
+        };
+        let evidence = self
+            .ton_evidence_for_message(reference, &leg, token, rpcs, Some(signed))
+            .await?;
+        Ok(evidence
+            .filter(|evidence| evidence.finalized)
+            .map(|evidence| evidence.successful))
     }
 
     /// Makes sure a deal wallet holds the native reserve its own payout needs.
@@ -2438,141 +2364,113 @@ impl Service {
         chain: TokenChain,
         rpcs: &[String],
     ) -> Result<bool> {
-        let required = self.token_native_requirement(chain, rpcs).await?;
+        let trade = &row.trade_id;
+        let role = &row.role;
+        let funding = repo::temp_wallets::gas_funding_state(client, trade, role).await?;
+        if funding.as_deref() == Some("submitted") {
+            return Ok(false);
+        }
+        let mut required = self.token_native_requirement(chain, rpcs).await?;
+        if chain == TokenChain::Near {
+            let token = if row.role == "usd_out" {
+                output_token(&row.body)?
+            } else {
+                temp_token(&row.body)?
+            };
+            required = required.saturating_add(self.near_storage_minimum(rpcs, token).await?);
+        }
         let native = self.token_native_balance(chain, rpcs, &row.address).await?;
-        if native >= required {
+        let Some(shortfall) = gas_shortfall(funding.as_deref(), native, required)? else {
             return Ok(true);
-        }
-        let funding = repo::temp_wallets::gas_funding(client, &row.trade_id, &row.role).await?;
-        if let Some((_, reference)) = funding.as_ref().filter(|(state, _)| state == "submitted") {
-            let reference = reference
-                .as_deref()
-                .ok_or_else(|| invalid("gas funding reference is missing"))?;
-            let treasury = self.ensure_treasury(client, chain.id()).await?;
-            match self
-                .token_confirmed(chain, rpcs, reference, &treasury.address)
-                .await?
-            {
-                Some(true) => return Ok(false),
-                Some(false) => {
-                    repo::temp_wallets::note_gas_error(
-                        client,
-                        &row.trade_id,
-                        &row.role,
-                        "native gas funding transaction failed on chain",
-                    )
-                    .await?;
-                    return Ok(false);
-                }
-                None => {}
-            }
-            let signed = repo::temp_wallets::gas_signed(client, &row.trade_id, &row.role)
-                .await?
-                .ok_or_else(|| invalid("persisted gas funding transaction is missing"))?;
-            if chain == TokenChain::Solana
-                && self
-                    .solana_transaction_expired(
-                        rpcs,
-                        reference,
-                        &super::temp_wallet::solana::recent_blockhash(&signed)?,
-                    )
-                    .await?
-            {
-                repo::temp_wallets::note_gas_error(
-                    client,
-                    &row.trade_id,
-                    &row.role,
-                    "Solana gas funding transaction expired without confirmation",
-                )
-                .await?;
-                return Ok(false);
-            }
-            if let Err(error) = self
-                .broadcast_token_gas(
-                    client,
-                    &row.trade_id,
-                    &row.role,
-                    chain,
-                    rpcs,
-                    &treasury,
-                    &row.address,
-                    required.saturating_sub(native),
-                    reference,
-                    &signed,
-                )
-                .await
-            {
-                repo::temp_wallets::note_gas_broadcast_error(
-                    client,
-                    &row.trade_id,
-                    &row.role,
-                    &error.to_string(),
-                )
-                .await?;
-                tracing::warn!(trade=%row.trade_id, chain=chain.id(), error=%error, "otc.temp.token_gas_replay_failed");
-            }
+        };
+        if chain != TokenChain::Solana
+            && repo::temp_wallets::pending_treasury_send(client, chain.id()).await?
+        {
             return Ok(false);
         }
-        if !repo::temp_wallets::claim_gas(client, &row.trade_id, &row.role, &row.address).await? {
-            return Ok(false);
-        }
-        // Ask the treasury for exactly the missing amount, priced from the chain
-        // (Solana rent and ATA creation included), never a fixed constant.
-        let shortfall = required.saturating_sub(native);
         let treasury = self.ensure_treasury(client, chain.id()).await?;
+        if !repo::temp_wallets::claim_gas(client, trade, role, &row.address).await? {
+            return Ok(false);
+        }
         let (reference, signed) = match self
             .token_gas(chain, rpcs, &treasury, &row.address, shortfall)
             .await
         {
             Ok(signed) => signed,
             Err(error) => {
-                repo::temp_wallets::note_gas_error(
-                    client,
-                    &row.trade_id,
-                    &row.role,
-                    &error.to_string(),
-                )
-                .await?;
+                repo::temp_wallets::note_gas_error(client, trade, role, None, &error.to_string())
+                    .await?;
                 return Err(error);
             }
         };
-        if !repo::temp_wallets::set_gas_signed(
+        if repo::temp_wallets::set_gas_signed(
             client,
-            &row.trade_id,
-            &row.role,
+            trade,
+            role,
             &reference,
             &signed,
+            chain.id(),
+            &treasury.address,
         )
         .await?
         {
-            return Ok(false);
-        }
-        if let Err(error) = self
-            .broadcast_token_gas(
+            self.note_gas_broadcast(
                 client,
-                &row.trade_id,
-                &row.role,
-                chain,
-                rpcs,
-                &treasury,
-                &row.address,
-                shortfall,
+                trade,
+                role,
                 &reference,
-                &signed,
+                self.broadcast_token(chain, rpcs, &signed).await,
             )
-            .await
-        {
+            .await?;
+            tracing::info!(trade=%trade, chain=chain.id(), required, shortfall, reference, "otc.temp.token_gas_funding_submitted");
+        }
+        Ok(false)
+    }
+
+    async fn note_gas_broadcast(
+        &self,
+        client: &deadpool_postgres::Client,
+        trade: &uuid::Uuid,
+        role: &str,
+        reference: &str,
+        outcome: Result<()>,
+    ) -> Result<()> {
+        if let Err(error) = outcome {
             repo::temp_wallets::note_gas_broadcast_error(
                 client,
-                &row.trade_id,
-                &row.role,
+                trade,
+                role,
+                reference,
                 &error.to_string(),
             )
             .await?;
-            tracing::warn!(trade=%row.trade_id, chain=chain.id(), error=%error, "otc.temp.token_gas_broadcast_failed");
+            tracing::debug!(%trade, %role, %error, "otc.temp.gas_broadcast_failed");
         }
-        tracing::info!(trade=%row.trade_id, chain=chain.id(), required, shortfall, reference, "otc.temp.token_gas_funding_submitted");
-        Ok(false)
+        Ok(())
+    }
+
+    async fn token_transaction_expired(
+        &self,
+        chain: TokenChain,
+        rpcs: &[String],
+        reference: &str,
+        owner: &str,
+        signed: &[u8],
+    ) -> Result<bool> {
+        match chain {
+            TokenChain::Solana => {
+                let (_, height) = super::temp_wallet::solana::stored_transaction(signed)?;
+                match height {
+                    Some(height) => {
+                        self.solana_transaction_expired(rpcs, reference, height)
+                            .await
+                    }
+                    None => Ok(false),
+                }
+            }
+            TokenChain::Ton => self.ton_transfer_expired(rpcs, owner, signed).await,
+            TokenChain::Near => Ok(false),
+        }
     }
 
     /// Native gas a deal wallet must hold before it signs. Solana is priced from
@@ -2606,9 +2504,11 @@ impl Service {
         let rows = repo::temp_wallets::refundable_settlements(&client).await?;
         drop(client);
         for row in rows {
-            if let Err(error) = self.refund_settlement(&row).await {
+            let result = self.refund_settlement(&row).await;
+            let client = self.pool.get().await?;
+            repo::temp_wallets::mark_polled(&client, &row.trade_id).await?;
+            if let Err(error) = result {
                 tracing::warn!(trade=%row.trade_id, error=%error, "otc.temp.refund_failed");
-                let client = self.pool.get().await?;
                 repo::temp_wallets::note_error(&client, &row.trade_id, &error.to_string()).await?;
             }
         }
@@ -2636,9 +2536,6 @@ impl Service {
                 if !repo::temp_wallets::claim_refund(&client, &row.trade_id).await? {
                     return Ok(());
                 }
-                let payer = row.body["usdt_payer"]
-                    .as_str()
-                    .ok_or_else(|| invalid("deal payer is missing"))?;
                 let balance = self.refund_balance(row, chain, rpcs).await?;
                 if balance == 0 {
                     self.release_refunded(
@@ -2650,7 +2547,13 @@ impl Service {
                     tracing::info!(trade=%row.trade_id, "otc.temp.refund_empty");
                     return Ok(());
                 }
-                if !self.refund_gas(&client, row, chain, rpcs).await? {
+                let payer = row.body["usdt_payer"].as_str().ok_or_else(|| {
+                    invalid("temporary wallet holds funds without a booked payer")
+                })?;
+                let Some((reference, signed)) = self
+                    .sign_refund(&client, row, chain, rpcs, payer, balance)
+                    .await?
+                else {
                     repo::temp_wallets::set_state(
                         &client,
                         &row.trade_id,
@@ -2659,9 +2562,7 @@ impl Service {
                     )
                     .await?;
                     return Ok(());
-                }
-                let (reference, signed) =
-                    self.sign_refund(row, chain, rpcs, payer, balance).await?;
+                };
                 repo::temp_wallets::set_refund_reference(
                     &client,
                     &row.trade_id,
@@ -2669,7 +2570,10 @@ impl Service {
                     &signed,
                 )
                 .await?;
-                if let Err(error) = self.broadcast_refund(row, chain, rpcs, &signed).await {
+                if let Err(error) = self
+                    .broadcast_settlement_transfer(row, chain, rpcs, &signed)
+                    .await
+                {
                     tracing::warn!(trade=%row.trade_id, error=%error, "otc.temp.refund_broadcast_failed");
                 }
                 tracing::info!(trade=%row.trade_id, reference, balance, "otc.temp.refund_sent");
@@ -2679,22 +2583,46 @@ impl Service {
                     .reference
                     .as_deref()
                     .ok_or_else(|| invalid("refund reference is missing"))?;
-                match self.refund_confirmed(row, chain, rpcs, reference).await? {
-                    None => {
-                        if let Some(signed) = &row.payout_signed_transaction {
-                            if let Err(error) =
-                                self.broadcast_refund(row, chain, rpcs, signed).await
-                            {
-                                tracing::warn!(trade=%row.trade_id, error=%error, "otc.temp.refund_replay_failed");
-                            }
+                let signed = row.payout_signed_transaction.as_deref();
+                let receipt = if let Some((chain, rpcs)) = chain.zip(rpcs) {
+                    self.confirm_token_payout(
+                        chain,
+                        rpcs,
+                        reference,
+                        &row.address,
+                        token_contract(&row.body)?,
+                        signed,
+                    )
+                    .await?
+                } else {
+                    let receipt = self
+                        .settlement_transfer_confirmed(row, chain, rpcs, reference)
+                        .await?;
+                    if let Some(signed) = signed.filter(|_| receipt.is_none()) {
+                        if let Err(error) = self
+                            .broadcast_settlement_transfer(row, chain, rpcs, signed)
+                            .await
+                        {
+                            tracing::debug!(trade=%row.trade_id, %error, "otc.temp.refund_replay_failed");
                         }
+                    }
+                    receipt
+                };
+                match receipt {
+                    None => {
+                        repo::temp_wallets::stall_unconfirmed(
+                            &client,
+                            row,
+                            "Refund remains unconfirmed; reconcile the persisted transaction",
+                        )
+                        .await?
                     }
                     Some(false) => {
                         repo::temp_wallets::set_state(
                             &client,
                             &row.trade_id,
                             "failed",
-                            Some("refund transfer failed on chain"),
+                            Some("refund transfer failed or expired without execution"),
                         )
                         .await?;
                     }
@@ -2716,9 +2644,9 @@ impl Service {
         row: &repo::temp_wallets::SettlementRow,
         note: &str,
     ) -> Result<()> {
-        repo::temp_wallets::set_state(client, &row.trade_id, "refunded", Some(note)).await?;
         self.recycle(client, row).await?;
-        self.retire_reserved_roles(client, &row.trade_id).await
+        self.retire_reserved_roles(client, &row.trade_id).await?;
+        repo::temp_wallets::set_state(client, &row.trade_id, "refunded", Some(note)).await
     }
 
     async fn refund_balance(
@@ -2743,78 +2671,52 @@ impl Service {
         }
     }
 
-    async fn refund_gas(
+    async fn sign_refund(
         &self,
         client: &deadpool_postgres::Client,
         row: &repo::temp_wallets::SettlementRow,
         chain: Option<TokenChain>,
         rpcs: Option<&[String]>,
-    ) -> Result<bool> {
-        match chain {
-            Some(chain) => {
-                let rpcs = rpcs
-                    .ok_or_else(|| invalid("temporary-wallet RPC endpoints are not configured"))?;
-                self.ensure_token_native_gas(client, row, chain, rpcs).await
-            }
-            None => {
-                let net = self.temp_net(&row.chain, &row.body)?;
-                self.ensure_temp_gas(
-                    client,
-                    &row.trade_id,
-                    &row.role,
-                    &row.chain,
-                    &net,
-                    &row.address,
-                )
-                .await
-            }
-        }
-    }
-
-    async fn sign_refund(
-        &self,
-        row: &repo::temp_wallets::SettlementRow,
-        chain: Option<TokenChain>,
-        rpcs: Option<&[String]>,
         payer: &str,
         balance: u128,
-    ) -> Result<(String, Vec<u8>)> {
+    ) -> Result<Option<(String, Vec<u8>)>> {
         let material = self.material(row)?;
         match chain {
             Some(chain) => {
                 let rpcs = rpcs
                     .ok_or_else(|| invalid("temporary-wallet RPC endpoints are not configured"))?;
+                if !self
+                    .ensure_token_native_gas(client, row, chain, rpcs)
+                    .await?
+                {
+                    return Ok(None);
+                }
                 let token = token_contract(&row.body)?;
                 self.sign_token_transfer(
                     chain,
                     rpcs,
                     &material,
                     &row.address,
-                    payer,
                     token,
                     payer,
                     balance,
                     true,
+                    None,
                 )
                 .await
+                .map(Some)
             }
             None => {
                 let net = self.temp_net(&row.chain, &row.body)?;
-                let signed = self
-                    .evm_sign_temp_token_transfer(
-                        &material,
-                        &net,
-                        temp_token(&row.body)?,
-                        payer,
-                        balance,
-                    )
-                    .await?;
-                Ok((super::chain::evm_transaction_hash(&signed), signed))
+                Ok(self
+                    .funded_evm_transfer(client, row, &material, &net, payer, balance)
+                    .await?
+                    .map(|signed| (super::chain::evm_transaction_hash(&signed), signed)))
             }
         }
     }
 
-    async fn broadcast_refund(
+    async fn broadcast_settlement_transfer(
         &self,
         row: &repo::temp_wallets::SettlementRow,
         chain: Option<TokenChain>,
@@ -2834,7 +2736,7 @@ impl Service {
         }
     }
 
-    async fn refund_confirmed(
+    async fn settlement_transfer_confirmed(
         &self,
         row: &repo::temp_wallets::SettlementRow,
         chain: Option<TokenChain>,
@@ -2845,18 +2747,26 @@ impl Service {
             Some(chain) => {
                 let rpcs = rpcs
                     .ok_or_else(|| invalid("temporary-wallet RPC endpoints are not configured"))?;
-                self.token_confirmed(chain, rpcs, reference, &row.address)
-                    .await
+                let signed = row.payout_signed_transaction.as_deref();
+                let receipt = self
+                    .token_confirmed(chain, rpcs, reference, &row.address, signed)
+                    .await?;
+                if chain == TokenChain::Ton && receipt == Some(true) {
+                    return self
+                        .ton_jetton_transfer_confirmed(
+                            rpcs,
+                            reference,
+                            &row.address,
+                            temp_token(&row.body)?,
+                            signed,
+                        )
+                        .await;
+                }
+                Ok(receipt)
             }
             None => {
                 let net = self.temp_net(&row.chain, &row.body)?;
-                let receipt = self
-                    .evm_agree(&net, "eth_getTransactionReceipt", json!([reference]))
-                    .await?;
-                if receipt.is_null() {
-                    return Ok(None);
-                }
-                Ok(Some(super::chain::number(&receipt["status"])? == 1))
+                self.evm_finalized_receipt(&net, reference).await
             }
         }
     }
@@ -3065,6 +2975,7 @@ impl Service {
         row: &repo::temp_wallets::SettlementRow,
     ) -> Result<()> {
         repo::p2p::collect_fee(client, &row.trade_id).await?;
+        repo::p2p::finish_trade(client, &row.trade_id).await?;
         let treasury = self.ensure_treasury(client, &row.chain).await?;
         let recipient = treasury.address;
         let net = self.temp_net(&row.chain, &row.body)?;
@@ -3077,10 +2988,8 @@ impl Service {
             .erc20_balance_of(&net, &row.address, &json!("latest"))
             .await?;
         if !fee_sweep_required(balance) {
-            repo::temp_wallets::return_to_pool(client, &row.wallet_id).await?;
-            repo::temp_wallets::set_state(client, &row.trade_id, "settled", None).await?;
             self.retire_reserved_roles(client, &row.trade_id).await?;
-            repo::p2p::finish_trade(client, &row.trade_id).await?;
+            repo::temp_wallets::return_to_pool(client, &row.wallet_id, &row.trade_id).await?;
             tracing::info!(trade=%row.trade_id, balance, "otc.temp.dust_slot_reused");
             return Ok(());
         }
@@ -3101,31 +3010,11 @@ impl Service {
             repo::p2p::finish_trade(client, &row.trade_id).await?;
             return Ok(());
         }
-        let signed = match self
-            .evm_sign_temp_token_transfer(
-                &material,
-                &net,
-                temp_token(&row.body)?,
-                &recipient,
-                sweep,
-            )
-            .await
-        {
-            Ok(signed) => signed,
-            Err(error) => {
-                // The net is already delivered; retain the fee for ops if the
-                // treasury sweep cannot be prepared safely.
-                repo::temp_wallets::set_state(
-                    client,
-                    &row.trade_id,
-                    "fee_retained",
-                    Some(&error.to_string()),
-                )
-                .await?;
-                self.retire_reserved_roles(client, &row.trade_id).await?;
-                repo::p2p::finish_trade(client, &row.trade_id).await?;
-                return Ok(());
-            }
+        let Some(signed) = self
+            .funded_evm_transfer(client, row, &material, &net, &recipient, sweep)
+            .await?
+        else {
+            return Ok(());
         };
         let reference = super::chain::evm_transaction_hash(&signed);
         if repo::temp_wallets::set_fee_reference(client, &row.trade_id, &reference, &signed).await?
@@ -3194,12 +3083,25 @@ impl TokenChain {
             // A Solana temp wallet must also fund ATA creation for the NEAR
             // Intents deposit address, whose rent is ~0.00204 SOL.
             Self::Solana => 3_000_000,
-            // Lowered gas reserve (~0.0001 NEAR).
-            Self::Near => 100_000_000_000_000_000_000,
+            // Covers implicit-account storage and function-call gas. The
+            // recipient's NEP-145 storage minimum is added separately.
+            Self::Near => 3_000_000_000_000_000_000_000,
             // Reserve for a TON wallet/jetton transfer (~0.5 TON).
             Self::Ton => 500_000_000,
         }
     }
+}
+
+fn gas_shortfall(funding: Option<&str>, balance: u128, required: u128) -> Result<Option<u128>> {
+    if balance >= required {
+        return Ok(None);
+    }
+    if funding == Some("failed") {
+        return Err(invalid(
+            "treasury gas funding exhausted its retries; see the gas funding incident",
+        ));
+    }
+    Ok(Some(required - balance))
 }
 
 fn gas_topup_assets(chain: &str) -> Result<(Asset, Asset)> {
@@ -3217,9 +3119,6 @@ fn gas_topup_assets(chain: &str) -> Result<(Asset, Asset)> {
         .map_err(|_| invalid("cannot build native asset for gas top-up"))?;
     Ok((usdt, native))
 }
-
-/// Usual NEP-141 storage cost for one account (0.00125 NEAR).
-const NEAR_STORAGE_DEPOSIT_YOCTO: u128 = 1_250_000_000_000_000_000_000;
 
 /// Data bytes in an SPL token account, i.e. the rent a deal wallet pays when it
 /// creates the associated token account of a payout recipient or Intents
@@ -3244,6 +3143,13 @@ fn base58_32(value: &str) -> Result<[u8; 32]> {
 }
 
 /// The stablecoin contract the temporary wallet was funded with.
+fn output_token(body: &Value) -> Result<&str> {
+    body["stablecoin_contract"]
+        .as_str()
+        .or_else(|| body["usdt_contract"].as_str())
+        .ok_or_else(|| invalid("deal output token is missing"))
+}
+
 fn token_contract(body: &Value) -> Result<&str> {
     // The custody wallet transacts in the token it actually holds. For
     // cross-network deals `usdt_contract` names the final stablecoin, not the
@@ -3277,6 +3183,50 @@ fn fee_split(gross: u128, payout: u128) -> Result<u128> {
 /// predate the field and keep the custodial output-wallet route.
 fn direct_delivery(body: &Value) -> bool {
     body["intents_delivery"].as_str() == Some("direct")
+}
+
+fn intents_recipient(body: &Value) -> Result<&str> {
+    if direct_delivery(body) {
+        return body["usdt_payee"]
+            .as_str()
+            .ok_or_else(|| invalid("deal payee is missing"));
+    }
+    body["temp_wallets"]
+        .as_array()
+        .and_then(|wallets| wallets.iter().find(|wallet| wallet["role"] == "usd_out"))
+        .and_then(|wallet| wallet["address"].as_str())
+        .ok_or_else(|| invalid("cross-network USD temporary wallet is missing"))
+}
+
+fn validate_intents_recipient(body: &Value, status: &Value) -> Result<()> {
+    let booked = intents_recipient(body)?;
+    let network = body["stablecoin_network"]
+        .as_str()
+        .ok_or_else(|| invalid("deal network is missing"))?;
+    for recipient in [
+        status["quoteResponse"]["quoteRequest"]["recipient"].as_str(),
+        status["swapDetails"]["recipient"].as_str(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let matches = match network {
+            "ton" => {
+                let expected = super::chain::ton::canonical_address(booked);
+                expected.is_some() && super::chain::ton::canonical_address(recipient) == expected
+            }
+            network if super::config::evm_chain_id(network).is_some() => {
+                booked.eq_ignore_ascii_case(recipient)
+            }
+            _ => booked == recipient,
+        };
+        if !matches {
+            return Err(invalid(
+                "Intents recipient does not match the booked wallet",
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Units swept to the fee/treasury recipient once the net is delivered.
@@ -3323,8 +3273,8 @@ fn intents_output(status: &NearSwapStatus) -> Option<u128> {
 #[cfg(test)]
 mod tests {
     use super::{
-        direct_delivery, fee_split, fee_sweep_required, gas_topup_assets, intents_output,
-        sweep_amount,
+        direct_delivery, fee_split, fee_sweep_required, gas_shortfall, gas_topup_assets,
+        intents_output, sweep_amount, validate_intents_recipient,
     };
     use crate::route_engine::NearSwapStatus;
     use serde_json::json;
@@ -3356,6 +3306,36 @@ mod tests {
         assert!(!direct_delivery(&json!({"intents_delivery": "custodial"})));
         // Deals that predate the field keep the output-wallet route.
         assert!(!direct_delivery(&json!({})));
+    }
+
+    #[test]
+    fn gas_funding_covers_only_the_shortfall_and_respects_exhausted_retries() {
+        assert_eq!(
+            gas_shortfall(None, 1_480_000, 3_000_000).unwrap(),
+            Some(1_520_000)
+        );
+        assert_eq!(gas_shortfall(None, 3_000_000, 3_000_000).unwrap(), None);
+        assert!(gas_shortfall(Some("failed"), 499_999_999, 500_000_000).is_err());
+        assert_eq!(
+            gas_shortfall(Some("failed"), 500_000_000, 500_000_000).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn intents_success_recipient_must_match_the_booked_route() {
+        let mut deal = json!({
+            "stablecoin_network": "ethereum",
+            "usdt_payee": "0xAbCd",
+            "temp_wallets": [{"role": "usd_out", "address": "0x0123"}],
+        });
+        let provider =
+            |recipient| json!({"quoteResponse": {"quoteRequest": {"recipient": recipient}}});
+        assert!(validate_intents_recipient(&deal, &provider("0x0123")).is_ok());
+        assert!(validate_intents_recipient(&deal, &provider("0xabcd")).is_err());
+        deal["intents_delivery"] = json!("direct");
+        assert!(validate_intents_recipient(&deal, &provider("0xabcd")).is_ok());
+        assert!(validate_intents_recipient(&deal, &provider("0x0123")).is_err());
     }
 
     #[test]
