@@ -16,6 +16,7 @@ use crate::route_engine::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DexKind {
+    Relay,
     Lifi,
     KyberSwap,
     Nordstern,
@@ -47,6 +48,7 @@ impl DexAggregatorRouteProvider {
         quote_address: &str,
     ) -> Result<Option<Self>> {
         let kind = match name {
+            "relay" => DexKind::Relay,
             "lifi" => DexKind::Lifi,
             "kyberswap" => DexKind::KyberSwap,
             "nordstern" => DexKind::Nordstern,
@@ -100,6 +102,7 @@ impl DexAggregatorRouteProvider {
         Ok(Some(Self {
             kind,
             name: match kind {
+                DexKind::Relay => "relay",
                 DexKind::Lifi => "lifi",
                 DexKind::KyberSwap => "kyberswap",
                 DexKind::Nordstern => "nordstern",
@@ -269,13 +272,23 @@ impl DexAggregatorRouteProvider {
             .as_deref()
             .map(canonical_network_id)
             .context("DEX quote origin network is required")?;
-        if to.location.as_deref().map(canonical_network_id).as_deref() != Some(chain.as_str()) {
+        if self.kind != DexKind::Relay
+            && to.location.as_deref().map(canonical_network_id).as_deref() != Some(chain.as_str())
+        {
             bail!("{} only quotes same-chain swaps", self.name);
         }
         let chain_id = Self::chain_id(&chain)?;
         let from_token = self.token_address(from)?;
         let to_token = self.token_address(to)?;
         let response = match self.kind {
+            DexKind::Relay => self.client.post("https://api.relay.link/quote/v3")
+                .header("x-api-key", self.api_key.as_deref().context("missing Relay API key")?)
+                .json(&serde_json::json!({
+                    "user": self.quote_address, "originChainId": chain_id,
+                    "destinationChainId": Self::chain_id(to.location.as_deref().context("missing destination")?)?,
+                    "originCurrency": from_token, "destinationCurrency": to_token,
+                    "amount": atomic_amount, "tradeType": "EXACT_INPUT", "indicativeQuote": true
+                })).send().await.context("request Relay quote")?,
             DexKind::ZeroX => self.client
                 .get("https://api.0x.org/swap/allowance-holder/price")
                 .header("0x-api-key", self.api_key.as_deref().context("0x requires ZEROX_API_KEY")?)
@@ -365,6 +378,10 @@ impl DexAggregatorRouteProvider {
 
     fn output_atomic<'a>(&self, raw: &'a Value) -> Result<&'a str> {
         match self.kind {
+            DexKind::Relay => raw
+                .pointer("/details/currencyOut/amount")
+                .and_then(Value::as_str)
+                .context("missing Relay output"),
             DexKind::ZeroX => {
                 if raw.get("liquidityAvailable").and_then(Value::as_bool) != Some(true) {
                     bail!("0x has no liquidity for this pair and amount");
@@ -421,7 +438,11 @@ impl PublicRouteProvider for DexAggregatorRouteProvider {
 
     fn supports_pair(&self, from: &Asset, to: &Asset) -> bool {
         from != to
-            && from.location == to.location
+            && (self.kind == DexKind::Relay || from.location == to.location)
+            && to
+                .location
+                .as_deref()
+                .is_some_and(|network| self.supports_network(network))
             && from
                 .location
                 .as_deref()
@@ -444,6 +465,7 @@ impl PublicRouteProvider for DexAggregatorRouteProvider {
             to.clone(),
         )?;
         let source_url = match self.kind {
+            DexKind::Relay => "https://relay.link/bridge",
             DexKind::Lifi => "https://jumper.exchange/",
             DexKind::KyberSwap => "https://kyberswap.com/",
             DexKind::Nordstern => "https://nordstern.finance/",
@@ -598,4 +620,31 @@ mod added_provider_tests {
             );
         }
     }
+}
+
+#[test]
+fn relay_cross_chain_output() {
+    let tokens = include_str!("../../Tokenfile")
+        .lines()
+        .map(String::from)
+        .collect::<Vec<_>>();
+    let relay = DexAggregatorRouteProvider::from_config(
+        "relay",
+        &tokens,
+        "0x0000000000000000000000000000000000000001",
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(relay.tokens.len(), tokens.len());
+    assert!(relay.supports_pair(
+        &Asset::new("ETH", Some("ethereum")).unwrap(),
+        &Asset::new("ARB", Some("arbitrum-one")).unwrap()
+    ));
+    assert_eq!(
+        relay
+            .output_atomic(&serde_json::json!({"details":{"currencyOut":{"amount":"123"}}}))
+            .unwrap(),
+        "123"
+    );
+    assert!(relay.output_atomic(&Value::Null).is_err());
 }
