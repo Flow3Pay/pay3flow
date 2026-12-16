@@ -1,10 +1,14 @@
-ethereum:ETH=0x0000000000000000000000000000000000000000
-ethereum:USDC=0xA0b86991c6218b36c1d19d4a2e9eb0ce3606eb48
-ethereum:USDT=0xdAC17F958D2ee523a2206206994597C13D831ec7
-base:ETH=0x0000000000000000000000000000000000000000
-base:USDC=0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913
-optimism:ETH=0x0000000000000000000000000000000000000000
-arbitrum-one:ETH=0x0000000000000000000000000000000000000000
-arbitrum-one:USDC=0xaf88d065e77c8cC2239327C5EDb3A432268e5831
-arbitrum-one:USDT=0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9
-arbitrum-one:ARB=0x912CE59144191C1204E64559FE8253a0e49E6548
+p2p_assets = ["USDT", "USDC", "XRP"]
+intent_assets = ["USDT@tron", "USDT@avalanche-c", "USDT@solana", "USDC@solana", "XRP@xrpl", "WETH@base", "USDC@base", "USDT@base", "NEAR@near", "ETH@ethereum", "ETH@arbitrum-one"]
+
+[relay]
+"ethereum:ETH" = { address = "0x0000000000000000000000000000000000000000", decimals = 18 }
+"ethereum:USDC" = { address = "0xA0b86991c6218b36c1d19d4a2e9eb0ce3606eb48", decimals = 6 }
+"ethereum:USDT" = { address = "0xdAC17F958D2ee523a2206206994597C13D831ec7", decimals = 6 }
+"base:ETH" = { address = "0x0000000000000000000000000000000000000000", decimals = 18 }
+"base:USDC" = { address = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", decimals = 6 }
+"optimism:ETH" = { address = "0x0000000000000000000000000000000000000000", decimals = 18 }
+"arbitrum-one:ETH" = { address = "0x0000000000000000000000000000000000000000", decimals = 18 }
+"arbitrum-one:USDC" = { address = "0xaf88d065e77c8cC2239327C5EDb3A432268e5831", decimals = 6 }
+"arbitrum-one:USDT" = { address = "0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9", decimals = 6 }
+"arbitrum-one:ARB" = { address = "0x912CE59144191C1204E64559FE8253a0e49E6548", decimals = 18 }

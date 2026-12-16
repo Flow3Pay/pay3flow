@@ -42,6 +42,27 @@ pub struct DexAggregatorRouteProvider {
 }
 
 impl DexAggregatorRouteProvider {
+    pub fn relay(quote_address: &str) -> Result<Self> {
+        let tokens = crate::route_engine::token_file().relay;
+        let entries = tokens
+            .iter()
+            .map(|(key, token)| format!("{key}={}", token.address))
+            .collect::<Vec<_>>();
+        let mut provider = Self::from_config("relay", &entries, quote_address)?
+            .context("empty Relay token list")?;
+        if provider.tokens.len() != tokens.len() {
+            bail!("invalid or duplicate Relay token");
+        }
+        for ((network, symbol), token) in Arc::make_mut(&mut provider.tokens) {
+            Self::chain_id(network)?;
+            token.decimals = tokens
+                .get(&format!("{network}:{symbol}"))
+                .context("noncanonical Relay token")?
+                .decimals;
+        }
+        Ok(provider)
+    }
+
     pub fn from_config(
         name: &str,
         token_entries: &[String],
@@ -624,18 +645,14 @@ mod added_provider_tests {
 
 #[test]
 fn relay_cross_chain_output() {
-    let tokens = include_str!("../../Tokenfile")
-        .lines()
-        .map(String::from)
-        .collect::<Vec<_>>();
-    let relay = DexAggregatorRouteProvider::from_config(
-        "relay",
-        &tokens,
-        "0x0000000000000000000000000000000000000001",
-    )
-    .unwrap()
-    .unwrap();
-    assert_eq!(relay.tokens.len(), tokens.len());
+    let relay =
+        DexAggregatorRouteProvider::relay("0x0000000000000000000000000000000000000001").unwrap();
+    assert_eq!(
+        relay
+            .decimals(&Asset::new("USDC", Some("arbitrum-one")).unwrap())
+            .unwrap(),
+        6
+    );
     assert!(relay.supports_pair(
         &Asset::new("ETH", Some("ethereum")).unwrap(),
         &Asset::new("ARB", Some("arbitrum-one")).unwrap()

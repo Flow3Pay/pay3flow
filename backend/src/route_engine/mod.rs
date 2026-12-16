@@ -586,25 +586,34 @@ pub struct RouteRefreshConfig {
     pub withdrawal_edges: Vec<RouteEdge>,
 }
 
-impl Default for RouteRefreshConfig {
-    fn default() -> Self {
-        Self {
-            source_fiats: vec!["AMD".into()],
-            p2p_assets: vec!["USDT".into(), "USDC".into(), "XRP".into()],
-            intent_assets: vec![
-                asset_for_default("USDT", "tron"),
-                asset_for_default("USDC", "solana"),
-                asset_for_default("XRP", "xrpl"),
-            ],
-            withdrawal_edges: Vec::new(),
-        }
-    }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TokenFile {
+    p2p_assets: Vec<String>,
+    intent_assets: Vec<Asset>,
+    pub(crate) relay: HashMap<String, RelayToken>,
 }
 
-fn asset_for_default(symbol: &str, location: &str) -> Asset {
-    Asset {
-        symbol: symbol.into(),
-        location: Some(location.into()),
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RelayToken {
+    pub(crate) address: String,
+    pub(crate) decimals: u8,
+}
+
+pub(crate) fn token_file() -> TokenFile {
+    toml::from_str(include_str!("../../Tokenfile")).expect("invalid embedded Tokenfile")
+}
+
+impl Default for RouteRefreshConfig {
+    fn default() -> Self {
+        let catalog = token_file();
+        Self {
+            source_fiats: vec!["AMD".into()],
+            p2p_assets: catalog.p2p_assets,
+            intent_assets: catalog.intent_assets,
+            withdrawal_edges: Vec::new(),
+        }
     }
 }
 

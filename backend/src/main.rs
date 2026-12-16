@@ -143,15 +143,13 @@ async fn main() -> anyhow::Result<()> {
     public_route_providers.push(Arc::new(symbiosis.clone()));
     if let Ok(key) = std::env::var("RELAY_API_KEY") {
         if !key.trim().is_empty() {
-            let entries = include_str!("../Tokenfile")
-                .lines()
-                .map(String::from)
-                .collect::<Vec<_>>();
-            if let Some(relay) = pay3flow_backend::providers::dex_aggregator::DexAggregatorRouteProvider::from_config(
-                "relay", &entries, cfg.cow_quote_address.as_deref().unwrap_or(&cfg.symbiosis_quote_address),
-            )? {
-                public_route_providers.push(Arc::new(relay.with_api_key(key)));
-            }
+            let relay =
+                pay3flow_backend::providers::dex_aggregator::DexAggregatorRouteProvider::relay(
+                    cfg.cow_quote_address
+                        .as_deref()
+                        .unwrap_or(&cfg.symbiosis_quote_address),
+                )?;
+            public_route_providers.push(Arc::new(relay.with_api_key(key)));
         }
     }
     // Barter is paused while the partnership is unsettled; its Providerfile is
