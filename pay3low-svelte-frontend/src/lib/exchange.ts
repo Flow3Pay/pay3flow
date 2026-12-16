@@ -597,7 +597,7 @@ export function fetchP2pRoutes(query: {
     min_orders: "20",
     min_completion_rate: "0.9",
     allow_cross_venue: String(query.allowCrossVenue ?? true),
-    limit: String(query.limit ?? 40),
+    limit: String(query.limit ?? 50),
   });
   if (query.maxActions != null) params.set("max_actions", String(query.maxActions));
   if (query.assets?.length) {
@@ -666,7 +666,7 @@ function routeQueryPayload(query: P2pLiveQuery): Record<string, unknown> {
     max_actions: query.maxActions,
     min_orders: 20,
     min_completion_rate: 0.9,
-    limit: query.limit ?? 40,
+    limit: query.limit ?? 50,
   };
 }
 

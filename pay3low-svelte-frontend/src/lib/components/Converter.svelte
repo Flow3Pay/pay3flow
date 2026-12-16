@@ -23,7 +23,7 @@
   import { fiatFlagUrl } from "$lib/currency-flags";
   import { lockPageScroll } from "$lib/page-scroll-lock";
   import type { ExchangeShareState } from "$lib/exchange-share";
-  import { parseExchangeHash, guideHash, guideRoutePath, sharedIdentifiers } from "$lib/guide-link";
+  import { parseExchangeHash, guideHash, guideRoutePath, guideSearchSources, sharedIdentifiers } from "$lib/guide-link";
   import { refreshCounter } from "$lib/refresh-counter";
   import ExchangeFlowBridge from "./ExchangeFlowBridge.svelte";
   import SidePanel from "./SidePanel.svelte";
@@ -85,7 +85,7 @@
   // Reveal routes a few at a time so live batches glide in instead of jumping.
   const INITIAL_ROUTE_BATCH_SIZE = 5;
   const ROUTE_BATCH_SIZE = 4;
-  const ROUTE_BATCH_DELAY_MS = 40;
+  const ROUTE_BATCH_DELAY_MS = 16;
   // Always search the full action depth; the backend streams results as they
   // land, so a wider search never delays the first routes.
   const MAX_ROUTE_ACTIONS = 8;
@@ -495,7 +495,7 @@
   }
 
   function applySearchResponse(response: P2pRouteSearchResponse) {
-    const nextRoutes = mapRoutes(response);
+    const nextRoutes = mapRoutes(response).slice(0, 50);
     referenceRoutes = nextRoutes;
     const routeCounts = new Map<string, number>();
     for (const route of nextRoutes) {
@@ -547,7 +547,7 @@
       .filter((source, index, sources) => source && sources.indexOf(source) === index);
     foundVenueIds = [...new Set([...foundVenueIds, ...newlyFoundVenueIds])];
     foundVenues = foundVenueOptions();
-    routesFound = Math.max(routesFound, response.routes_found ?? nextRoutes.length);
+    routesFound = nextRoutes.length;
     renderRoutesProgressively(nextRoutes);
     const bestRoute = nextRoutes.find((route) => route.is_current_best) ?? nextRoutes[0] ?? null;
     const targetQuoteRoute = amountSide === "target" && targetQuoteRouteKey
@@ -791,7 +791,7 @@
   function scheduleAutomaticSearch(_signature: string, loaded: boolean, ready: boolean, validAmount: boolean, initialReady: boolean) {
     if (debounceTimer) window.clearTimeout(debounceTimer);
     debounceTimer = undefined;
-    if ((!guideRequested || (!instructionsRoute && !guideUnavailable)) && loaded && ready && initialReady && (corridor || useDiscovery) && sourceMethod && targetMethod && validAmount) debounceTimer = window.setTimeout(startSearch, 650);
+    if ((!guideRequested || (!instructionsRoute && !guideUnavailable)) && loaded && ready && initialReady && (corridor || useDiscovery) && sourceMethod && targetMethod && validAmount) debounceTimer = window.setTimeout(startSearch, 350);
   }
   function manageRefresh(seconds: RefreshSeconds, updatedAt: number | null, validAmount: boolean) {
     if (refreshTimer) window.clearInterval(refreshTimer);
@@ -1077,11 +1077,12 @@
     controller?.abort(); cancelRouteRendering(); revealedRouteCount = 0; controller = new AbortController(); const signal = controller.signal; const currentRequest = ++requestId; searchStartedAt = Date.now(); searching = true; awaitingFirstRoute = true; routesFound = 0; foundVenueIds = []; foundVenues = []; venueStats = {}; venueListOpen = false; responseMetrics = new SearchResponseMetrics(); error = null;
     let rerunForTargetAmount = false;
     try {
-      const liveQuery = { sourceFiat: selectedSourceCurrency, targetFiat: selectedTargetCurrency, sourceAmount: value, intermediaryAssets: !sourceWallet && !targetWallet && selectedIntermediaryAssets.length ? selectedIntermediaryAssets : undefined, sourceNetwork: sourceWallet ? sourceNetwork?.id : undefined, targetNetwork: targetWallet ? targetNetwork?.id : undefined, sourcePaymentMethod: sourceWallet || sourceMethod.kind === "currency" ? undefined : sourceMethod.p2pQuery, targetPaymentMethod: targetWallet || targetMethod.kind === "currency" ? undefined : targetMethod.p2pQuery, sourcePaymentFeePercent: sourceWallet ? 0 : sourceMethod.bankFeePercent, targetPaymentFeePercent: targetWallet ? 0 : targetMethod.bankFeePercent, sources: selectedSources, methods: selectedExchangeMethods.join(","), allowCrossVenue: true, maxActions: MAX_ROUTE_ACTIONS, limit: 40, countActivity };
+      const querySources = guideSearchSources(pendingGuide, selectedSources);
+      const liveQuery = { sourceFiat: selectedSourceCurrency, targetFiat: selectedTargetCurrency, sourceAmount: value, intermediaryAssets: !sourceWallet && !targetWallet && selectedIntermediaryAssets.length ? selectedIntermediaryAssets : undefined, sourceNetwork: sourceWallet ? sourceNetwork?.id : undefined, targetNetwork: targetWallet ? targetNetwork?.id : undefined, sourcePaymentMethod: sourceWallet || sourceMethod.kind === "currency" ? undefined : sourceMethod.p2pQuery, targetPaymentMethod: targetWallet || targetMethod.kind === "currency" ? undefined : targetMethod.p2pQuery, sourcePaymentFeePercent: sourceWallet ? 0 : sourceMethod.bankFeePercent, targetPaymentFeePercent: targetWallet ? 0 : targetMethod.bankFeePercent, sources: querySources, methods: selectedExchangeMethods.join(","), allowCrossVenue: true, maxActions: MAX_ROUTE_ACTIONS, limit: 50, countActivity };
       let response: P2pRouteSearchResponse;
       if (useDiscovery) {
         routesExpanded = true;
-        const query = { ...discoveryQuery, source_amount: targetDriven && targetAmountNeedsRate ? value.toLocaleString("en-US", { maximumFractionDigits: 20, useGrouping: false }) : normalizeAmount(amount).replace(",", ".") };
+        const query = { ...discoveryQuery, sources: querySources.join(",") || undefined, source_amount: targetDriven && targetAmountNeedsRate ? value.toLocaleString("en-US", { maximumFractionDigits: 20, useGrouping: false }) : normalizeAmount(amount).replace(",", ".") };
         const signature = JSON.stringify(query);
         const previous = signature === discoverySignature ? discoveryRows : [];
         const cursor = signature === discoverySignature ? discoveryCursor : null;
@@ -1103,7 +1104,6 @@
         if (!anonymousId) throw new Error("Anonymous ID unavailable");
         response = await streamP2pRoutes(liveQuery, anonymousId, signal, (event) => {
           if (currentRequest !== requestId) return;
-          if (event.type === "search_started") routesFound = Math.max(routesFound, event.routes_found);
           if (event.type === "routes_updated" && !(amountSide === "target" && targetAmountNeedsRate)) {
             applySearchResponse(event);
             if (event.routes.length > 0) awaitingFirstRoute = false;
