@@ -1,16 +1,18 @@
 import { expect, test, type Page } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
+import type { PublicOffer } from "../src/lib/otc/public-offers";
 
 const ever = `0:${"a".repeat(64)}`, eth = `0x${"b".repeat(40)}`;
-async function setup(page: Page, options: { signedIn?: boolean; lostResponse?: boolean; verifiedEthereum?: boolean; cancelledReplay?: boolean; failPublicRefresh?: boolean; failPrivateRefresh?: boolean; deals?: any[]; balances?: { ever?: string | null; usdt?: string | null; state?: "ok" | "unverified" | "unavailable"; fail?: boolean; networks?: Array<{ symbol: "USDT" | "USDC"; network: string; amount: string | null; state?: "ok" | "unverified" | "unavailable" }> }; destinationAssets?: any[]; minStablecoinAmount?: string } = {}) {
+const trustEth = `0x${"d".repeat(40)}`;
+async function setup(page: Page, options: { signedIn?: boolean; lostResponse?: boolean; verifiedEthereum?: boolean; advertiseWallets?: boolean; cancelledReplay?: boolean; failPublicRefresh?: boolean; failPrivateRefresh?: boolean; initialOffers?: PublicOffer[]; deals?: any[]; balances?: { ever?: string | null; usdt?: string | null; state?: "ok" | "unverified" | "unavailable"; fail?: boolean; networks?: Array<{ symbol: "USDT" | "USDC"; network: string; amount: string | null; state?: "ok" | "unverified" | "unavailable" }> }; destinationAssets?: any[]; minStablecoinAmount?: string } = {}) {
   const session = { token: "seller-token", actor: "https://relay.example/actors/seller", desk: false, expires_at: "2099-01-01T00:00:00Z", signing_wallet: { chain: "everscale", address: ever }, wallets: [{ chain: "everscale", address: ever, verified_at: new Date().toISOString() }] };
   if (options.verifiedEthereum) session.wallets.push({chain:"ethereum",address:eth,verified_at:new Date().toISOString()});
   const calls: { path: string; method: string; body: any; key: string | undefined }[] = [];
-  const offers: any[] = [];
+  const offers = [...(options.initialOffers ?? [])];
   const keys = new Map<string, any>();
   let lost = options.lostResponse;
   let cancelledReplay = options.cancelledReplay;
-  await page.addInitScript(({ session, signedIn, ever }) => {
+  await page.addInitScript(({ session, signedIn, ever, eth, trustEth, advertiseWallets }) => {
     localStorage.setItem("pay3flow-locale", "en");
     if (signedIn && !sessionStorage.getItem("public-offer-fixture-initialized")) {
       sessionStorage.setItem("pay3flow.otc.session.v1", JSON.stringify(session));
@@ -19,15 +21,28 @@ async function setup(page: Page, options: { signedIn?: boolean; lostResponse?: b
     const browser = window as any;
     browser.everCalls = [];
     browser.evmCalls = [];
-    browser.ethereum = {
+    const ethereumProvider = (address: string) => ({
       request: async ({ method }: { method: string }) => {
         browser.evmCalls.push(method);
-        if (["eth_accounts", "eth_requestAccounts"].includes(method)) return [`0x${"b".repeat(40)}`];
+        if (["eth_accounts", "eth_requestAccounts"].includes(method)) return [address];
         if (method === "eth_chainId") return "0x1";
         if (method === "wallet_requestPermissions") return [{ parentCapability: "eth_accounts" }];
         throw new Error(`Unexpected Ethereum action ${method}`);
       }, on() {}, off() {},
-    };
+    });
+    browser.ethereum = ethereumProvider(eth);
+    if (advertiseWallets) {
+      window.addEventListener("eip6963:requestProvider", () => {
+        for (const [rdns, name, uuid, icon, address] of [
+          ["io.metamask", "MetaMask", "18e64c4c-f91c-47ca-8925-e4e86e260350", "metamask.png", eth],
+          ["com.trustwallet.app", "Trust Wallet", "503e684e-59b7-451e-8f64-849837a8af2d", "trustwallet.png", trustEth],
+        ]) {
+          window.dispatchEvent(new CustomEvent("eip6963:announceProvider", {
+            detail: { info: { rdns, name, uuid, icon: `/icons/wallets/${icon}` }, provider: ethereumProvider(address) },
+          }));
+        }
+      });
+    }
     let permissions: any = {};
     browser.__ever = {
       request: async ({ method }: { method: string }) => {
@@ -39,7 +54,7 @@ async function setup(page: Page, options: { signedIn?: boolean; lostResponse?: b
         throw new Error(`Unexpected wallet action ${method}`);
       }, addListener() {}, removeListener() {},
     };
-  }, { session, signedIn: options.signedIn, ever });
+  }, { session, signedIn: options.signedIn, ever, eth, trustEth, advertiseWallets: options.advertiseWallets });
   await page.route("**/api/**", async route => {
     const req = route.request(), path = new URL(req.url()).pathname.replace("/api/otc", "");
     const body = req.postDataJSON(), key = req.headers()["idempotency-key"];
@@ -86,53 +101,50 @@ async function setup(page: Page, options: { signedIn?: boolean; lostResponse?: b
     await route.fulfill({ status, json: response });
   });
   await page.goto("/#/otc?market=EVER-USDT&side=sell");
-  await expect(page.getByTestId("otc-workspace")).toHaveAttribute("data-state", "connected");
+  await expect(page.getByTestId("otc-workspace")).toHaveAttribute("data-state", "connected", { timeout: 20_000 });
   await expect(page.locator(".bridgeForm .sideTabs").getByRole("button", {name:"Sell EVER",exact:true})).toHaveAttribute("aria-pressed", "true");
-  return { calls, offers };
-}
-async function openOfferSettings(page: Page) {
-  const toggle = page.getByRole("button", { name: "Offer settings", exact: true });
-  if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-expanded", "true");
-}
-async function closeOfferSettings(page: Page) {
-  const toggle = page.getByRole("button", { name: "Offer settings", exact: true });
-  if (await toggle.getAttribute("aria-expanded") === "true") await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  return { calls };
 }
 async function fill(page: Page) {
   await page.getByTestId("otc-offer-ever").fill("10.000000001");
   await page.getByTestId("otc-offer-usdt").fill("1.000001");
-  await openOfferSettings(page);
-  await page.getByTestId("otc-offer-recipient").fill(eth);
+}
+async function setConnectedWallet(page: Page, family: "evm" | "near", address: string) {
+  await page.evaluate(async ({ family, address }) => {
+    const walletSessionModule = "/src/lib/wallet-session.ts";
+    const { wallets } = await import(walletSessionModule);
+    wallets.update((current: object) => ({ ...current, [family]: { family, address } }));
+  }, { family, address });
 }
 async function useCustomPrice(page: Page, price?: string) {
-  const market = page.getByRole("checkbox", { name: "Market price", exact: true });
-  if (await market.isChecked()) await market.uncheck();
+  const market = page.getByRole("button", { name: "Market price", exact: true });
+  if ((await market.getAttribute("aria-pressed")) === "true") await market.click();
   await expect(page.getByTestId("otc-offer-price")).toHaveJSProperty("readOnly", false);
   if (price !== undefined) await page.getByTestId("otc-offer-price").fill(price);
 }
 
-test("seller signs in with EVER alone and publishes, restores, and cancels a real-network advertisement", async ({ page }) => {
+test("seller signs in with EVER, connects their Ethereum wallet, and publishes, restores, and cancels an offer", async ({ page, isMobile }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
   const f = await setup(page);
   await fill(page);
   await page.getByRole("button", { name: "Connect EVER Wallet to publish", exact: true }).click();
-  await expect(page.getByTestId("otc-publish-offer")).toBeVisible();
+  const connectEthereum = page.getByRole("button", { name: /Connect Ethereum.* wallet/ });
+  await expect(connectEthereum).toBeVisible();
   await expect(page.getByTestId("otc-offer-ever")).toHaveValue("10.000000001");
-  await openOfferSettings(page);
-  await expect(page.getByTestId("otc-offer-recipient")).toHaveValue(eth);
-  await page.getByTestId("otc-publish-offer").click();
-  await expect(page.getByTestId("otc-offer-review")).toContainText(ever);
+  await connectEthereum.click();
+  await page.getByRole("dialog", { name: "Connector selection" }).getByRole("button", { name: "Connect with Browser wallet" }).click();
   expect(f.calls.filter(call => call.path === "/offers" && call.method === "POST")).toHaveLength(0);
-  await page.getByTestId("otc-offer-publish").click();
+  await page.getByTestId("otc-publish-offer").click();
   await expect(page.getByTestId("otc-public-offer")).toContainText("10.000000001");
   await expect(page.getByTestId("otc-public-offer")).toContainText("1.000001");
   expect(f.calls.find(call => call.path === "/session/challenge")?.body.chain).toBe("everscale");
-  expect(f.calls.find(call => call.path === "/offers" && call.method === "POST")?.body).toEqual({ direction:"sell", stablecoin:"USDT", ever_amount: "10.000000001", usdt_amount: "1.000001", usdt_address: eth, stablecoin_network: "ethereum" });
+  const body = f.calls.find(call => call.path === "/offers" && call.method === "POST")!.body;
+  expect({ ...body, usdt_address: body.usdt_address.toLowerCase() }).toEqual({ direction:"sell", stablecoin:"USDT", ever_amount: "10.000000001", usdt_amount: "1.000001", usdt_address: eth, stablecoin_network: "ethereum" });
   expect(f.calls.some(call => /rfqs|attempts|prepare|decision/.test(call.path))).toBe(false);
   expect(await page.evaluate(() => (window as any).everCalls)).toContain("signData");
   expect(await page.evaluate(() => (window as any).everCalls)).not.toContain("sendMessage");
   await page.reload();
+  if (isMobile) await page.getByRole("tab", { name: "Sell EVER", exact: true }).click();
   await expect(page.getByTestId("otc-public-offer")).toBeVisible();
   await page.getByTestId("otc-offer-take").click();
   await page.getByRole("button", { name: "Cancel offer", exact: true }).click();
@@ -181,8 +193,8 @@ test("market insert fills the empty leg at the market price", async ({ page }) =
 
 test("the searchable token picker publishes USDC only on Ethereum ERC-20 and keeps its identity through P2P", async ({ page }) => {
   const f = await setup(page, { signedIn: true });
+  await setConnectedWallet(page, "evm", eth);
   await fill(page);
-  await closeOfferSettings(page);
   await page.getByRole("button", { name: "Select recipient asset: USDT", exact: true }).click();
   const picker = page.getByRole("dialog", { name: "Choose token" });
   await expect(picker).toBeVisible();
@@ -191,17 +203,11 @@ test("the searchable token picker publishes USDC only on Ethereum ERC-20 and kee
   await picker.getByRole("option").filter({ hasText: "USDC" }).click();
   await picker.getByRole("option").filter({ hasText: "Ethereum (ERC-20)" }).click();
   await expect(page.getByRole("button", { name: "Select recipient asset: USDC", exact: true })).toBeVisible();
-  await openOfferSettings(page);
-  await page.getByTestId("otc-offer-recipient").fill(eth);
-  await closeOfferSettings(page);
   await page.getByTestId("otc-publish-offer").click();
-  await expect(page.getByTestId("otc-offer-review")).toContainText("1.000001 USDC");
-  await expect(page.getByTestId("otc-offer-review")).toContainText("USDC / EVER");
-  await page.getByTestId("otc-offer-publish").click();
+  await expect(page.getByTestId("otc-public-offer")).toContainText("USDC");
   expect(f.calls.find(call => call.path === "/offers" && call.method === "POST")?.body).toEqual({
     direction: "sell", stablecoin: "USDC", ever_amount: "10.000000001", usdt_amount: "1.000001", usdt_address: eth, stablecoin_network: "ethereum",
   });
-  await expect(page.getByTestId("otc-public-offer")).toContainText("USDC");
   await page.getByTestId("otc-offer-take").click();
   await expect(page.getByRole("dialog", { name: "Offer details" })).toContainText("USDC receiving wallet");
 });
@@ -212,51 +218,97 @@ test("switching the receiving network keeps a valid EVM address and publishes it
     verifiedEthereum: true,
     destinationAssets: [
       { symbol: "USDT", network: "ethereum", asset_id: "eth-usdt" },
-      { symbol: "USDT", network: "avalanche-c", asset_id: "avax-usdt" },
+      { symbol: "USDT", network: "arbitrum-one", asset_id: "arb-usdt" },
     ],
   });
+  await setConnectedWallet(page, "evm", eth);
   await page.getByTestId("otc-offer-ever").fill("10");
   await page.getByTestId("otc-offer-usdt").fill("1");
-  await openOfferSettings(page);
-  await page.getByTestId("otc-offer-recipient").fill(eth);
-  await closeOfferSettings(page);
   await page.getByRole("button", { name: "Select recipient network: Ethereum (ERC-20)", exact: true }).click();
   const picker = page.getByRole("dialog", { name: "Choose USDT network" });
-  const avalanche = picker.getByRole("option").filter({ hasText: "Avalanche C-Chain" });
-  await expect(avalanche).toBeVisible();
-  await avalanche.click();
-  await expect(page.getByRole("button", { name: "Select recipient network: Avalanche C-Chain", exact: true })).toBeVisible();
-  await openOfferSettings(page);
-  await expect(page.getByTestId("otc-offer-recipient")).toHaveValue(eth);
-  await closeOfferSettings(page);
-  await page.getByTestId("otc-publish-offer").click();
-  await page.getByTestId("otc-offer-publish").click();
+  await picker.getByRole("option").filter({ hasText: "Arbitrum One" }).click();
+  const publish = page.getByTestId("otc-publish-offer");
+  await expect(publish).toHaveAccessibleName("Publish offer");
+  await publish.click();
+  await expect(page.getByTestId("otc-public-offer")).toHaveCount(1);
   expect(f.calls.find(call => call.path === "/offers" && call.method === "POST")?.body).toMatchObject({
     usdt_address: eth,
-    stablecoin_network: "avalanche-c",
-    stablecoin_asset_id: "avax-usdt",
+    stablecoin_network: "arbitrum-one",
+    stablecoin_asset_id: "arb-usdt",
   });
 });
 
-test("a missing receiving address is requested inline instead of only behind offer settings", async ({ page }) => {
-  await setup(page, {
+test("NEAR publication opens the NEAR selector and uses the connected NEAR account", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const { calls } = await setup(page, {
     signedIn: true,
+    verifiedEthereum: true,
     destinationAssets: [
       { symbol: "USDT", network: "ethereum", asset_id: "eth-usdt" },
-      { symbol: "USDT", network: "avalanche-c", asset_id: "avax-usdt" },
+      { symbol: "USDT", network: "near", asset_id: "near-usdt" },
     ],
   });
   await page.getByTestId("otc-offer-ever").fill("10");
   await page.getByTestId("otc-offer-usdt").fill("1");
   await page.getByRole("button", { name: "Select recipient network: Ethereum (ERC-20)", exact: true }).click();
   const picker = page.getByRole("dialog", { name: "Choose USDT network" });
-  await picker.getByRole("option").filter({ hasText: "Avalanche C-Chain" }).click();
-  const prompt = page.getByTestId("otc-offer-address-prompt");
-  await expect(prompt).toBeVisible();
-  await prompt.getByRole("textbox", { name: "USDT address on Avalanche C-Chain" }).fill(eth);
-  await expect(page.getByTestId("otc-publish-offer")).toBeEnabled();
-  await page.getByTestId("otc-publish-offer").click();
-  await expect(page.getByTestId("otc-offer-review")).toContainText("Avalanche");
+  await picker.getByRole("option").filter({ hasText: "NEAR" }).click();
+  await page.getByRole("button", { name: "Connect NEAR wallet", exact: true }).click();
+  const selector = page.locator("#near-wallet-selector-modal .nws-modal-wrapper.open");
+  await expect(selector).toBeVisible({ timeout: 15_000 });
+  await selector.locator(".close-button").click({ timeout: 5_000 });
+  await expect(selector).toHaveCount(0);
+  expect(calls.filter(call => call.method === "POST" && call.path === "/offers")).toHaveLength(0);
+  await page.getByRole("button", { name: "Close wallet dialog" }).last().click();
+
+  await setConnectedWallet(page, "near", "seller.near");
+  const publish = page.getByRole("button", { name: "Publish offer", exact: true });
+  await expect(publish).toBeEnabled();
+  await publish.click();
+  await expect(page.getByTestId("otc-public-offer")).toHaveCount(1);
+  expect(calls.find(call => call.path === "/offers" && call.method === "POST")?.body).toMatchObject({
+    usdt_address: "seller.near",
+    stablecoin_network: "near",
+    stablecoin_asset_id: "near-usdt",
+  });
+});
+
+test("publication opens the searchable Ethereum wallet picker and uses the selected account", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const { calls } = await setup(page, { signedIn: true, verifiedEthereum: true, advertiseWallets: true });
+  await page.getByTestId("otc-offer-ever").fill("1000");
+  await page.getByTestId("otc-offer-usdt").fill("10");
+
+  await expect(page.getByTestId("otc-offer-recipient")).toHaveCount(0);
+  const connect = page.getByRole("button", { name: /Connect Ethereum.* wallet/ });
+  await connect.click();
+  const picker = page.getByRole("dialog", { name: "Connector selection" });
+  await expect(picker.getByRole("button", { name: "Connect with MetaMask" })).toBeVisible();
+  const search = picker.getByRole("searchbox", { name: "Search wallets" });
+  await expect(search).toBeFocused();
+  if (process.env.PUBLIC_REOWN_PROJECT_ID?.trim()) {
+    await expect(picker.getByRole("button", { name: "Connect with WalletConnect" })).toBeVisible();
+  }
+  await picker.getByRole("button", { name: "Close wallet dialog" }).last().click();
+  await expect(picker).not.toBeVisible();
+  expect(calls.filter(call => call.method === "POST" && call.path === "/offers")).toHaveLength(0);
+  await connect.click();
+  await search.fill("trust");
+  await expect(picker.getByRole("button", { name: "Connect with MetaMask" })).toHaveCount(0);
+  await picker.getByRole("button", { name: "Connect with Trust Wallet" }).click();
+  await expect(picker).not.toBeVisible();
+  expect(calls.filter(call => call.method === "POST" && call.path === "/offers")).toHaveLength(0);
+  const walletCalls: string[] = await page.evaluate(() => (window as any).evmCalls);
+  expect(walletCalls.some(method => /sign|sendTransaction|balance/i.test(method))).toBe(false);
+  const publish = page.getByTestId("otc-publish-offer");
+  await expect(publish).toHaveAccessibleName("Publish offer");
+  await publish.click();
+  await expect(page.getByTestId("otc-public-offer")).toHaveCount(1);
+
+  const requests = calls.filter(call => call.method === "POST" && call.path === "/offers");
+  expect(requests).toHaveLength(1);
+  expect(requests[0].body.usdt_address.toLowerCase()).toBe(trustEth);
+  expect(requests[0].body.stablecoin_network).toBe("ethereum");
 });
 
 test("USD input converts the EVER amount and shows the token value", async ({ page }) => {
@@ -280,6 +332,7 @@ test("USD input converts the EVER amount and shows the token value", async ({ pa
 
 
 test("a P2P deal opens as a modal with both wallets and one confirmation", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
   const deal = {
     id: "deal-1", offer_id: "offer-1", state: "delivery_pending", role: "owner",
     counterparty: "https://relay.example/actors/taker",
@@ -298,11 +351,10 @@ test("a P2P deal opens as a modal with both wallets and one confirmation", async
   await setup(page, { signedIn: true, verifiedEthereum: true, deals: [deal] });
   const modal = page.getByTestId("otc-p2p-modal");
   await expect(modal).toBeVisible();
-  await expect(modal.getByTestId("otc-p2p-legs")).toContainText("You send");
-  await expect(modal.getByTestId("otc-p2p-legs")).toContainText("100 EVER");
-  await expect(modal.getByTestId("otc-p2p-legs")).toContainText("You receive");
-  await expect(modal.getByTestId("otc-p2p-legs")).toContainText("11.889 USDT");
-  await modal.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(modal.locator(".flow .token.ever")).toHaveText("100");
+  await expect(modal.locator(".flow .token.usdt")).toHaveText("11.889");
+  await expect(modal.getByTestId("otc-stablecoin-destination")).toContainText("USDT recipient, ethereum");
+  await modal.getByRole("button", { name: "Close window", exact: true }).click();
   await expect(modal).not.toBeVisible();
   await page.reload();
   await expect(page.getByTestId("otc-workspace")).toHaveAttribute("data-state", "connected");
@@ -323,6 +375,7 @@ test("a P2P deal opens as a modal with both wallets and one confirmation", async
 });
 
 test("P2P deal details identify USDC as the ERC-20 payment leg", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
   const deal = {
     id: "usdc-deal", offer_id: "usdc-offer", state: "delivery_pending", role: "owner",
     counterparty: "https://relay.example/actors/taker",
@@ -341,11 +394,14 @@ test("P2P deal details identify USDC as the ERC-20 payment leg", async ({ page }
   };
   await setup(page, { signedIn: true, verifiedEthereum: true, deals: [deal] });
   const modal = page.getByTestId("otc-p2p-modal");
-  await expect(modal).toContainText("11.889 USDC");
-  await expect(modal.getByTestId("otc-p2p-legs")).toContainText("11.889 USDC");
+  const payment = modal.locator(".flow .token.usdt");
+  await expect(payment).toHaveText("11.889");
+  await expect(payment.locator("img")).toHaveAttribute("src", "/icons/assets/usdc.png");
+  await expect(modal.getByTestId("otc-stablecoin-destination")).toContainText("USDC recipient, ethereum");
 });
 
 test("the delivery button names the EVER leg instead of a generic confirmation", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
   const deal = {
     id: "deal-1", offer_id: "offer-1", state: "delivery_pending", role: "owner",
     counterparty: "https://relay.example/actors/taker",
@@ -368,22 +424,29 @@ test("the delivery button names the EVER leg instead of a generic confirmation",
   await setup(page, { signedIn: true, verifiedEthereum: true, deals: [deal] });
   const modal = page.getByTestId("otc-p2p-modal");
   await expect(modal).toBeVisible();
-  await expect(modal.getByTestId("otc-p2p-legs")).toContainText("You send");
-  await expect(modal.getByTestId("otc-p2p-legs")).toContainText("100 EVER");
-  await expect(modal.getByTestId("otc-p2p-confirm")).toHaveText("Send EVER");
+  await expect(modal.locator(".flow .token.ever")).toHaveText("100");
+  await expect(modal.getByRole("button", { name: "Send EVER", exact: true })).toBeEnabled();
 });
 
 for (const direction of ["sell","buy"] as const) test(`a lost ${direction} publication restores the exact draft and reuses its key after reload`, async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
   const f = await setup(page, { signedIn: true, lostResponse: true });
-  await page.locator(".sideTabs").getByRole("button",{name:direction === "buy" ? "Buy EVER" : "Sell EVER",exact:true}).click();
-  await fill(page);
-  await page.getByTestId("otc-publish-offer").click();
-  await page.getByTestId("otc-offer-publish").click();
-  await expect(page.locator(".serviceControls [role=alert]")).toHaveText("Publication response lost");
+  await setConnectedWallet(page, "evm", eth);
+  await page.getByRole("group", { name: "Trade direction" }).getByRole("button", {
+    name: direction === "buy" ? "Buy EVER" : "Sell EVER", exact: true,
+  }).click();
+  await page.getByTestId("otc-offer-ever").fill("10.000000001");
+  await page.getByTestId("otc-offer-usdt").fill("1.000001");
+  const publish = page.getByTestId("otc-publish-offer");
+  await publish.click();
+  await expect(page.getByRole("region", { name: "Create Order" }).getByRole("status")).toHaveText("Publication response lost");
   await page.reload();
-  await expect(page.getByTestId("otc-offer-ever")).toHaveValue("10.000000001");
-  await page.getByTestId("otc-publish-offer").click();
-  await page.getByTestId("otc-offer-publish").click();
+  await expect(publish).toBeEnabled({ timeout: 20_000 });
+  const original = f.calls.find(call => call.path === "/offers" && call.method === "POST")!;
+  await expect(page.getByTestId("otc-offer-ever")).toHaveValue(original.body.ever_amount);
+  await expect(page.getByTestId("otc-offer-usdt")).toHaveValue(original.body.usdt_amount);
+  expect(original.body.usdt_address).toBe(eth);
+  await publish.click();
   await expect(page.getByTestId("otc-public-offer")).toHaveCount(1);
   const sent = f.calls.filter(call => call.path === "/offers" && call.method === "POST");
   expect(sent).toHaveLength(2); expect(sent[0].key).toBeTruthy(); expect(sent[1].key).toBe(sent[0].key);
@@ -392,7 +455,9 @@ for (const direction of ["sell","buy"] as const) test(`a lost ${direction} publi
 
 test("publication rejects zero, negative and over-cap amounts, floors extra digits, and fits an accessible 320px screen", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 820 });
-  await setup(page, { signedIn: true }); await fill(page);
+  const { calls } = await setup(page, { signedIn: true });
+  await setConnectedWallet(page, "evm", eth);
+  await fill(page);
   for (const value of ["0", "-10"]) {
     await page.getByTestId("otc-offer-ever").fill(value);
     await expect(page.getByTestId("otc-publish-offer")).toBeDisabled();
@@ -402,42 +467,26 @@ test("publication rejects zero, negative and over-cap amounts, floors extra digi
   await page.getByTestId("otc-offer-ever").fill("1.0000000001");
   await expect(page.getByTestId("otc-publish-offer")).toBeEnabled();
   await expect(page.locator(".priceHint")).toContainText("extra digits you typed were dropped");
-  await fill(page); await page.getByTestId("otc-offer-recipient").fill(`0x${"0".repeat(40)}`);
-  await expect(page.getByTestId("otc-publish-offer")).toBeDisabled();
-  await fill(page); await expect(page.getByTestId("otc-publish-offer")).toBeEnabled();
+  await setConnectedWallet(page, "evm", `0x${"0".repeat(40)}`);
+  await expect(page.getByTestId("otc-connect-offer")).toHaveAccessibleName(/Connect Ethereum.* wallet/);
+  expect(calls.filter(call => call.method === "POST" && call.path === "/offers")).toHaveLength(0);
+  await setConnectedWallet(page, "evm", eth);
+  await expect(page.getByTestId("otc-publish-offer")).toBeEnabled();
   await page.getByTestId("otc-publish-offer").click();
+  await expect(page.getByTestId("otc-public-offer")).toHaveCount(1);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   expect((await new AxeBuilder({ page }).include(".otcWorkspace").withTags(["wcag2a", "wcag2aa"]).analyze()).violations).toEqual([]);
 });
 
-test("receiving address can be obtained from Ethereum without a USDT balance or a signature", async ({ page }) => {
-  await setup(page, { signedIn: true });
-  await openOfferSettings(page);
-  await page.getByRole("button", { name: "Use my Ethereum (ERC-20) wallet address", exact: true }).click();
-  await expect.poll(async () => (await page.getByTestId("otc-offer-recipient").inputValue()).toLowerCase()).toBe(eth);
-  const calls: string[] = await page.evaluate(() => (window as any).evmCalls);
-  expect(calls).toContain("eth_requestAccounts");
-  expect(calls.some(method => /sign|sendTransaction|balance/i.test(method))).toBe(false);
-});
-
-
 test("sale publication uses the original Buy/Sell ticket, book and activity without another market screen", async ({ page }) => {
   await setup(page, { signedIn: true });
+  await setConnectedWallet(page, "evm", eth);
   await useCustomPrice(page);
   await page.getByTestId("otc-offer-ever").fill("100");
   await page.getByTestId("otc-offer-usdt").fill("0.11889");
-  await openOfferSettings(page);
-  await page.getByTestId("otc-offer-recipient").fill(eth);
   await expect(page.getByRole("textbox", { name:"Price", exact:true })).toHaveValue("0.0011889");
   await expect(page.locator(".bridgeColumn .bridgeForm")).toBeVisible();
   await page.getByTestId("otc-publish-offer").click();
-  await expect(page.getByTestId("otc-offer-review")).toContainText("0.0011889 USDT / EVER");
-  const split = page.getByTestId("otc-offer-fee-split");
-  await expect(split).toContainText("Gross offer amount");
-  await expect(split).toContainText("Service fee (3%)");
-  await expect(split).toContainText("0.003567 USDT");
-  await expect(split).toContainText("0.115323 USDT");
-  await page.getByTestId("otc-offer-publish").click();
   const published = page.locator(".bookColumn .obRow");
   await expect(published).toHaveCount(1);
   await expect(published).toContainText("100");
@@ -466,20 +515,15 @@ test("sale publication uses the original Buy/Sell ticket, book and activity with
 
 for (const direction of ["buy","sell"] as const) test(`price and amount publish and cancel an exact ${direction} offer without silent blocking`, async ({ page }) => {
   const f=await setup(page,{signedIn:true});
-  await page.locator(".sideTabs").getByRole("button",{name:direction === "buy" ? "Buy EVER" : "Sell EVER",exact:true}).click();
+  await setConnectedWallet(page, "evm", eth);
+  await page.locator(".bridgeForm .sideTabs").getByRole("button",{name:direction === "buy" ? "Buy EVER" : "Sell EVER",exact:true}).click();
   await useCustomPrice(page, "0,11889");
   await page.locator("#otc-input").fill("100");
   await page.getByTestId("otc-offer-usdt").fill("11.889");
   await expect(page.getByTestId("otc-offer-ever")).toHaveValue("100");
   await expect(page.getByTestId("otc-offer-usdt")).toHaveValue("11.889");
-  await expect(page.getByTestId("otc-publish-offer")).toBeDisabled();
-  await openOfferSettings(page);
-  await page.getByTestId("otc-offer-recipient").fill(`  ${eth}  `);
   await expect(page.getByTestId("otc-publish-offer")).toBeEnabled();
   await page.getByTestId("otc-publish-offer").click();
-  await expect(page.getByTestId("otc-offer-review")).toContainText(`${direction === "buy" ? "Buy" : "Sell"} 100 EVER · 11.889 USDT`);
-  expect(f.calls.filter(c=>c.path === "/offers" && c.method === "POST")).toHaveLength(0);
-  await page.getByTestId("otc-offer-publish").click();
   const offer=page.locator(`.bookColumn .obTable[data-side="${direction === "buy" ? "bids" : "asks"}"]`).getByTestId("otc-public-offer");
   await expect(offer).toHaveCount(1);
   await expect(offer).toContainText("0.11889");
@@ -495,6 +539,7 @@ for (const direction of ["buy","sell"] as const) test(`price and amount publish 
 
 test("decimal commas, final totals, and price rounding remain explicit", async ({ page }) => {
   await setup(page,{signedIn:true});
+  await setConnectedWallet(page, "evm", eth);
   await useCustomPrice(page, "0.123456789012");
   await page.getByTestId("otc-offer-ever").fill("1");
   await expect(page.getByTestId("otc-offer-usdt")).toHaveAttribute("placeholder", "≈ 0.123456");
@@ -505,46 +550,29 @@ test("decimal commas, final totals, and price rounding remain explicit", async (
   await page.getByTestId("otc-offer-ever").fill("");
   await expect(page.getByTestId("otc-offer-ever")).toHaveAttribute("placeholder", "≈ 10.125000091");
   await page.getByTestId("otc-offer-ever").fill("1");
-  await openOfferSettings(page);
-  await page.getByTestId("otc-offer-recipient").fill(eth);
   await expect(page.getByTestId("otc-publish-offer")).toBeEnabled();
   await page.getByTestId("otc-offer-price").fill("0");
   await expect(page.getByTestId("otc-publish-offer")).toBeDisabled();
 });
 
 
-test("an already configured Ethereum wallet fills the address without a second connection", async ({ page }) => {
-  const f=await setup(page,{signedIn:true,verifiedEthereum:true});
+test("an already connected Ethereum wallet can publish without opening the picker", async ({ page }) => {
+  const { calls } = await setup(page, { signedIn: true });
+  await setConnectedWallet(page, "evm", eth);
   await useCustomPrice(page, "0.1");
   await page.getByTestId("otc-offer-ever").fill("100");
   await page.getByTestId("otc-offer-usdt").fill("10");
-  await openOfferSettings(page);
-  await expect(page.getByTestId("otc-offer-recipient")).toHaveValue(eth);
   await expect(page.getByTestId("otc-publish-offer")).toBeEnabled();
   await page.getByTestId("otc-publish-offer").click();
-  await expect(page.getByTestId("otc-offer-review")).toContainText("Sell 100 EVER · 10 USDT");
-  expect(f.calls.some(c=>c.path === "/offers" && c.method === "POST")).toBe(false);
+  await expect(page.getByTestId("otc-public-offer")).toHaveCount(1);
+  await expect(page.getByRole("dialog", { name: "Connector selection" })).toHaveCount(0);
+  expect(calls.find(call => call.path === "/offers" && call.method === "POST")?.body.usdt_address).toBe(eth);
 });
 
-test("the offer review is a modal that Escape returns from and a failed publication reports inside", async ({ page }) => {
-  await setup(page, { signedIn: true, lostResponse: true });
-  await fill(page);
-  await page.getByTestId("otc-publish-offer").click();
-  const review = page.getByRole("dialog", { name: "Review your offer", exact: true });
-  await expect(review).toBeVisible();
-  await expect(review.getByTestId("otc-offer-fee-split")).toContainText("Service fee (3%)");
-  await page.keyboard.press("Escape");
-  await expect(review).toHaveCount(0);
-  await expect(page.getByTestId("otc-publish-offer")).toHaveText(/Review offer/);
-  await expect(page.getByTestId("otc-publish-offer")).toBeFocused();
-  await page.getByTestId("otc-publish-offer").click();
-  await page.getByTestId("otc-offer-publish").click();
-  await expect(review.getByRole("alert")).toHaveText("Publication response lost");
-});
-
-for (const direction of ["buy","sell"] as const) test(`HEX-style ${direction} quantity keeps unit price identical in the ticket, book and chart`, async ({ page }) => {
+for (const direction of ["buy","sell"] as const) test(`HEX-style ${direction} quantity keeps unit price identical in the ticket, book and chart`, async ({ page, isMobile }) => {
   const f=await setup(page,{signedIn:true});
-  await page.locator(".sideTabs").getByRole("button",{name:direction === "buy" ? "Buy EVER" : "Sell EVER",exact:true}).click();
+  await setConnectedWallet(page, "evm", eth);
+  await page.locator(".bridgeForm .sideTabs").getByRole("button",{name:direction === "buy" ? "Buy EVER" : "Sell EVER",exact:true}).click();
   await useCustomPrice(page, "0.205");
   await page.locator("#otc-input").fill("10");
   await page.getByTestId("otc-offer-usdt").fill("2.05");
@@ -552,10 +580,7 @@ for (const direction of ["buy","sell"] as const) test(`HEX-style ${direction} qu
   await expect(page.getByTestId("otc-offer-usdt")).toHaveValue("2.05");
   await expect(page.getByTestId("otc-offer-price")).toHaveValue("0.205");
   await expect(page.locator(".marketStat.last")).toContainText("0.205 USDT / EVER");
-  await openOfferSettings(page);
-  await page.getByTestId("otc-offer-recipient").fill(eth);
   await page.getByTestId("otc-publish-offer").click();
-  await page.getByTestId("otc-offer-publish").click();
   const row=page.locator(".bookColumn").getByTestId("otc-public-offer");
   await expect(row.getByTestId("otc-book-price")).toHaveText("0.205");
   await expect(row).toContainText("2.05");
@@ -563,32 +588,35 @@ for (const direction of ["buy","sell"] as const) test(`HEX-style ${direction} qu
   await expect(page.locator(".chartColumn .marketChart")).toHaveAttribute("data-points", "1");
   expect(f.calls.find(c=>c.method === "POST" && c.path === "/offers")?.body).toEqual({direction,stablecoin:"USDT",ever_amount:"10",usdt_amount:"2.05",usdt_address:eth,stablecoin_network:"ethereum"});
   await page.reload();
+  if (isMobile && direction === "sell") await page.getByRole("tab", { name: "Sell EVER", exact: true }).click();
   await expect(page.locator(".bookColumn").getByTestId("otc-book-price")).toHaveText("0.205");
   await expect(page.getByTestId("otc-chart-price")).toHaveText("0.205 $");
 });
 
 test("a cancelled publication replay is never reported as a newly published offer",async({page})=>{
+  await page.emulateMedia({ reducedMotion: "reduce" });
   const f=await setup(page,{signedIn:true,cancelledReplay:true});
-  await fill(page);
-  await page.getByTestId("otc-publish-offer").click();
-  await page.getByTestId("otc-offer-publish").click();
-  await expect(page.locator(".serviceControls [role=alert]")).toContainText("already cancelled or expired");
-  await expect(page.locator(".serviceControls [role=status]")).toHaveCount(0);
-  await expect(page.locator(".bookColumn").getByTestId("otc-public-offer")).toHaveCount(0);
-  await expect(page.getByTestId("otc-publish-offer")).toHaveText(/Review offer/);
-  await page.getByTestId("otc-publish-offer").click();
-  await page.getByTestId("otc-offer-publish").click();
-  await expect(page.locator(".bookColumn").getByTestId("otc-public-offer")).toHaveCount(1);
+  await setConnectedWallet(page, "evm", eth);
+  await page.getByTestId("otc-offer-ever").fill("10.000000001");
+  await page.getByTestId("otc-offer-usdt").fill("1.000001");
+  const publish = page.getByTestId("otc-publish-offer");
+  await publish.click();
+  await expect(page.getByRole("region", { name: "Create Order" }).getByRole("status")).toContainText("already cancelled or expired");
+  await expect(page.getByTestId("otc-public-offer")).toHaveCount(0);
+  await expect(publish).toHaveAccessibleName("Publish offer");
+  await publish.click();
+  await expect(page.getByTestId("otc-public-offer")).toHaveCount(1);
   const posts=f.calls.filter(c=>c.method === "POST" && c.path === "/offers");
   expect(posts).toHaveLength(2);expect(posts[0].key).not.toBe(posts[1].key);
 });
 
 test("a saved publication populates the book and chart even if the following public refresh fails",async({page})=>{
+  await page.emulateMedia({ reducedMotion: "reduce" });
   await setup(page,{signedIn:true,failPublicRefresh:true});
+  await setConnectedWallet(page, "evm", eth);
   await fill(page);
   await page.getByTestId("otc-publish-offer").click();
-  await page.getByTestId("otc-offer-publish").click();
-  await expect(page.locator(".serviceControls [role=alert]")).toHaveText("Public offer refresh unavailable");
+  await expect(page.getByRole("region", { name: "Create Order" }).getByRole("status")).toHaveText("Public offer refresh unavailable");
   await expect(page.locator(".bookColumn").getByTestId("otc-public-offer")).toHaveCount(1);
   await expect(page.locator(".chartColumn .marketChart")).toHaveAttribute("data-points", "1");
   await page.locator(".bookColumn").getByTestId("otc-offer-take").click();
@@ -597,32 +625,41 @@ test("a saved publication populates the book and chart even if the following pub
   await expect(page.locator(".chartColumn .marketChart")).toHaveAttribute("data-points", "1");
 });
 
-test("public book loads despite a failed private history, with asks ascending and bids descending",async({page})=>{
-  const f=await setup(page,{signedIn:true,failPrivateRefresh:true});
-  for(const [id,direction,amount,total] of [["ask-high","sell","10","3"],["bid-low","buy","10","1"],["ask-low","sell","10","2"],["bid-high","buy","10","1.5"]]){
-    f.offers.push({id,seller_ever:ever,state:"open",terms:{direction,ever_amount:amount,usdt_amount:total,usdt_address:eth},created_at:new Date().toISOString(),expires_at:"2099-01-01T00:00:00Z"});
+test("public book loads despite a failed private history, with asks ascending and bids descending",async({page,isMobile})=>{
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const pricesByOffer = [["ask-high", "sell", "3"], ["bid-low", "buy", "1"], ["ask-low", "sell", "2"], ["bid-high", "buy", "1.5"]] as const;
+  const initialOffers = pricesByOffer.map(([id, direction, total]) => ({
+    id, seller_ever: ever, state: "open", terms: { direction, ever_amount: "10", usdt_amount: total, usdt_address: eth },
+    created_at: new Date().toISOString(), expires_at: "2099-01-01T00:00:00Z",
+  }));
+  await setup(page, { signedIn: true, failPrivateRefresh: true, initialOffers });
+  await expect(page.getByRole("region", { name: "Create Order" }).getByRole("status")).toHaveText("Private offer list unavailable");
+  const prices = page.locator(".bookColumn").getByTestId("otc-book-price");
+  if (isMobile) {
+    await expect(prices).toHaveText(["0.15", "0.1"]);
+    await page.getByRole("tab", { name: "Sell EVER", exact: true }).click();
+    await expect(prices).toHaveText(["0.2", "0.3"]);
+  } else {
+    await expect(prices).toHaveText(["0.2", "0.3", "0.15", "0.1"]);
   }
-  await page.reload();
-  await expect(page.locator(".serviceControls [role=alert]")).toHaveText("Private offer list unavailable");
-  await expect(page.locator(".bookColumn").getByTestId("otc-book-price")).toHaveText(["0.2","0.3","0.15","0.1"]);
   await expect(page.locator(".chartColumn .marketChart")).toHaveAttribute("data-points", "4");
 });
 
 test("a shortfall on the funded leg warns beside the amount and still publishes", async ({ page }) => {
   const f = await setup(page, { signedIn: true, balances: { ever: "1.5", usdt: "900" } });
+  await setConnectedWallet(page, "evm", eth);
   await fill(page);
   const warning = page.getByTestId("otc-shortfall-warning");
   await expect(warning).toHaveCount(1);
   await expect(page.locator("#otc-input")).toHaveClass(/shortfall/);
   await expect(page.locator("#otc-receive")).not.toHaveClass(/shortfall/);
   await expect(warning).toHaveAttribute("data-tooltip", "Not enough EVER in your wallet — available 1.5 EVER. You can still publish the offer.");
-  await closeOfferSettings(page);
   await warning.hover();
   await expect(page.getByRole("tooltip")).toContainText("Not enough EVER in your wallet");
   await expect(page.getByTestId("otc-publish-offer")).toBeEnabled();
   await page.getByTestId("otc-publish-offer").click();
-  await expect(page.getByTestId("otc-offer-review")).toBeVisible();
-  expect(f.calls.filter(call => call.path === "/offers" && call.method === "POST")).toHaveLength(0);
+  await expect(page.getByTestId("otc-public-offer")).toHaveCount(1);
+  expect(f.calls.filter(call => call.path === "/offers" && call.method === "POST")).toHaveLength(1);
 });
 
 test("selling EVER does not report a USDT shortfall", async ({ page }) => {
@@ -635,7 +672,8 @@ test("selling EVER does not report a USDT shortfall", async ({ page }) => {
 
 test("a buy offer warns on the USDT total and only for the verified paying wallet", async ({ page }) => {
   await setup(page, { signedIn: true, verifiedEthereum: true, balances: { ever: "1000", usdt: "2" } });
-  await page.locator(".sideTabs").getByRole("button", { name: "Buy EVER", exact: true }).click();
+  await setConnectedWallet(page, "evm", eth);
+  await page.locator(".bridgeForm .sideTabs").getByRole("button", { name: "Buy EVER", exact: true }).click();
   await page.getByTestId("otc-offer-ever").fill("100");
   await page.getByTestId("otc-offer-usdt").fill("11.889");
   const warning = page.getByTestId("otc-shortfall-warning");
@@ -643,8 +681,7 @@ test("a buy offer warns on the USDT total and only for the verified paying walle
   await expect(page.locator("#otc-receive")).toHaveClass(/shortfall/);
   await expect(page.locator("#otc-input")).not.toHaveClass(/shortfall/);
   await expect(warning).toHaveAttribute("data-tooltip", /Not enough USDT in your wallet — available 2 USDT/);
-  await openOfferSettings(page);
-  await page.getByTestId("otc-offer-recipient").fill(`0x${"c".repeat(40)}`);
+  await setConnectedWallet(page, "evm", trustEth);
   await expect(warning).toHaveCount(0);
 });
 
@@ -661,7 +698,8 @@ test("buying EVER checks the selected network balance and its Max fills it", asy
       networks: [{ symbol: "USDT", network: "BNB Smart Chain", amount: "2" }],
     },
   });
-  await page.locator(".sideTabs").getByRole("button", { name: "Buy EVER", exact: true }).click();
+  await setConnectedWallet(page, "evm", eth);
+  await page.locator(".bridgeForm .sideTabs").getByRole("button", { name: "Buy EVER", exact: true }).click();
   await page.getByTestId("otc-offer-ever").fill("100");
   await page.getByTestId("otc-offer-usdt").fill("300");
   await expect(page.getByTestId("otc-shortfall-warning")).toHaveCount(0);
@@ -694,6 +732,7 @@ test("an amount below the server product floor is red and explained before conne
 
 for (const [label, balances] of [["unverified", { state: "unverified" as const }], ["unavailable", { state: "unavailable" as const }], ["a failed reader", { fail: true }]] as const) test(`a balance that is ${label} warns nothing and stays out of the errors`, async ({ page }) => {
   await setup(page, { signedIn: true, balances });
+  await setConnectedWallet(page, "evm", eth);
   await fill(page);
   await expect(page.getByTestId("otc-shortfall-warning")).toHaveCount(0);
   await expect(page.locator("#otc-input")).not.toHaveClass(/shortfall/);

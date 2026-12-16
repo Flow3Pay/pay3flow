@@ -2,7 +2,7 @@
 
 `Providerfile` is the complete provider declaration format used by Pay3Flow.
 It can describe a catalog entry, a public P2P or direct-exchange JSON API, a
-spot-market ticker API, a BestChange source, a browser calculator, fee
+spot-market ticker API, a BestChange source, fee
 metadata, a frontend payment-method catalog, and trusted Rust code compiled
 into the backend.
 
@@ -26,7 +26,6 @@ generated database rows and compiled modules, never the Providerfiles.
 - [Rate-table API](#rate-table-api)
 - [Authenticated API](#authenticated-api)
 - [Spot-market adapter](#spot-market-adapter)
-- [Browser workflow](#browser-workflow)
 - [Compile-time Rust code](#compile-time-rust-code)
 - [Tests before SQL generation](#tests-before-sql-generation)
 - [Complete field reference](#complete-field-reference)
@@ -83,11 +82,11 @@ optional and can be combined as follows:
 | `[[payment_methods]]` | Bank/cash picker catalog | Can stand alone without exchange methods or operations. |
 | `[buy]`, `[sell]` | Catalog operations | At least one is required. |
 | `[fees]` | Descriptive fee metadata | Can accompany any provider type. |
-| `[adapter.p2p]` | P2P ads or direct quotes over JSON | Cannot coexist with `[workflow]`. |
+| `[adapter.p2p]` | P2P ads or direct quotes over JSON | Cannot coexist with `[workflow]` (kept for migration compatibility; see below). |
 | `[adapter.market]` | Spot bid/ask tickers over JSON | Can coexist with another adapter or workflow. |
 | `[adapter.bestchange]` | BestChange direction pages | Can coexist with other adapter sections, though normally used alone. |
 | `[adapter.papa_change]` | Papa Change public directions and rates | Intended for the Papa Change Providerfile and its compiled Rust adapter. |
-| `[workflow]` | Browser-driven calculator | Cannot coexist with `[adapter.p2p]`. |
+| `[workflow]` | Legacy browser-workflow declaration | The backend no longer executes browser workflows; the section is still parsed and validated for migration compatibility. |
 | `[code]` | Trusted Rust compiled into the backend | Independent of declarative sections. |
 | `[test]` | HTTP assertions or custom Rust tests before SQL generation | Optional; can accompany any provider type. |
 
@@ -661,111 +660,18 @@ to the provider's token or instrument API.
 
 ## Browser workflow
 
-Use `[workflow]` for a calculator that has no suitable JSON API. It requires
-Playwright, its Node driver, and a compatible Chromium executable.
+`[workflow]` remains in the Providerfile format so existing migrations and
+the checked-in example keep validating, but the backend no longer executes
+browser workflows: there is no Playwright driver or Chromium in the backend.
+A calculator without a JSON API must be covered by a declarative HTTP adapter
+or by compiled Rust code instead.
 
-```toml
-[workflow]
-source_url = "https://provider.example/"
-get_exchange = "https://provider.example/exchange"
-timeout_ms = 30000
-navigation_retries = 1
-navigation_retry_delay_ms = 1000
-asset_codes = { USDT = "Tether" }
-supported_assets = ["USDT", "BTC"]
-fiat_probe_amount = 1000
-asset_probe_amount = 1
-default_min_fiat = 1
-default_max_fiat = 1000000000
-default_available_asset = 1000000000
-is_merchant = true
-is_verified = true
-
-[workflow.buy]
-amount_mode = "fiat_probe"
-
-[[workflow.buy.steps]]
-action = "wait_for"
-selector = 'input[name="fromAmount"]'
-
-[[workflow.buy.steps]]
-action = "react_select"
-selector = 'div:has(> input[name="currencyFrom"]) > div'
-value = "{{fiat}}"
-
-[[workflow.buy.steps]]
-action = "react_select"
-selector = 'div:has(> input[name="currencyTo"]) > div'
-value = "{{asset}}"
-
-[[workflow.buy.steps]]
-action = "fill"
-selector = 'input[name="fromAmount"]'
-value = "{{amount}}"
-
-[[workflow.buy.steps]]
-action = "wait"
-milliseconds = 800
-
-[workflow.buy.fiat_amount]
-selector = 'input[name="fromAmount"]'
-property = "value"
-
-[workflow.buy.asset_amount]
-selector = 'input[name="toAmount"]'
-property = "value"
-
-[workflow.sell]
-amount_mode = "asset_probe"
-
-[[workflow.sell.steps]]
-action = "fill"
-selector = 'input[name="fromAmount"]'
-value = "{{amount}}"
-
-[[workflow.sell.steps]]
-action = "wait"
-milliseconds = 800
-
-[workflow.sell.fiat_amount]
-selector = '.fiat-result'
-property = "text"
-
-[workflow.sell.asset_amount]
-selector = 'input[name="fromAmount"]'
-property = "attribute:data-amount"
-```
-
-Workflow value templates support only `{{fiat}}`, `{{asset}}`, and
-`{{amount}}`. Prefer stable HTML attributes (`name`, `aria-label`, `role`, or
-`data-testid`) over generated CSS class names.
-
-Available actions:
-
-| Action | Required fields | Behavior |
-| --- | --- | --- |
-| `fill` | `selector`, `value` | Replace an input value. |
-| `click` | `selector` | Click a visible element. |
-| `press` | `selector`, `key` | Send a key such as `Enter`. |
-| `select_option` | `selector`, `value` | Select a native `<select>` option. |
-| `react_select` | `selector`, `value` | Open a React Select control and choose the matching option. |
-| `wait_for` | `selector` | Wait for an element to become visible. |
-| `wait` | `milliseconds` | Wait 1–30000 ms for a UI/network update. |
-| `evaluate` | `script`, optional `value` | Execute trusted JavaScript in the page. |
-
-Every configured operation needs at least one step and both result readers.
-Reader `property` defaults to `value` and accepts `value`, `text`, or
-`attribute:<name>`. Localized positive numbers with spaces and decimal commas
-are supported.
-
-`timeout_ms` defaults to 10000 and must be 250–30000. `navigation_retries`
-defaults to 0 and cannot exceed 3. `navigation_retry_delay_ms` defaults to 500
-and must be 100–5000. The three default numeric limits are required and must
-be positive; minimum cannot exceed maximum.
-
-Use `p2p_workflow_debug_screenshot` in backend configuration to save a
-screenshot when a workflow fails. Complete historical workflow patterns remain
-in `backend/providers/Providerfile.example`.
+The historical `[workflow]` step format (actions `fill`, `click`, `press`,
+`select_option`, `react_select`, `wait_for`, `wait`, `evaluate`, result
+readers, and `{{fiat}}`/`{{asset}}`/`{{amount}}` templates) is preserved in
+`backend/providers/Providerfile.example` and in the `workflow` field reference
+below; it is parsed and validated at generation time but produces no live
+quotes.
 
 ## Compile-time Rust code
 
@@ -1146,6 +1052,6 @@ cargo check --manifest-path backend/Cargo.toml
 | Direct quote with a fixed output fee | Bitcoin Center |
 | Aligned rate table | Cifra Markets |
 | Spot tickers | Binance, Bybit, Bitget, OKX, Cifra Markets, Dzengi |
-| Browser workflow template | `backend/providers/Providerfile.example` |
+| Legacy browser-workflow template (parsed/validated only; not executed) | `backend/providers/Providerfile.example` |
 | Inline Rust | CoW Swap, NEAR Intents, ID Pay |
 | External Rust | Use `source = path["adapter.rs"]`; parsing and build coverage live in `backend/providerfile.rs` |

@@ -405,9 +405,9 @@ Implemented:
   finality window, and Solana requires one exact finalized
   `transferChecked`. The backend observes transfers on the booked network.
   A non-EVM direct payment can be signed from its booked wallet without a
-  separate Ethereum login wallet. This applies when the booked payer is the
-  owner (a buy offer); a sell offer books the taker's Ethereum login wallet, so
-  a non-EVM taker payment uses the routed flow instead of direct settlement.
+  separate Ethereum login wallet. On a buy offer the owner publishes the
+  paying address. On a sell offer the taker chooses the paying network and
+  the first direct payment preparation records the taker's signing address.
 - The portfolio balance panel reads every USDT/USDC pair the provider catalog
   knows on a supported wallet network: Ethereum and every `p2p_evm_rpcs`
   network through pinned ERC-20 `balanceOf`, TRON through a solidity-node

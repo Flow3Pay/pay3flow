@@ -11,14 +11,44 @@
   import { wallets, connectWallet, disconnectFamily, restoreWallets } from "$lib/wallet-session";
   import { avatarRevision, resolveAvatarTarget, type AvatarTarget } from "$lib/avatar-profile";
   import { getAnonymousUserId } from "$lib/anonymous-user";
-import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesAppKitEvm, walletFamily, type EvmWalletChoice, type WalletFamily } from "$lib/wallet-execution";
-  import { getWalletCustody, otcEvmNetwork, setWalletCustody, type WalletCustodyPreference } from "$lib/otc/service";
+import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesAppKitEvm, walletConnectEvmAvailable, WALLETCONNECT_EVM_CONNECTOR_ID, walletFamily, type WalletFamily } from "$lib/wallet-execution";
+  import { getWalletCustody, otcEvmNetwork, otcP2pNetwork, setWalletCustody, walletNetwork, type WalletCustodyPreference } from "$lib/otc/service";
   import { mobileWalletLinks, type MobileWalletLink } from "$lib/mobile-wallet-links";
-  import { walletDialogMode, otcWalletDialog, otcWalletAutoNetwork, venueWalletMenu, openWalletDialog, closeWalletDialog } from "$lib/wallet-dialog";
+  import { walletDialogMode, otcWalletDialog, walletConnectionNetwork, venueWalletMenu, openWalletDialog, closeWalletDialog } from "$lib/wallet-dialog";
   import PickerOptionCard from "./PickerOptionCard.svelte";
   import AvatarStudio from "./AvatarStudio.svelte";
 
   const choices: { family: WalletFamily; network: string; label: string; icon: string; keywords: string }[] = [
+    { family: "evm", network: "", label: "EVM", icon: "/icons/assets/eth.png", keywords: "ETH EVM эфир этериум" },
+    { family: "everscale", network: "everscale", label: "Everscale", icon: "/icons/assets/ever.svg", keywords: "EVER эверскейл" },
+    { family: "solana", network: "solana", label: "Solana", icon: "/icons/assets/sol.png", keywords: "SOL Solana солана" },
+    { family: "ton", network: "ton", label: "TON", icon: assetIcon("ton"), keywords: "Toncoin TON telegram" },
+    { family: "tron", network: "tron", label: "TRON", icon: "/icons/assets/trx.webp", keywords: "TRX трон" },
+    { family: "aptos", network: "aptos", label: "Aptos", icon: "/icons/assets/apt.png", keywords: "APT aptos" },
+    { family: "sui", network: "sui", label: "Sui", icon: "/icons/assets/sui.png", keywords: "SUI sui" },
+    { family: "near", network: "near", label: "NEAR", icon: assetIcon("near"), keywords: "NEAR Protocol нир" },
+  ];
+  $: open = $walletDialogMode !== null;
+  $: account = $walletDialogMode === "otc" ? $otcWalletDialog : null;
+  $: if (open && $walletConnectionNetwork) void openRequestedConnection($walletConnectionNetwork);
+  let query = "";
+  $: if (!open) { query = ""; error = ""; connectorStep = null; evmStep = null; }
+  let searchInput: HTMLInputElement;
+  let busy: WalletFamily | null = null;
+  let error = "";
+  let dialog: HTMLDivElement;
+  let providerHandoff = false;
+  let anonymousUserId = "";
+  let avatarTarget: AvatarTarget | null = null;
+  let avatarStudioOpen = false;
+  let mobile = false;
+  let appLinks: MobileWalletLink[] = [];
+  type ConnectorOption = { id: string; name: string; icon?: string };
+  type ConnectorStep = { family: WalletFamily; network: string; label: string; options: ConnectorOption[] };
+  let connectorStep: ConnectorStep | null = null;
+  type NetworkStep = { networks: { family: WalletFamily; network: string; label: string; icon: string; keywords: string }[] };
+  let evmStep: NetworkStep | null = null;
+  const evmNetworkChoices: { family: WalletFamily; network: string; label: string; icon: string; keywords: string }[] = [
     { family: "evm", network: "ethereum", label: "Ethereum", icon: "/icons/assets/eth.png", keywords: "ETH EVM эфир этериум" },
     { family: "evm", network: "bnb-smart-chain", label: "BNB Smart Chain", icon: "/icons/assets/bnb.png", keywords: "BNB BSC Binance EVM" },
     { family: "evm", network: "optimism", label: "Optimism", icon: "/icons/assets/optimism.png", keywords: "OP EVM" },
@@ -31,38 +61,7 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
     { family: "evm", network: "plasma", label: "Plasma", icon: "/icons/assets/plasma.png", keywords: "EVM" },
     { family: "evm", network: "ink", label: "Ink", icon: "/icons/assets/ink.png", keywords: "Kraken EVM" },
     { family: "evm", network: "sei", label: "Sei", icon: assetIcon("sei"), keywords: "SEI EVM" },
-    { family: "near", network: "near", label: "NEAR", icon: assetIcon("near"), keywords: "NEAR Protocol нир" },
-    { family: "tron", network: "tron", label: "TRON", icon: "/icons/assets/trx.webp", keywords: "TRX трон" },
-    { family: "solana", network: "solana", label: "Solana", icon: "/icons/assets/sol.png", keywords: "SOL Solana солана" },
-    { family: "sui", network: "sui", label: "Sui", icon: "/icons/assets/sui.png", keywords: "SUI sui" },
-    { family: "aptos", network: "aptos", label: "Aptos", icon: "/icons/assets/apt.png", keywords: "APT aptos" },
-    { family: "ton", network: "ton", label: "TON", icon: assetIcon("ton"), keywords: "Toncoin TON telegram" },
-    { family: "everscale", network: "everscale", label: "Everscale", icon: "/icons/assets/ever.svg", keywords: "EVER эверскейл" },
   ];
-  $: open = $walletDialogMode !== null;
-  $: if (open && account && $otcWalletAutoNetwork) {
-    const network = $otcWalletAutoNetwork;
-    otcWalletAutoNetwork.set(null);
-    const family = walletFamily(network);
-    if (family) void selectChoice(family, network);
-  }
-  $: account = $walletDialogMode === "otc" ? $otcWalletDialog : null;
-  let query = "";
-  $: if (!open) { query = ""; error = ""; evmChoices = []; pendingEvmNetwork = ""; extraChoices = []; pendingExtraNetwork = ""; }
-  let searchInput: HTMLInputElement;
-  let busy: WalletFamily | null = null;
-  let error = "";
-  let dialog: HTMLDivElement;
-  let providerHandoff = false;
-  let anonymousUserId = "";
-  let avatarTarget: AvatarTarget | null = null;
-  let avatarStudioOpen = false;
-  let mobile = false;
-  let appLinks: MobileWalletLink[] = [];
-  let evmChoices: EvmWalletChoice[] = [];
-  let pendingEvmNetwork = "";
-  let extraChoices: EvmWalletChoice[] = [];
-  let pendingExtraNetwork = "";
   type CustodyState = { loaded: boolean; loading: boolean; saving: boolean; custodial: boolean; error?: string };
   let custodyPreferences: Record<string, CustodyState> = {};
   let custodyToken = "";
@@ -97,6 +96,18 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
     const text = `${choice.label} ${choice.network} ${choice.family} ${choice.keywords} ${$wallets[choice.family]?.address ?? ''}`.toLowerCase();
     return terms.every(term => text.includes(term));
   });
+  $: connectorResults = connectorStep
+    ? connectorStep.options.filter(option => {
+        const text = `${option.name} ${option.id}`.toLowerCase();
+        return terms.every(term => text.includes(term));
+      })
+    : [];
+  $: evmNetworkResults = evmStep
+    ? evmStep.networks.filter(choice => {
+        const text = `${choice.label} ${choice.network} ${choice.family} ${choice.keywords}`.toLowerCase();
+        return terms.every(term => text.includes(term));
+      })
+    : [];
   $: copy = (key: string, params: Record<string, string | number> = {}) => t(key, params, $locale);
   onMount(() => {
     anonymousUserId = getAnonymousUserId() ?? "";
@@ -243,9 +254,36 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
     else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
   }
 
+  function evmNeedsPicker(options: ConnectorOption[]): boolean {
+    // Open the connector step whenever an injected wallet competes with the
+    // WalletConnect route: more than one choice, or WalletConnect available
+    // alongside an installed extension. A single injected wallet with no
+    // project id connects directly; a bare WalletConnect-only list too.
+    if (options.length > 1) return true;
+    return walletConnectEvmAvailable() && options.some(option => option.id !== WALLETCONNECT_EVM_CONNECTOR_ID);
+  }
+  async function openRequestedConnection(network: string) {
+    const family = walletFamily(network);
+    if (!family) return;
+    if (family !== "evm") {
+      await selectChoice(family, network);
+      return;
+    }
+    const options = await evmWalletChoices().catch(() => []);
+    if (get(walletConnectionNetwork) === network) openConnectorStep(family, network, options);
+  }
   async function selectChoice(family: WalletFamily, network: string) {
     if (working) return;
-    evmChoices = []; pendingEvmNetwork = ""; extraChoices = []; pendingExtraNetwork = "";
+    if (family === "evm" && !network) {
+      connectorStep = null;
+      evmStep = { networks: evmNetworkChoices };
+      query = "";
+      error = "";
+      void tick().then(() => searchInput?.focus());
+      return;
+    }
+    connectorStep = null;
+    evmStep = null;
     const context = account;
     const wallet = $wallets[family];
     const login = loginChain(network);
@@ -261,6 +299,17 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
           return;
         }
       }
+      if (family === "evm" && !wallet) {
+        // The OTC callbacks connect without a connector id, which routes
+        // straight through the WalletConnect modal when a project id is
+        // configured. Open the wallet picker first so the trader can pick
+        // an installed extension instead; the step forwards the choice.
+        const options = await evmWalletChoices().catch(() => []);
+        if (evmNeedsPicker(options)) {
+          openConnectorStep(family, network, options);
+          return;
+        }
+      }
       busy = family; error = "";
       try {
         if (context.session) await context.onVerify(network);
@@ -271,16 +320,16 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
     if (family === "evm" && !wallet) {
       // Several installed extensions share one window.ethereum proxy, so let the
       // trader pick which wallet should answer before opening its prompt.
-      const choices = await evmWalletChoices().catch(() => []);
-      if (choices.length > 1) {
-        evmChoices = choices; pendingEvmNetwork = network; error = "";
+      const options = await evmWalletChoices().catch(() => []);
+      if (evmNeedsPicker(options)) {
+        openConnectorStep(family, network, options);
         return;
       }
     }
     if ((family === "solana" || family === "sui") && !wallet) {
-      const available = await extraExecutionWalletChoices(network).catch(() => []);
-      if (available.length > 1) {
-        extraChoices = available; pendingExtraNetwork = network; error = "";
+      const options = await extraExecutionWalletChoices(network).catch(() => []);
+      if (options.length > 1) {
+        openConnectorStep(family, network, options);
         return;
       }
     }
@@ -291,18 +340,56 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
     if (wallet) await disconnect(family, network);
     else await connect(family, network);
   }
+  function openConnectorStep(family: WalletFamily, network: string, options: ConnectorOption[]) {
+    const label = choices.find(choice => choice.network === network)?.label ?? evmNetworkChoices.find(choice => choice.network === network)?.label ?? network;
+    connectorStep = { family, network, label, options };
+    evmStep = null;
+    query = "";
+    error = "";
+    void tick().then(() => searchInput?.focus());
+  }
+  function leaveConnectorStep() {
+    connectorStep = null;
+    query = "";
+    void tick().then(() => searchInput?.focus());
+  }
   async function connect(family: WalletFamily, network: string, connectorId?: string) {
     if (busy) return;
+    const requested = get(walletConnectionNetwork) === network;
     busy = family;
     error = "";
-    evmChoices = [];
-    extraChoices = [];
-    // Selector UIs mount outside our dialog. Let them receive focus and input
-    // while keeping the underlying application locked until they return.
-    providerHandoff = family === "near" || family === "ton" || (family === "evm" && usesAppKitEvm());
-    try { await connectWallet(network, connectorId); }
+    if (requested && (family === "near" || family === "ton" || connectorId === WALLETCONNECT_EVM_CONNECTOR_ID)) {
+      providerHandoff = true;
+    }
+    const hadConnectorStep = Boolean(connectorStep);
+    try {
+      const context = account;
+      const login = loginChain(network);
+      if (context && connectorId !== undefined && family === "evm"
+        && ((context.session && (context.proofChains.includes(network) || (login && context.chains.includes(login))))
+          || (!context.session && login && context.enabled && context.chains.includes(login)))) {
+        // OTC picker selection: verify/sign-in with the chosen connector so
+        // the bare AppKit (WalletConnect) route is never forced.
+        if (context.session) await context.onVerify(network, connectorId);
+        else if (login) await context.onConnect(login, connectorId);
+        else await connectWallet(network, connectorId);
+        if (!hadConnectorStep) return;
+      } else {
+        const target = requested && network === "ethereum" ? walletNetwork(network, otcP2pNetwork()) : network;
+        await connectWallet(target, connectorId);
+      }
+      if (requested && get(walletConnectionNetwork) === network) closeWalletDialog();
+    }
     catch (cause) { error = cause instanceof Error ? copy(cause.message) : copy("Wallet connection failed"); }
-    finally { busy = null; providerHandoff = false; void focusChoice(network); }
+    finally {
+      busy = null;
+      providerHandoff = false;
+      void focusChoice(network);
+    }
+    // Drop the step only when the connection succeeded; keep it if it failed so the user can retry.
+    if (hadConnectorStep && !error) {
+      connectorStep = null;
+    }
   }
   async function disconnect(family: WalletFamily, network: string) {
     if (busy) return;
@@ -340,16 +427,61 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
 {/if}
 {#if open}
   <div class="walletBackdrop" class:handoff aria-hidden={handoff ? "true" : undefined} use:portal transition:fade={{ duration: motionDuration }} role="presentation" on:mousedown={(event) => { if (event.target === event.currentTarget) closeWalletDialog(); }}>
-    <div class="walletConnections" class:dragging id="wallet-connections" bind:this={dialog} role="dialog" aria-modal="true" aria-label={copy("Wallet connections")} transition:fly={{ y: 8, duration: motionDuration }}>
+    <div class="walletConnections" class:dragging id="wallet-connections" bind:this={dialog} role="dialog" aria-modal="true" aria-label={copy(connectorStep ? "Connector selection" : "Wallet connections")} transition:fly={{ y: 8, duration: motionDuration }}>
       <button type="button" class="sheetHandle" tabindex="-1" aria-label={copy("Close wallet dialog")} on:pointerdown={startSheetDrag} on:pointermove={moveSheetDrag} on:pointerup={endSheetDrag} on:pointercancel={cancelSheetDrag} on:click={(event) => { if (event.detail === 0 || dragDistance === 0) closeWalletDialog(); }}><span aria-hidden="true"></span></button>
       <div class="walletHeading">
-        <label class="walletSearch"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="1.7" /><path d="m20 20-4-4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" /></svg><input type="search" bind:this={searchInput} bind:value={query} disabled={working} placeholder={copy("Search networks or currencies")} aria-label={copy("Search wallets")} aria-controls="wallet-search-results" autocomplete="off" spellcheck="false" on:input={() => error = ""} /></label>
+        {#if connectorStep}
+          <button class="backButton" type="button" disabled={working} aria-label={copy("Back to networks")} on:click={leaveConnectorStep}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M15 5l-7 7 7 7" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /></svg></button>
+        {:else if evmStep}
+          <button class="backButton" type="button" disabled={working} aria-label={copy("Back to networks")} on:click={() => { evmStep = null; query = ""; void tick().then(() => searchInput?.focus()); }}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M15 5l-7 7 7 7" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /></svg></button>
+        {/if}
+        <label class="walletSearch"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="1.7" /><path d="m20 20-4-4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" /></svg><input type="search" bind:this={searchInput} bind:value={query} disabled={working} placeholder={connectorStep ? copy("Search wallets") : copy("Search networks or currencies")} aria-label={copy("Search wallets")} aria-controls="wallet-search-results" autocomplete="off" spellcheck="false" on:input={() => error = ""} /></label>
         {#if query}<button class="clearSearch" type="button" disabled={working} aria-label={copy("Clear wallet search")} on:click={clearSearch}>×</button>{/if}
         <button class="closeButton" type="button" aria-label={copy("Close wallet dialog")} on:click={() => closeWalletDialog()}><kbd>esc</kbd><svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m7 7 10 10m0-10L7 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" /></svg></button>
       </div>
       <div class="resultPanel">
         <div class="walletList" id="wallet-search-results">
           <section class="section">
+            {#if connectorStep}
+              {@const step = connectorStep}
+              <h3 class="stepTitle">{copy("Choose a wallet for {network}", { network: step.label })}</h3>
+              {#each connectorResults as option (option.id)}
+                <PickerOptionCard
+                  role="button"
+                  name={option.name}
+                  iconUrl={option.icon}
+                  initials={option.name.slice(0, 2).toUpperCase()}
+                  disabled={working}
+                  ariaLabel={copy("Connect with {wallet}", { wallet: option.name })}
+                  onSelect={() => connect(step.family, step.network, option.id)}
+                />
+              {/each}
+              {#if !connectorResults.length}<div class="emptySearch" role="status"><strong>{copy("No wallets found")}</strong><span>{copy("Try a different search.")}</span></div>{/if}
+            {:else if evmStep}
+              <h3 class="stepTitle">{copy("Choose an EVM network")}</h3>
+              {#each evmNetworkResults as choice (choice.network)}
+                {@const wallet = $wallets[choice.family]}
+                {@const activeEvmNetwork = wallet?.family === "evm" && wallet.chainId === walletChainId(choice.network)}
+                {@const action = busy === choice.family ? copy("Connecting…") : wallet && choice.family === "evm" ? activeEvmNetwork ? copy("Connected") : copy("Switch network") : copy("Connect")}
+                {@const address = wallet?.address}
+                <div class="walletChoice" data-family={choice.family} data-network={choice.network} aria-busy={busy === choice.family}>
+                  <PickerOptionCard
+                    role="button"
+                    name={choice.label}
+                    iconUrl={choice.icon}
+                    initials={choice.label.slice(0, 2).toUpperCase()}
+                    selected={!!wallet}
+                    category={action}
+                    meta={address && address.length > 20 ? `${address.slice(0, 7)}…${address.slice(-6)}` : address}
+                    metaTitle={address}
+                    disabled={working}
+                    ariaLabel={wallet && choice.family === "evm" ? activeEvmNetwork ? copy("Connected") : copy("Switch wallet to {network}", { network: choice.label }) : copy("Connect {network} wallet", { network: choice.label })}
+                    onSelect={() => selectChoice(choice.family, choice.network)}
+                  />
+                </div>
+              {/each}
+              {#if !evmNetworkResults.length}<div class="emptySearch" role="status"><strong>{copy("No wallets found")}</strong><span>{copy("Try a different search.")}</span></div>{/if}
+            {:else}
             {#each visibleChoices as choice (choice.network)}
               {@const wallet = $wallets[choice.family]}
               {@const login = loginChain(choice.network)}
@@ -363,7 +495,7 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
                       {@const activeEvmNetwork = wallet?.family === "evm" && wallet.chainId === walletChainId(choice.network)}
               {@const disconnectable = !!wallet && (choice.family === "evm" ? activeEvmNetwork : (!otcChain || verified || !canVerify))}
               {@const verificationAction = !!(canVerify && account?.session && (!proof || (wallet && !verified)))}
-              {@const action = busy === choice.family ? copy("Connecting…") : verificationAction ? copy("Verify") : wallet && choice.family === "evm" ? activeEvmNetwork ? copy("Connected") : copy("Switch network") : disconnectable && selected ? copy("Disconnect") : copy("Connect")}
+              {@const action = busy === choice.family ? copy("Connecting…") : !choice.network ? copy("Select network") : verificationAction ? copy("Verify") : wallet && choice.family === "evm" ? activeEvmNetwork ? copy("Connected") : copy("Switch network") : disconnectable && selected ? copy("Disconnect") : copy("Connect")}
               {@const address = wallet?.address}
               {@const preference = address ? custodyPreferences[custodyKey(choice.network, address)] : undefined}
               <div class="walletChoice" data-family={choice.family} data-network={choice.network} aria-busy={busy === choice.family}>
@@ -384,7 +516,7 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
                   meta={address && address.length > 20 ? `${address.slice(0, 7)}…${address.slice(-6)}` : address}
                   metaTitle={address}
                   disabled={working}
-                  ariaLabel={verificationAction ? copy("Verify {network} wallet", { network: choice.label }) : wallet && choice.family === "evm" ? activeEvmNetwork ? copy("Connected") : copy("Switch wallet to {network}", { network: choice.label }) : disconnectable && selected ? copy("Disconnect {network} wallet", { network: choice.label }) : busy === choice.family ? copy("Connecting…") : copy("Connect {network} wallet", { network: choice.label })}
+                  ariaLabel={!choice.network ? copy("Select EVM network") : verificationAction ? copy("Verify {network} wallet", { network: choice.label }) : wallet && choice.family === "evm" ? activeEvmNetwork ? copy("Connected") : copy("Switch wallet to {network}", { network: choice.label }) : disconnectable && selected ? copy("Disconnect {network} wallet", { network: choice.label }) : busy === choice.family ? copy("Connecting…") : copy("Connect {network} wallet", { network: choice.label })}
                   trailing={disconnectAction}
                   onSelect={() => selectChoice(choice.family, choice.network)}
                 />
@@ -413,40 +545,13 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
                     <p class="custodyError" role="alert">{copy("Could not save custody preference.")} {preference.error}</p>
                   {/if}
                 {/if}
-                {#if pendingEvmNetwork === choice.network && evmChoices.length}
-                  <div class="evmWallets" role="group" aria-label={copy("Choose a browser wallet")}>
-                    <p class="evmWalletsHint">{copy("Choose a browser wallet")}</p>
-                    {#each evmChoices as walletChoice (walletChoice.id)}
-                      <button type="button" class="evmWallet" disabled={working} on:click={() => connect("evm", choice.network, walletChoice.id)}>
-                        {#if walletChoice.icon}
-                          <img src={walletChoice.icon} width="22" height="22" alt="" aria-hidden="true" />
-                        {:else}
-                          <span class="evmWalletBadge" aria-hidden="true">{walletChoice.name.slice(0, 1).toUpperCase()}</span>
-                        {/if}
-                        <span>{walletChoice.name}</span>
-                      </button>
-                    {/each}
-                    <button type="button" class="evmCancel" disabled={working} on:click={() => { evmChoices = []; pendingEvmNetwork = ""; }}>{copy("Back")}</button>
-                  </div>
-                {/if}
-                {#if pendingExtraNetwork === choice.network && extraChoices.length}
-                  <div class="evmWallets" role="group" aria-label={copy("Choose a compatible wallet")}>
-                    <p class="evmWalletsHint">{copy("Choose a compatible wallet")}</p>
-                    {#each extraChoices as walletChoice (walletChoice.id)}
-                      <button type="button" class="evmWallet" disabled={working} on:click={() => connect(choice.family, choice.network, walletChoice.id)}>
-                        <span class="evmWalletBadge" aria-hidden="true">{walletChoice.name.slice(0, 1).toUpperCase()}</span>
-                        <span>{walletChoice.name}</span>
-                      </button>
-                    {/each}
-                    <button type="button" class="evmCancel" disabled={working} on:click={() => { extraChoices = []; pendingExtraNetwork = ""; }}>{copy("Back")}</button>
-                  </div>
-                {/if}
                 {#if account && login && !canVerify}<p class="verificationStatus">{copy("OTC verification is unavailable for this network.")}</p>{/if}
               </div>
             {/each}
             {#if !visibleChoices.length}<div class="emptySearch" role="status"><strong>{copy("No wallets found")}</strong><span>{copy("Try a different search.")}</span></div>{/if}
+            {/if}
           </section>
-          {#if mobile && !$wallets.evm}
+          {#if mobile && !$wallets.evm && !evmStep && (!connectorStep || ($walletConnectionNetwork && connectorStep.family === "evm"))}
             <section class="mobileWallets" aria-label={copy("Mobile wallet apps")}>
               <h3>{copy("Open Pay3Flow in a wallet app")}</h3>
               <p>{copy("Choose your wallet app. Pay3Flow will reopen inside its browser, where the wallet can connect directly.")}</p>
@@ -459,7 +564,7 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
           {/if}
           {#if error || account?.error}<p role="alert">{error || account?.error}</p>{/if}
           {#if account?.progress}<p class="walletStatus" role="status">{copy(account.progress)}</p>{/if}
-          {#if account?.session}<button class="accountAction" type="button" disabled={account.disconnectDisabled || !!account.progress || Boolean(busy)} on:click={account.onDisconnect}>{copy("Disconnect")}</button>{/if}
+          <!-- Hidden: individual wallet cards already expose disconnect; <button class="accountAction" type="button" disabled={account.disconnectDisabled || !!account.progress || Boolean(busy)} on:click={account.onDisconnect}>{copy("Disconnect")}</button> -->
           {#if account?.requestingQuote}
             {#if account.quoteStatus}<p class="walletStatus" id="otc-quote-status" data-testid="otc-quote-status">{account.quoteStatus}</p>{/if}
             <button class="quoteAction" type="button" disabled={working || !account.quoteReady} aria-describedby={account.quoteStatus ? "otc-quote-status" : undefined} on:click={account.onRequest}>{copy("Request exact quote")}</button>
@@ -509,6 +614,8 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
   .walletSearch input::placeholder { color: var(--color-text-faint); opacity: 1; }
   .walletSearch input::-webkit-search-cancel-button { display: none; }
   .clearSearch { display: grid; place-items: center; flex: 0 0 32px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--color-text-faint); font-size: 22px; }
+  .backButton { display: grid; place-items: center; flex: 0 0 40px; min-height: 44px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--color-text-soft); }
+  .backButton:hover { background: var(--color-panel-soft); }
   .titleBar { display: flex; align-items: center; gap: 8px; justify-content: space-between; padding: 10px 16px 2px; }
   h2 { min-width: 0; overflow-wrap: anywhere; margin: 0; font-size: 11px; font-weight: 500; color: var(--color-text-soft); }
   .closeButton { display: grid; place-items: center; flex: 0 0 44px; min-height: 44px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--color-text-faint); }
@@ -518,12 +625,7 @@ import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesA
   .resultPanel { display: flex; flex-direction: column; min-height: 0; overflow: hidden; flex: 1; }
   .walletList { min-height: 0; max-height: min(480px, calc(88dvh - 106px)); overflow-y: auto; overscroll-behavior: contain; padding: 4px 8px 12px; scrollbar-gutter: stable; }
   .section { padding: 0 0 8px; }
-  .evmWallets { display: grid; gap: 6px; margin: 0 8px 8px; padding: 10px; border: 1px solid var(--color-border); border-radius: 10px; background: var(--color-panel-soft); }
-  .evmWalletsHint { margin: 0 0 2px; font-size: 12px; font-weight: 600; color: var(--color-text-soft); }
-  .evmWallet { display: flex; width: 100%; align-items: center; gap: 8px; padding: 0 12px; font-size: 13px; text-align: left; }
-  .evmWallet img { width: 22px; height: 22px; flex: 0 0 auto; border-radius: 6px; object-fit: contain; }
-  .evmWalletBadge { display: grid; width: 22px; height: 22px; flex: 0 0 auto; place-items: center; border-radius: 6px; background: var(--color-accent-soft); font-size: 11px; font-weight: 700; }
-  .evmCancel { width: 100%; font-size: 12px; }
+  .stepTitle { margin: 0; padding: 8px 12px 4px; color: var(--color-text-soft); font-size: 12px; font-weight: 600; }
   .mobileWallets { margin: 8px; padding: 12px; border: 1px solid var(--color-border); border-radius: 10px; background: var(--color-panel-soft); }
   .mobileWallets h3 { margin: 0 0 5px; font-size: 13px; }
   .mobileWallets p { padding: 0; color: var(--color-text-soft); }

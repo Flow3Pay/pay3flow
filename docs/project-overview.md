@@ -232,8 +232,7 @@ curl -fsS http://localhost:8080/health
 Open <http://localhost:3000>. The API is available at
 <http://localhost:8080>.
 
-The backend image includes Chromium and the Playwright driver for providers
-that use browser workflows; Whitebird itself uses its anonymous quote API. The
+The backend image does not bundle a browser driver; Whitebird itself uses its anonymous quote API. The
 compose file also contains the older `fmatch` stack; that stack needs a
 separate `fmatch/` checkout. Production direct-exchanger discovery can use
 Lefine's Fmatch actor, while P2P advertisements are queried live from each
@@ -404,8 +403,7 @@ and interoperability details.
 
 ### Backend
 
-Requirements: Rust 1.97+, PostgreSQL 16, Redis 7, Chromium, and a Playwright
-driver when workflow-based sources are enabled.
+Requirements: Rust 1.97+, PostgreSQL 16, and Redis 7.
 
 ```bash
 cargo test --manifest-path backend/Cargo.toml

@@ -512,6 +512,91 @@ test("NEAR token deposit preserves precision, memo and redirect execution identi
   expect(args).toEqual({ receiver_id: "deposit.near", amount: "12345678", memo: "swap-memo" });
 });
 
+for (const registered of [false, true]) test(`NEAR custody payment uses one signature when the recipient is ${registered ? "already registered" : "unregistered"}`, async ({ page }) => {
+  await wallets(page);
+  const methods: string[] = [];
+  const storageMinimum = "1250000000000000000000";
+  await page.route("https://rpc.mainnet.near.org/", route => {
+    const query = route.request().postDataJSON().params;
+    methods.push(query.method_name);
+    expect(query.account_id).toBe("usdt.tether-token.near");
+    const args = JSON.parse(Buffer.from(query.args_base64, "base64").toString("utf8"));
+    let response: object | null;
+    if (query.method_name === "storage_balance_of") {
+      expect(args).toEqual({ account_id: "deposit.near" });
+      response = registered ? { total: storageMinimum, available: "0" } : null;
+    } else {
+      expect(query.method_name).toBe("storage_balance_bounds");
+      expect(args).toEqual({});
+      response = { min: storageMinimum, max: storageMinimum };
+    }
+    return route.fulfill({ json: { result: { result: [...new TextEncoder().encode(JSON.stringify(response))] } } });
+  });
+  const result = await page.evaluate(async ({ path, transferPath }) => {
+    const { nearWallet } = await import(/* @vite-ignore */ path);
+    const { executeOtcTransfer } = await import(/* @vite-ignore */ transferPath);
+    const reference = await executeOtcTransfer({
+      family: "near", to: "deposit.near", contract: "usdt.tether-token.near", amount: "12345678",
+    }, await nearWallet());
+    const transactions = (window as any).walletCalls.map((call: any) => ({
+      receiverId: call.receiverId,
+      actions: call.actions.map((action: any) => ({
+        method: action.functionCall.methodName,
+        args: JSON.parse(new TextDecoder().decode(action.functionCall.args)),
+        deposit: action.functionCall.deposit.toString(),
+      })),
+    }));
+    return { reference, transactions };
+  }, { path: harnessPath, transferPath: "/src/lib/wallet-execution.ts" });
+  expect(methods).toEqual(registered ? ["storage_balance_of"] : ["storage_balance_of", "storage_balance_bounds"]);
+  expect(result).toEqual({
+    reference: "7".repeat(44),
+    transactions: [{
+      receiverId: "usdt.tether-token.near",
+      actions: [
+        ...(registered ? [] : [{
+          method: "storage_deposit", args: { account_id: "deposit.near", registration_only: true }, deposit: storageMinimum,
+        }]),
+        { method: "ft_transfer", args: { receiver_id: "deposit.near", amount: "12345678" }, deposit: "1" },
+      ],
+    }],
+  });
+});
+
+test("NEAR custody payment recovers a redirected hash after the reference POST fails", async ({ page }) => {
+  await wallets(page);
+  const id = "00000000-0000-4000-8000-000000000777";
+  const reference = "7".repeat(44);
+  let submissions = 0;
+  await page.route(`**/api/otc/p2p/attempts/${id}/reference`, route => {
+    expect(route.request().postDataJSON()).toEqual({ reference });
+    submissions += 1;
+    return submissions === 1
+      ? route.fulfill({ status: 503, json: { error: "Try again" } })
+      : route.fulfill({ json: { tracked: true } });
+  });
+  const result = await page.evaluate(async ({ path, id, reference }) => {
+    const { recoverNearOtcReference } = await import(/* @vite-ignore */ path);
+    const attempts = [{ id, state: "prepared", instructions: { call: { family: "near" } } }];
+    const callback = new URL(window.location.href);
+    callback.searchParams.set("pay3flow_execution", id);
+    callback.searchParams.set("transactionHashes", reference);
+    history.replaceState(history.state, "", callback);
+    sessionStorage.setItem("pay3flow.otc.near-redirect", id);
+    const first = await recoverNearOtcReference("fixture-token", attempts).catch(() => false);
+    const retry = await recoverNearOtcReference("fixture-token", attempts);
+    const finished = await recoverNearOtcReference("fixture-token", attempts);
+    return {
+      first, retry, finished,
+      saved: sessionStorage.getItem(`pay3flow.otc.reference.${id}`),
+      callbackRemaining: new URL(window.location.href).searchParams.has("transactionHashes"),
+      signatures: (window as any).walletCalls.length,
+    };
+  }, { path: "/src/lib/otc/service.ts", id, reference });
+  expect(result).toEqual({ first: false, retry: true, finished: false, saved: reference, callbackRemaining: false, signatures: 0 });
+  expect(submissions).toBe(2);
+});
+
 for (const symbol of ["ETH", "USDT"]) test(`Ethereum ${symbol} sends through the connected wallet`, async ({ page }) => {
   await wallets(page);
   const value = execution("near-intents", "ethereum", symbol, "ethereum");

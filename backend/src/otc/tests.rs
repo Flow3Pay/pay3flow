@@ -13,6 +13,316 @@ use uuid::Uuid;
 fn config() -> Config {
     Config { enabled:true, demo:true, origin:"https://app.example".into(), relay_origin:"https://relay.example".into(),matcher_actor:"https://relay.example/actors/matcher".into(),desk_actor:"https://relay.example/actors/desk".into(),desk_name:"Fixture desk".into(),ever_resource:"https://assets.example/native-ever-everscale-42".into(),usdt_resource:"https://assets.example/usdt-ethereum-1-dac17f958d2ee523a2206206994597c13d831ec7".into(),ever_wallet:format!("0:{}","a".repeat(64)),usdt_wallet:format!("0x{}","a".repeat(40)),ever_gas_reserve:"1".into(),eth_gas_reserve:"0.01".into(),min_usdt:"1".into(),max_usdt:"100000".into(),quote_seconds:120,payment_seconds:300,payout_seconds:600,staffed_utc_start:0,staffed_utc_end:24,support_owner:"support".into(),incident_owner:"engineer".into(),incident_backup:"backup".into(),refund_policy:"Return verified payment to the booked proved customer wallet after original payout is resolved.".into(),net_delivery_policy:"Verify exact balance increase; quoted receiving allowance covers recipient transaction cost.".into(),..Config::default() }
 }
+
+fn rpc_test_service() -> Service {
+    Service {
+        pool: crate::db::build_pool_for_tests(),
+        cfg: Arc::new(config()),
+        secrets: crate::core::crypto::SecretBox::new("fixture-key"),
+        secrets_key: Arc::from("fixture-key"),
+        jwt: crate::core::jwt::Jwt::new("fixture-jwt"),
+        http: reqwest::Client::new(),
+        near_intents: None,
+        telegram: None,
+        chat_rate: Default::default(),
+    }
+}
+
+fn fixture_intents(endpoint: &str) -> crate::route_engine::NearIntentsProvider {
+    use crate::route_engine::{NearIntentsProvider, NearToken};
+
+    let provider = NearIntentsProvider::new(endpoint, None).unwrap();
+    let mut tokens: Vec<_> = [("USDT", super::config::USDT), ("USDC", super::config::USDC)]
+        .into_iter()
+        .map(|(symbol, contract)| NearToken {
+            asset_id: format!("nep141:eth-{contract}.omft.near"),
+            blockchain: "eth".into(),
+            symbol: symbol.into(),
+            decimals: Some(6),
+            contract_address: Some(contract.into()),
+        })
+        .collect();
+    tokens.push(NearToken {
+        asset_id: "nep141:usdt.tether-token.near".into(),
+        blockchain: "near".into(),
+        symbol: "USDT".into(),
+        decimals: Some(6),
+        contract_address: Some("usdt.tether-token.near".into()),
+    });
+    provider.set_supported_tokens(tokens);
+    provider
+}
+
+#[tokio::test]
+async fn ton_treasury_uses_the_wallet_method_and_confirms_the_stored_boc() {
+    use super::temp_wallet::{ton, Chain, WalletMaterial};
+    use axum::{
+        extract::Path,
+        http::StatusCode,
+        routing::{get, post},
+        Json, Router,
+    };
+    use base64::Engine;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let material = WalletMaterial::from_raw(Chain::Ton, &[3; 32]).unwrap();
+    let owner = material.address().unwrap();
+    let recipient = format!("0:{}", "a".repeat(64));
+    let internal_hash = "b".repeat(64);
+    let signed = material
+        .sign_ton_transfer(&ton::TonTransfer {
+            to: recipient.clone(),
+            amount: 500_000_000,
+            jetton_wallet: None,
+            seqno: 37,
+            now: Utc::now().timestamp() as u32,
+            comment: None,
+        })
+        .unwrap();
+    let reference = ton::message_hash(&signed).unwrap();
+    let body_hash = ton::message_body_hash(&signed).unwrap();
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&signed);
+    let account = super::chain::ton::canonical_address(&owner).unwrap();
+    let timestamp = Utc::now().timestamp() - 301;
+    let outbound = json!({"destination": recipient, "hash": internal_hash});
+    let inbound = json!({"hash": internal_hash, "bounce": false, "bounced": false});
+    let tonapi_tx = json!({
+        "account": {"address": account}, "utime": timestamp,
+        "success": true, "aborted": false, "in_msg": {"hash": reference}, "out_msgs": [outbound],
+    });
+    let toncenter_tx = json!({
+        "account": account, "now": timestamp, "description": {"aborted": false},
+        "in_msg": {"message_content": {"hash": body_hash}}, "out_msgs": [outbound],
+    });
+    let tonapi_credit = json!({
+        "account": {"address": recipient}, "utime": timestamp, "in_msg": inbound,
+        "success": false, "aborted": true, "credit_phase": {"credit": 500_000_000},
+    });
+    let toncenter_credit = json!({
+        "account": recipient, "now": timestamp, "in_msg": inbound,
+        "description": {"aborted": true, "credit_ph": {"credit": "500000000"}},
+    });
+    let indexed = Arc::new(AtomicBool::new(false));
+    let toncenter_indexed = indexed.clone();
+    let tonapi_hash = internal_hash.clone();
+    let expected_owner = account.clone();
+    let app = Router::new()
+        .route(
+            "/v2/blockchain/accounts/:owner/methods/seqno",
+            get(move |Path(address): Path<String>| {
+                let owner = expected_owner.clone();
+                async move {
+                    assert_eq!(address, owner);
+                    Json(json!({"success": true, "decoded": {"seqno": 37}}))
+                }
+            }),
+        )
+        .route(
+            "/v2/blockchain/message",
+            post(move |Json(body): Json<Value>| {
+                let encoded = encoded.clone();
+                async move {
+                    assert_eq!(body["boc"], encoded);
+                    StatusCode::OK
+                }
+            }),
+        )
+        .route(
+            "/v2/blockchain/accounts/:owner/transactions",
+            get(move || {
+                let tx = tonapi_tx.clone();
+                async move { Json(json!({"transactions": [tx]})) }
+            }),
+        )
+        .route(
+            "/v2/blockchain/messages/:hash/transaction",
+            get(move |Path(hash): Path<String>| {
+                let credit = tonapi_credit.clone();
+                let matched = hash == tonapi_hash;
+                async move { matched.then_some(Json(credit)).ok_or(StatusCode::NOT_FOUND) }
+            }),
+        )
+        .route(
+            "/toncenter/api/v3/runGetMethod",
+            post(|Json(body): Json<Value>| async move {
+                assert_eq!(body["method"], "seqno");
+                Json(json!({"exit_code": 0, "stack": [{"type": "num", "value": "0x24"}]}))
+            }),
+        )
+        .route(
+            "/toncenter/api/v3/transactionsByMessage",
+            get(
+                move |axum::extract::Query(query): axum::extract::Query<
+                    std::collections::HashMap<String, String>,
+                >| {
+                    let tx = toncenter_tx.clone();
+                    let body_hash = body_hash.clone();
+                    let credit = toncenter_credit.clone();
+                    let indexed = toncenter_indexed.load(Ordering::Relaxed);
+                    let internal_hash = internal_hash.clone();
+                    async move {
+                        assert_eq!(query["direction"], "in");
+                        let transactions = if query
+                            .get("body_hash")
+                            .is_some_and(|hash| hash == &body_hash)
+                        {
+                            vec![tx]
+                        } else if indexed && query.get("msg_hash") == Some(&internal_hash) {
+                            vec![credit]
+                        } else {
+                            Vec::new()
+                        };
+                        Json(json!({"transactions": transactions}))
+                    }
+                },
+            ),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let endpoints = [base.clone(), format!("{base}/toncenter")];
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let service = rpc_test_service();
+    assert_eq!(service.ton_seqno(&endpoints, &account).await.unwrap(), 37);
+    service.ton_send_boc(&endpoints, &signed).await.unwrap();
+    for (available, confirmation) in [(false, None), (true, Some(true))] {
+        indexed.store(available, Ordering::Relaxed);
+        assert_eq!(
+            service
+                .ton_message_confirmed(
+                    &endpoints,
+                    &reference,
+                    &account,
+                    Some(&signed),
+                    Some(&recipient)
+                )
+                .await
+                .unwrap(),
+            confirmation
+        );
+    }
+    task.abort();
+}
+
+#[tokio::test]
+async fn solana_requires_two_finalized_heights_past_expiry_before_checking_history() {
+    use axum::{extract::Path, routing::post, Json, Router};
+    use std::sync::{Arc, Mutex};
+
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let received_calls = calls.clone();
+    let app = Router::new().route(
+        "/:height/:landed",
+        post(
+            move |Path((height, landed)): Path<(u64, bool)>, Json(request): Json<Value>| {
+                let calls = received_calls.clone();
+                async move {
+                    let method = request["method"].as_str().unwrap();
+                    calls.lock().unwrap().push((height, method.to_string()));
+                    let result = match method {
+                        "getBlockHeight" => {
+                            assert_eq!(request["params"][0]["commitment"], "finalized");
+                            json!(height)
+                        }
+                        "getSignatureStatuses" => {
+                            assert_eq!(request["params"][0][0], "stored-signature");
+                            assert_eq!(request["params"][1]["searchTransactionHistory"], true);
+                            let status = if landed {
+                                json!({"confirmationStatus": "finalized", "err": null})
+                            } else {
+                                Value::Null
+                            };
+                            json!({"value": [status]})
+                        }
+                        _ => panic!("unexpected Solana RPC method {method}"),
+                    };
+                    Json(json!({"result": result}))
+                }
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let service = rpc_test_service();
+    for (second, expired) in [
+        ("100/false", false),
+        ("101/true", false),
+        ("102/false", true),
+    ] {
+        let endpoints = [format!("{base}/101/false"), format!("{base}/{second}")];
+        assert_eq!(
+            service
+                .solana_transaction_expired(&endpoints, "stored-signature", 100)
+                .await
+                .unwrap(),
+            expired
+        );
+    }
+    let calls = calls.lock().unwrap();
+    assert!(!calls
+        .iter()
+        .any(|(height, method)| *height == 100 && method == "getSignatureStatuses"));
+    for pair in calls
+        .windows(2)
+        .filter(|pair| pair[1].1 == "getSignatureStatuses")
+    {
+        assert_eq!(pair[0], (pair[1].0, "getBlockHeight".into()));
+    }
+    task.abort();
+}
+
+#[tokio::test]
+async fn evm_fee_estimates_tolerate_independent_rpc_heads() {
+    use axum::{extract::Path, routing::post, Json, Router};
+    let app = Router::new().route(
+        "/:node",
+        post(|Path(node): Path<usize>, Json(request): Json<Value>| async move {
+            let value = match request["method"].as_str().unwrap() {
+                "eth_getBlockByNumber" => json!({"number": format!("0x{node:x}"), "baseFeePerGas": format!("0x{:x}", node as u64 * 100_000_000_000)}),
+                "eth_maxPriorityFeePerGas" => json!(format!("0x{:x}", node * 2)),
+                "eth_estimateGas" => json!(format!("0x{:x}", node * 21_000)),
+                "eth_chainId" | "eth_getTransactionCount" => json!("0x1"),
+                _ => panic!("unexpected RPC call {request}"),
+            };
+            Json(json!({"jsonrpc": "2.0", "id": request["id"], "result": value}))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let service = rpc_test_service();
+    let net = super::chain::EvmNet {
+        rpcs: vec![format!("{base}/1"), format!("{base}/2")],
+        chain_id: 1,
+        usdt: service.cfg.usdt_wallet.clone(),
+    };
+    assert_eq!(service.evm_base_fee(&net).await.unwrap(), 200_000_000_000);
+    assert_eq!(service.evm_max_priority_fee(&net).await.unwrap(), 4);
+    assert_eq!(
+        service
+            .evm_estimate_gas(&net, &net.usdt, &net.usdt, &[], 0)
+            .await
+            .unwrap(),
+        42_000
+    );
+    let material =
+        super::temp_wallet::WalletMaterial::generate(super::temp_wallet::Chain::Ethereum).unwrap();
+    let (signed, gas_cost) = service
+        .evm_sign_temp_token_transfer(
+            &material,
+            &net,
+            &net.usdt,
+            &format!("0x{}", "f".repeat(40)),
+            1_000_000,
+        )
+        .await
+        .unwrap();
+    assert!(!signed.is_empty());
+    assert_eq!(gas_cost, 52_500 * 400_000_000_004);
+    assert!(gas_cost > amount::units(&service.cfg.temp_gas_reserve, 18).unwrap());
+    task.abort();
+}
+
 pub(super) fn terms(direction: Direction) -> Terms {
     let cfg = config();
     let now = Utc::now();
@@ -360,31 +670,7 @@ pub(super) async fn fixture() -> (Service, tokio::task::JoinHandle<()>, String) 
     let pool = crate::db::build_pool(&format!("{url}{sep}options=-csearch_path%3D{schema}"))
         .await
         .unwrap();
-    pool.get()
-        .await
-        .unwrap()
-        .batch_execute(&format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
-            include_str!("../../migrations/otc.sql"),
-            include_str!("../../migrations/otc_wallet_custody.sql"),
-            include_str!("../../migrations/otc_escrow.sql"),
-            include_str!("../../migrations/otc_public_offers.sql"),
-            include_str!("../../migrations/otc_p2p.sql"),
-            include_str!("../../migrations/otc_p2p_fees.sql"),
-            include_str!("../../migrations/otc_p2p_fee_basis.sql"),
-            include_str!("../../migrations/otc_p2p_fee_payer.sql"),
-            include_str!("../../migrations/otc_p2p_fee_collection.sql"),
-            include_str!("../../migrations/otc_p2p_evm_networks.sql"),
-            include_str!("../../migrations/otc_p2p_ui.sql"),
-            include_str!("../../migrations/otc_p2p_chat.sql"),
-            include_str!("../../migrations/otc_temp_wallets.sql"),
-            include_str!("../../migrations/otc_temp_treasury.sql"),
-            include_str!("../../migrations/otc_temp_settlements.sql"),
-            include_str!("../../migrations/otc_temp_ever.sql"),
-            include_str!("../../migrations/otc_temp_gas_topup.sql")
-        ))
-        .await
-        .unwrap();
+    crate::db::apply_schema(&pool).await.unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let mut cfg = config();
@@ -393,6 +679,8 @@ pub(super) async fn fixture() -> (Service, tokio::task::JoinHandle<()>, String) 
     cfg.desk_actor = format!("{base}/actors/desk");
     cfg.matcher_actor = format!("{base}/actors/matcher");
     cfg.ethereum_rpc = vec![base.clone(), base.clone()];
+    cfg.fee_recipients
+        .insert("ethereum".into(), format!("0x{}", "f".repeat(40)));
     let proposals = json!({"orderedItems":[protocol::listing(&format!("{}/listings/buy",cfg.desk_actor),Direction::Buy,&cfg),protocol::listing(&format!("{}/listings/sell",cfg.desk_actor),Direction::Sell,&cfg)]});
     let app = axum::Router::new()
         .route(
@@ -424,7 +712,7 @@ pub(super) async fn fixture() -> (Service, tokio::task::JoinHandle<()>, String) 
         secrets_key: Arc::from("fixture-key"),
         jwt: crate::core::jwt::Jwt::new("fixture-jwt"),
         http: reqwest::Client::new(),
-        near_intents: None,
+        near_intents: Some(fixture_intents(&base)),
         telegram: None,
         chat_rate: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
     };
@@ -807,7 +1095,7 @@ async fn monitoring_zero_traffic_stale_data_and_fee_accounting() {
     assert!(metrics.contains("pay3flow_otc_custody_gas_funding"));
     assert!(metrics.contains("pay3flow_otc_custody_stalled_settlements"));
     assert!(metrics.contains(
-        "pay3flow_otc_custody_stalled_settlements{environment=\"demo\",desk=\"onboarded\"} 0"
+        "pay3flow_otc_custody_stalled_settlements{environment=\"live\",desk=\"onboarded\"} 0"
     ));
     assert!(!metrics.contains(&actor));
     assert!(!metrics.contains("0xaaaa"));
@@ -956,6 +1244,38 @@ async fn wallet_custody_preferences_are_defaulted_and_owner_scoped() {
         .unwrap();
     assert_eq!(disabled["custodial"], false);
     assert_eq!(disabled["created_at"], saved["created_at"]);
+
+    let client = service.pool.get().await.unwrap();
+    // Acceptance reads the frozen preference by (network, address); a missing
+    // row means direct delivery, so this must track the stored value.
+    assert!(
+        !super::repo::custody::custodial_for(&client, network, &address)
+            .await
+            .unwrap()
+    );
+    service
+        .set_wallet_custody(
+            &actor,
+            super::custody::SetWalletCustodyRequest {
+                network: network.into(),
+                address: address.clone(),
+                custodial: true,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        super::repo::custody::custodial_for(&client, network, &address)
+            .await
+            .unwrap()
+    );
+    assert!(!super::repo::custody::custodial_for(
+        &client,
+        network,
+        &format!("0x{}", "cd".repeat(20))
+    )
+    .await
+    .unwrap());
 
     cleanup(service, task).await;
 }
@@ -1163,31 +1483,7 @@ async fn p2p_fixture() -> (Service, tokio::task::JoinHandle<()>, String, String)
     let pool = crate::db::build_pool(&format!("{url}{sep}options=-csearch_path%3D{schema}"))
         .await
         .unwrap();
-    pool.get()
-        .await
-        .unwrap()
-        .batch_execute(&format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
-            include_str!("../../migrations/otc.sql"),
-            include_str!("../../migrations/otc_wallet_custody.sql"),
-            include_str!("../../migrations/otc_escrow.sql"),
-            include_str!("../../migrations/otc_public_offers.sql"),
-            include_str!("../../migrations/otc_p2p.sql"),
-            include_str!("../../migrations/otc_p2p_fees.sql"),
-            include_str!("../../migrations/otc_p2p_fee_basis.sql"),
-            include_str!("../../migrations/otc_p2p_fee_payer.sql"),
-            include_str!("../../migrations/otc_p2p_fee_collection.sql"),
-            include_str!("../../migrations/otc_p2p_evm_networks.sql"),
-            include_str!("../../migrations/otc_p2p_ui.sql"),
-            include_str!("../../migrations/otc_p2p_chat.sql"),
-            include_str!("../../migrations/otc_temp_wallets.sql"),
-            include_str!("../../migrations/otc_temp_treasury.sql"),
-            include_str!("../../migrations/otc_temp_settlements.sql"),
-            include_str!("../../migrations/otc_temp_ever.sql"),
-            include_str!("../../migrations/otc_temp_gas_topup.sql")
-        ))
-        .await
-        .unwrap();
+    crate::db::apply_schema(&pool).await.unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let mut cfg = config();
@@ -1199,6 +1495,8 @@ async fn p2p_fixture() -> (Service, tokio::task::JoinHandle<()>, String, String)
     cfg.public_offers_enabled = true;
     cfg.p2p_enabled = true;
     cfg.everwallet_code_hashes = vec![super::everwallet::CODE_HASH.to_string()];
+    cfg.fee_recipients
+        .insert("ethereum".into(), format!("0x{}", "f".repeat(40)));
     let app = axum::Router::new().route(
         "/",
         axum::routing::post(|axum::Json(body): axum::Json<Value>| async move {
@@ -1221,7 +1519,7 @@ async fn p2p_fixture() -> (Service, tokio::task::JoinHandle<()>, String, String)
         secrets_key: Arc::from("fixture-key"),
         jwt: crate::core::jwt::Jwt::new("fixture-jwt"),
         http: reqwest::Client::new(),
-        near_intents: None,
+        near_intents: Some(fixture_intents(&base)),
         telegram: None,
         chat_rate: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
     };
@@ -1428,11 +1726,22 @@ async fn p2p_sell_offer_accepts_an_ever_destination_without_a_verified_wallet() 
 #[ignore = "requires OTC_TEST_DATABASE_URL; run cargo test otc::tests -- --include-ignored"]
 async fn p2p_buy_offer_flips_which_side_pays_usdt() {
     let (service, task, owner, taker) = p2p_fixture().await;
+    service
+        .pool
+        .get()
+        .await
+        .unwrap()
+        .execute(
+            "DELETE FROM otc_wallets WHERE actor=$1 AND chain='ethereum'",
+            &[&taker],
+        )
+        .await
+        .unwrap();
     let offer_id = published_offer(&service, &owner, Direction::Buy).await;
     // The taker of a buy offer names where they receive the stablecoin.
     let mut destination = acceptance();
     destination.stablecoin_network = Some("near".into());
-    destination.stablecoin_asset_id = Some("near-usdt".into());
+    destination.stablecoin_asset_id = Some("nep141:usdt.tether-token.near".into());
     destination.stablecoin_address = Some("taker.near".into());
     let deal = service
         .accept_offer(&taker, offer_id, "accept", destination)
@@ -1447,9 +1756,15 @@ async fn p2p_buy_offer_flips_which_side_pays_usdt() {
     );
     assert_eq!(deal["terms"]["usdt_payee"], json!("taker.near"));
     assert_eq!(deal["terms"]["stablecoin_network"], json!("near"));
-    assert_eq!(deal["terms"]["stablecoin_asset_id"], json!("near-usdt"));
+    assert_eq!(
+        deal["terms"]["stablecoin_asset_id"],
+        json!("nep141:usdt.tether-token.near")
+    );
     assert_eq!(deal["terms"]["payer_network"], json!("ethereum"));
-    assert_eq!(deal["terms"]["payer_asset_id"], Value::Null);
+    assert_eq!(
+        deal["terms"]["payer_asset_id"],
+        json!(format!("nep141:eth-{}.omft.near", super::config::USDT))
+    );
     assert_eq!(
         deal["terms"]["ever_payer"],
         json!(format!("0:{}", "d".repeat(64)))
@@ -1476,16 +1791,132 @@ async fn p2p_buy_offer_flips_which_side_pays_usdt() {
         matches!(error, super::error::Error::Conflict(_)),
         "{error:?}"
     );
-    // Without a receiving destination a buy offer cannot be accepted.
-    let another = published_offer(&service, &owner, Direction::Buy).await;
-    let error = service
-        .accept_offer(&taker, another, "missing-destination", acceptance())
+    // The owner pays from Ethereum while the taker receives on NEAR. Attach
+    // the reserved source wallet as the custody allocator does in production.
+    let escrow = format!("0x{}", "f".repeat(40));
+    let mut terms = deal["terms"].clone();
+    terms["temp_wallet"] = json!({
+        "chain": "ethereum",
+        "address": escrow,
+        "token": super::config::USDT,
+    });
+    service
+        .pool
+        .get()
         .await
-        .expect_err("a buy acceptance needs the taker's receiving address");
+        .unwrap()
+        .execute(
+            "UPDATE otc_p2p_trades SET body=$2 WHERE id=$1",
+            &[&id, &terms],
+        )
+        .await
+        .unwrap();
+    let payment = service
+        .p2p_prepare(&owner, id, "pay", "payment")
+        .await
+        .unwrap();
+    let instructions = &payment["attempt"]["instructions"];
+    assert_eq!(instructions["leg"]["sender"], deal["terms"]["usdt_payer"]);
+    assert_eq!(instructions["leg"]["recipient"], json!(escrow));
+    assert_eq!(instructions["call"]["chain_id"], json!(1));
+    assert_eq!(instructions["call"]["to"], json!(super::config::USDT));
+    // An explicit NEAR destination needs a NEAR address. Older clients that
+    // omit the destination still use the taker's verified Ethereum wallet.
+    let another = published_offer(&service, &owner, Direction::Buy).await;
+    let missing_address = super::p2p::AcceptOfferRequest {
+        stablecoin_network: Some("near".into()),
+        stablecoin_asset_id: Some("nep141:usdt.tether-token.near".into()),
+        ..acceptance()
+    };
+    let error = service
+        .accept_offer(&taker, another, "missing-near-address", missing_address)
+        .await
+        .expect_err("a NEAR destination needs a NEAR receiving address");
     assert!(
         matches!(&error, super::error::Error::Invalid(message) if message.contains("receiving")),
         "{error:?}"
     );
+    assert!(matches!(
+        service
+            .accept_offer(&taker, another, "default-destination", acceptance())
+            .await,
+        Err(super::error::Error::VerificationRequired("ethereum"))
+    ));
+    let taker_eth = format!("0x{}", "d".repeat(40));
+    service
+        .pool
+        .get()
+        .await
+        .unwrap()
+        .execute(
+            "INSERT INTO otc_wallets VALUES($1,'ethereum',$2,now())",
+            &[&taker, &taker_eth],
+        )
+        .await
+        .unwrap();
+    let defaulted = service
+        .accept_offer(&taker, another, "default-destination", acceptance())
+        .await
+        .unwrap();
+    assert_eq!(defaulted["terms"]["stablecoin_network"], json!("ethereum"));
+    assert_eq!(
+        defaulted["terms"]["usdt_payee"],
+        json!(format!("0x{}", "d".repeat(40)))
+    );
+    cleanup(service, task).await;
+}
+
+#[tokio::test]
+#[ignore = "requires OTC_TEST_DATABASE_URL; run cargo test otc::tests -- --include-ignored"]
+async fn p2p_buy_offer_can_settle_on_its_booked_near_network_without_an_ethereum_route() {
+    let (mut service, task, owner, taker) = p2p_fixture().await;
+    let cfg = Arc::make_mut(&mut service.cfg);
+    cfg.fee_recipients.insert("near".into(), "fees.near".into());
+    cfg.p2p_chain_rpcs.insert(
+        "near".into(),
+        vec!["http://127.0.0.1:1".into(), "http://127.0.0.1:2".into()],
+    );
+    let provider = service.near_intents.as_ref().unwrap();
+    let near_tokens = provider
+        .supported_tokens()
+        .await
+        .into_iter()
+        .filter(|token| token.blockchain == "near")
+        .collect();
+    provider.set_supported_tokens(near_tokens);
+    let asset_id = "nep141:usdt.tether-token.near";
+    let offer = service
+        .post_public_offer(
+            &owner,
+            "offer",
+            super::public_offers::PublicOfferDraft {
+                stablecoin_network: "near".into(),
+                stablecoin_asset_id: Some(asset_id.into()),
+                ..draft(Direction::Buy, "owner.near")
+            },
+        )
+        .await
+        .unwrap();
+    let deal = service
+        .accept_offer(
+            &taker,
+            deal_id(&offer).await,
+            "accept",
+            super::p2p::AcceptOfferRequest {
+                stablecoin_network: Some("near".into()),
+                stablecoin_asset_id: Some(asset_id.into()),
+                stablecoin_address: Some("taker.near".into()),
+                ..acceptance()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(deal["terms"]["payer_network"], "near");
+    assert_eq!(deal["terms"]["payer_asset_id"], asset_id);
+    assert_eq!(deal["terms"]["usdt_payer"], "owner.near");
+    assert_eq!(deal["terms"]["stablecoin_network"], "near");
+    assert_eq!(deal["terms"]["usdt_payee"], "taker.near");
+    assert_eq!(deal["terms"]["intents_delivery"], Value::Null);
     cleanup(service, task).await;
 }
 
@@ -1505,7 +1936,7 @@ async fn p2p_prepare_builds_the_payment_handoff_and_blocks_duplicates() {
         .unwrap();
     let instructions = &prepared["attempt"]["instructions"];
     assert_eq!(prepared["attempt"]["state"], json!("prepared"));
-    assert_eq!(instructions["leg"]["transfer_amount"], json!("29100000"));
+    assert_eq!(instructions["leg"]["transfer_amount"], json!("30000000"));
     assert_eq!(instructions["leg"]["chain"], json!("ethereum"));
     assert_eq!(instructions["call"]["chain_id"], json!(1));
     assert_eq!(instructions["call"]["nonce"], json!("0x3"));
@@ -1539,6 +1970,122 @@ async fn p2p_prepare_builds_the_payment_handoff_and_blocks_duplicates() {
     ));
     let visible = service.p2p_trades(&taker).await.unwrap();
     assert_eq!(visible["deals"][0]["attempts"].as_array().unwrap().len(), 1);
+    cleanup(service, task).await;
+}
+
+#[tokio::test]
+#[ignore = "requires OTC_TEST_DATABASE_URL; run cargo test otc::tests -- --include-ignored"]
+async fn a_sell_order_binds_the_connected_wallet_before_preparing_a_custody_deposit() {
+    let (mut service, task, owner, taker) = p2p_fixture().await;
+    service
+        .pool
+        .get()
+        .await
+        .unwrap()
+        .execute(
+            "DELETE FROM otc_wallets WHERE actor=$1 AND chain='ethereum'",
+            &[&taker],
+        )
+        .await
+        .unwrap();
+    for (network, sender, escrow, token, another_wallet) in [
+        (
+            "near",
+            "payer.near".to_string(),
+            "custody.near".to_string(),
+            "usdt.tether-token.near".to_string(),
+            "another.near".to_string(),
+        ),
+        (
+            "solana",
+            bs58::encode([1; 32]).into_string(),
+            bs58::encode([2; 32]).into_string(),
+            bs58::encode([3; 32]).into_string(),
+            bs58::encode([4; 32]).into_string(),
+        ),
+        (
+            "ton",
+            format!("0:{}", "1".repeat(64)),
+            format!("0:{}", "2".repeat(64)),
+            format!("0:{}", "3".repeat(64)),
+            format!("0:{}", "4".repeat(64)),
+        ),
+    ] {
+        Arc::make_mut(&mut service.cfg).p2p_chain_rpcs.insert(
+            network.into(),
+            vec!["http://127.0.0.1:1".into(), "http://127.0.0.1:2".into()],
+        );
+        let offer_id = published_offer(&service, &owner, Direction::Sell).await;
+        let destination = super::p2p::AcceptOfferRequest {
+            payment_source: Some(format!("USDT@{network}")),
+            payment_source_asset_id: Some(format!("nep141:{token}")),
+            ..acceptance()
+        };
+        let deal = service
+            .accept_offer(&taker, offer_id, network, destination)
+            .await
+            .unwrap();
+        assert_eq!(deal["terms"]["usdt_payer"], Value::Null);
+        assert_eq!(deal["terms"]["payer_network"], json!(network));
+        let id = deal_id(&deal).await;
+        let mut terms = deal["terms"].clone();
+        terms["temp_wallet"] = json!({"chain": network, "address": escrow, "token": token});
+        service
+            .pool
+            .get()
+            .await
+            .unwrap()
+            .execute(
+                "UPDATE otc_p2p_trades SET body=$2 WHERE id=$1",
+                &[&id, &terms],
+            )
+            .await
+            .unwrap();
+
+        let payment = |address: &str| super::p2p::DealPrepareRequest {
+            source_address: Some(address.to_string()),
+            .."payment".into()
+        };
+        assert!(matches!(
+            service
+                .p2p_prepare(&owner, id, "pay", payment(&sender))
+                .await,
+            Err(super::error::Error::Unauthorized)
+        ));
+        assert!(service
+            .p2p_prepare(&taker, id, "pay", "payment")
+            .await
+            .is_err());
+        let quote = super::p2p::DealPrepareRequest {
+            source_address: Some(sender.clone()),
+            source_asset: Some(format!("USDT@{network}")),
+            .."near-intents".into()
+        };
+        assert!(matches!(
+            service.p2p_prepare(&taker, id, "quote", quote).await,
+            Err(super::error::Error::Conflict(message)) if message.contains("booked temporary wallet")
+        ));
+        let prepared = service
+            .p2p_prepare(&taker, id, "pay", payment(&sender))
+            .await
+            .unwrap();
+        let leg = &prepared["attempt"]["instructions"]["leg"];
+        assert_eq!(leg["chain"], json!(network));
+        assert_eq!(leg["sender"], json!(sender));
+        assert_eq!(leg["recipient"], json!(escrow));
+        assert_eq!(prepared["terms"]["usdt_payer"], json!(sender));
+        assert_eq!(
+            service
+                .p2p_prepare(&taker, id, "pay", payment(&sender))
+                .await
+                .unwrap()["attempt"],
+            prepared["attempt"],
+        );
+        assert!(matches!(
+            service.p2p_prepare(&taker, id, "another-key", payment(&another_wallet)).await,
+            Err(super::error::Error::Conflict(message)) if message.contains("differs from the booked payer")
+        ));
+    }
     cleanup(service, task).await;
 }
 
@@ -1733,11 +2280,14 @@ async fn p2p_payment_verification_accrues_the_service_fee_once() {
         .unwrap();
     let id = deal_id(&deal).await;
     // The deal freezes the policy, so a later offer edit cannot change it.
-    assert_eq!(deal["fee_policy"]["version"], json!("p2p-3pct-usdt-v1"));
+    assert_eq!(deal["fee_policy"]["version"], json!("p2p-3pct-usdt-v2"));
     assert_eq!(deal["fee_policy"]["rate"], json!("0.03"));
     assert_eq!(deal["fee_policy"]["basis_units"], json!("30000000"));
-    assert_eq!(deal["fee_policy"]["fee_units"], json!("900000"));
+    assert_eq!(deal["fee_policy"]["service_fee_units"], json!("900000"));
+    assert_eq!(deal["fee_policy"]["connection_fee_units"], json!("500000"));
+    assert_eq!(deal["fee_policy"]["fee_units"], json!("1400000"));
     assert_eq!(deal["fee_policy"]["net_units"], json!("30000000"));
+    assert_eq!(deal["fee_policy"]["gross_units"], json!("31400000"));
     assert_eq!(deal["fee_accrued"], json!(false));
     assert_eq!(deal["fee_policy"]["asset"], json!("USDT"));
     assert_eq!(deal["fee_policy"]["payer"], json!("stablecoin_sender"));
@@ -1792,10 +2342,10 @@ async fn p2p_payment_verification_accrues_the_service_fee_once() {
         .await
         .unwrap();
     assert_eq!(row.get::<_, String>(0), "30000000");
-    assert_eq!(row.get::<_, String>(1), "900000");
-    assert_eq!(row.get::<_, String>(2), "29100000");
+    assert_eq!(row.get::<_, String>(1), "1400000");
+    assert_eq!(row.get::<_, String>(2), "30000000");
     assert_eq!(row.get::<_, String>(3), "0.03");
-    assert_eq!(row.get::<_, String>(4), "p2p-3pct-usdt-v1");
+    assert_eq!(row.get::<_, String>(4), "p2p-3pct-usdt-v2");
     assert_eq!(row.get::<_, String>(5), "accrued");
     assert_eq!(row.get::<_, String>(6), "USDT");
     assert_eq!(row.get::<_, String>(7), "USDC");
@@ -1858,15 +2408,15 @@ async fn p2p_publication_rejects_a_testnet_even_when_the_desk_keeps_mainnet() {
 #[tokio::test]
 #[ignore = "requires OTC_TEST_DATABASE_URL; run cargo test otc::tests -- --include-ignored"]
 async fn stalled_custody_and_failed_gas_funding_page_the_operator() {
-    let (service, task, _) = fixture().await;
+    let (mut service, task, _) = fixture().await;
     let client = service.pool.get().await.unwrap();
     let offer = Uuid::new_v4();
     let trade = Uuid::new_v4();
     let wallet = Uuid::new_v4();
     client
         .batch_execute(&format!(
-            "INSERT INTO otc_public_offers(id,actor,seller_ever,body,idempotency_key)
-             VALUES('{offer}','seller','0:{}','{{}}','custody-offer');
+            "INSERT INTO otc_public_offers(id,actor,seller_ever,body,idempotency_key,state)
+             VALUES('{offer}','seller','0:{}','{{}}','custody-offer','taken');
              INSERT INTO otc_p2p_trades(id,offer_id,owner_actor,taker_actor,body,state,idempotency_key,pay_by)
              VALUES('{trade}','{offer}','seller','buyer','{{}}','delivery_pending','custody-trade',now()+interval '1 hour');
              INSERT INTO otc_temp_wallets(id,trade_id,role,chain,address,derivation_index,salt,key_ciphertext)
@@ -1885,20 +2435,189 @@ async fn stalled_custody_and_failed_gas_funding_page_the_operator() {
         format!("custody:{trade}"),
         format!("custody-gas:{trade}:usd"),
     ] {
-        let severity: String = client
+        let incident = client
             .query_one(
-                "SELECT severity FROM otc_incidents WHERE incident_key=$1",
+                "SELECT severity,trade_id,evidence FROM otc_incidents WHERE incident_key=$1",
                 &[&key],
             )
             .await
-            .unwrap()
-            .get(0);
-        assert_eq!(severity, "P1", "{key}");
+            .unwrap();
+        assert_eq!(incident.get::<_, String>(0), "P1", "{key}");
+        assert_eq!(incident.get::<_, Option<Uuid>>(1), None);
+        assert_eq!(incident.get::<_, Value>(2)["p2p_trade_id"], json!(trade));
     }
+    // A restart after a successful send can clear only the matching envelope.
+    // The next operation may need a fresh shortfall after spending that gas.
+    use super::repo::temp_wallets as wallets;
+    let address = format!("0x{}", "b".repeat(40));
+    let sender = format!("0x{}", "d".repeat(40));
+    client
+        .execute("DELETE FROM otc_temp_gas WHERE trade_id=$1", &[&trade])
+        .await
+        .unwrap();
+    assert!(wallets::claim_gas(&client, &trade, "usd", &address)
+        .await
+        .unwrap());
+    assert!(wallets::set_gas_signed(
+        &client,
+        &trade,
+        "usd",
+        "first",
+        &[1, 2, 3],
+        "ethereum",
+        &sender,
+    )
+    .await
+    .unwrap());
+    assert!(wallets::pending_treasury_send(&client, "ethereum")
+        .await
+        .unwrap());
+    assert!(!wallets::claim_gas(&client, &trade, "usd", &address)
+        .await
+        .unwrap());
+    wallets::complete_gas(&client, &trade, "usd", "different")
+        .await
+        .unwrap();
+    let stored = wallets::gas_to_reconcile(&client)
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(stored.trade_id, trade);
+    assert_eq!(stored.chain.as_deref(), Some("ethereum"));
+    assert_eq!(stored.sender.as_deref(), Some(sender.as_str()));
+    assert_eq!(stored.reference.as_deref(), Some("first"));
+    assert_eq!(stored.signed.as_deref(), Some(&[1, 2, 3][..]));
+    client
+        .execute(
+            "UPDATE otc_temp_gas SET submitted_at=now()-interval '31 minutes' WHERE trade_id=$1",
+            &[&trade],
+        )
+        .await
+        .unwrap();
+    assert!(
+        wallets::gas_to_reconcile(&client)
+            .await
+            .unwrap()
+            .pop()
+            .unwrap()
+            .overdue
+    );
+    assert_eq!(
+        super::repo::workers::failed_gas_funding(&client)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    Arc::make_mut(&mut service.cfg).p2p_ethereum_rpc =
+        vec![format!("{endpoint}/first"), format!("{endpoint}/second")];
+    let rpc = tokio::spawn(async move {
+        let app = axum::Router::new().route(
+            "/:node",
+            axum::routing::post(|axum::Json(body): axum::Json<Value>| async move {
+                let result = match body["method"].as_str().unwrap() {
+                    "eth_getTransactionReceipt" => {
+                        assert_eq!(body["params"], json!(["first"]));
+                        json!({
+                            "transactionHash": "first", "blockHash": "block",
+                            "blockNumber": "0x10", "status": "0x1",
+                        })
+                    }
+                    "eth_getBlockByNumber" => {
+                        assert_eq!(body["params"], json!(["finalized", false]));
+                        json!({"number": "0x11"})
+                    }
+                    _ => panic!("unexpected RPC call {body}"),
+                };
+                axum::Json(json!({"jsonrpc": "2.0", "id": body["id"], "result": result}))
+            }),
+        );
+        axum::serve(listener, app).await.unwrap();
+    });
+    service.reconcile_submitted_gas().await.unwrap();
+    rpc.abort();
+    assert_eq!(
+        wallets::gas_funding_state(&client, &trade, "usd")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("pending")
+    );
+    assert!(wallets::gas_to_reconcile(&client).await.unwrap().is_empty());
+    assert!(!wallets::pending_treasury_send(&client, "ethereum")
+        .await
+        .unwrap());
+    assert!(wallets::claim_gas(&client, &trade, "usd", &address)
+        .await
+        .unwrap());
+    assert!(wallets::set_gas_signed(
+        &client,
+        &trade,
+        "usd",
+        "second",
+        &[4, 5],
+        "ethereum",
+        &sender,
+    )
+    .await
+    .unwrap());
+
+    // Intents deposits keep their original memo, quote and signature through
+    // output retries. The durable delivery step can complete independently.
+    wallets::set_state(&client, &trade, "payout_claim", None)
+        .await
+        .unwrap();
+    wallets::set_intents_quote(
+        &client,
+        &trade,
+        "deposit",
+        "address",
+        Some("memo"),
+        "quote",
+        "23",
+        "20",
+        &[7],
+    )
+    .await
+    .unwrap();
+    assert!(wallets::claim_intents_payout(&client, &trade)
+        .await
+        .unwrap());
+    wallets::set_intents_payout_reference(&client, &trade, "output", &[8])
+        .await
+        .unwrap();
+    wallets::reset_intents_payout(&client, &trade, "output", "expired")
+        .await
+        .unwrap();
+    let row = wallets::due_settlements(&client)
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(row.reference.as_deref(), Some("deposit"));
+    assert_eq!(row.deposit_reference.as_deref(), Some("deposit"));
+    assert_eq!(row.deposit_memo.as_deref(), Some("memo"));
+    assert_eq!(row.payout_signed_transaction.as_deref(), Some(&[7][..]));
+    assert_eq!(row.output_signed_transaction, None);
+    wallets::mark_payout_confirmed(&client, &row).await.unwrap();
+    super::repo::p2p::finish_trade(&client, &trade)
+        .await
+        .unwrap();
+    assert_eq!(trade_state(&service, trade).await, "completed");
+    let offer_state: String = client
+        .query_one("SELECT state FROM otc_public_offers WHERE id=$1", &[&offer])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(offer_state, "settled");
+
     // Resolving the deal stops the page while the terminal rows stay for audit.
     client
         .execute(
-            "UPDATE otc_p2p_trades SET state='completed' WHERE id=$1",
+            "UPDATE otc_temp_settlements SET state='stalled' WHERE trade_id=$1",
             &[&trade],
         )
         .await

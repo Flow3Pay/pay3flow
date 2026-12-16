@@ -21,7 +21,7 @@ const CONFIRM_OWNER: &str = "UPDATE otc_p2p_trades SET owner_confirmed_at=COALES
 const CONFIRM_TAKER: &str = "UPDATE otc_p2p_trades SET taker_confirmed_at=COALESCE(taker_confirmed_at,now()),updated_at=now() WHERE id=$1 RETURNING *";
 const ATTEMPTS_BY_TRADES: &str = "SELECT id,trade_id,kind,state,instructions,reference,temp_wallet_id,deposit_seen_at FROM otc_p2p_attempts WHERE trade_id = ANY($1) ORDER BY created_at";
 const ATTEMPT_BY_KEY: &str =
-    "SELECT id,instructions,state FROM otc_p2p_attempts WHERE trade_id=$1 AND kind=$2 AND idempotency_key=$3";
+    "SELECT id,state,instructions FROM otc_p2p_attempts WHERE trade_id=$1 AND kind=$2 AND idempotency_key=$3";
 const FEE_COLLECTED: &str = "SELECT id FROM otc_p2p_fees WHERE trade_id=$1 AND state='collected'";
 const LOCK_ACCRUED_FEE_UNITS_FIRST: &str = "SELECT fee_units::text,payer_actor,asset,precision FROM otc_p2p_fees WHERE trade_id=$1 AND state='accrued' FOR UPDATE";
 const LOCK_ACCRUED_FEE_PAYER_FIRST: &str = "SELECT payer_actor,fee_units::text,asset,precision FROM otc_p2p_fees WHERE trade_id=$1 AND state='accrued' FOR UPDATE";
@@ -61,16 +61,14 @@ const KEEP_CONFIRMING: &str = "UPDATE otc_p2p_attempts SET state='confirming',up
 /// the bare `confirming` state kept for an unreadable observer; the first
 /// sighting is pinned and survives later RPC disagreements.
 const MARK_DEPOSIT_SEEN: &str = "UPDATE otc_p2p_attempts SET state=CASE WHEN state IN ('prepared','submitted') THEN 'confirming' ELSE state END,deposit_seen_at=COALESCE(deposit_seen_at,now()),updated_at=now() WHERE id=$1";
-const STALE_TRADES: &str = "SELECT id,offer_id FROM otc_p2p_trades WHERE state='payment_pending' AND pay_by<now() AND NOT EXISTS(SELECT 1 FROM otc_p2p_attempts WHERE trade_id=otc_p2p_trades.id AND kind='payment' AND state='verified')";
-const EXPIRE_TRADE: &str =
-    "UPDATE otc_p2p_trades SET state='expired',updated_at=now() WHERE id=$1 AND state='payment_pending'";
+const STALE_TRADES: &str = "SELECT id,offer_id FROM otc_p2p_trades WHERE state='payment_pending' AND pay_by<now() AND NOT EXISTS(SELECT 1 FROM otc_p2p_attempts WHERE trade_id=otc_p2p_trades.id AND kind='payment' AND (state='verified' OR (state='confirming' AND deposit_seen_at IS NOT NULL)))";
+const EXPIRE_TRADE: &str = "UPDATE otc_p2p_trades SET state='expired',updated_at=now() WHERE id=$1 AND state='payment_pending' AND NOT EXISTS(SELECT 1 FROM otc_p2p_attempts WHERE trade_id=$1 AND kind='payment' AND (state='verified' OR (state='confirming' AND deposit_seen_at IS NOT NULL)))";
 const OVERDUE_TRADES: &str = "SELECT id FROM otc_p2p_trades WHERE state='delivery_pending' AND payout_by IS NOT NULL AND payout_by<now()";
 /// Once the seller has deposited EVER into the deal's temporary wallet, both
 /// deposits exist and the deal must be allowed to finish rather than expire and
 /// strand the seller's asset. Unfunded delivery deals still expire normally.
-const EXPIRED_DELIVERY_TRADES: &str = "SELECT id FROM otc_p2p_trades WHERE state='delivery_pending' AND created_at<=now()-interval '24 hours' AND NOT EXISTS(SELECT 1 FROM otc_p2p_attempts WHERE trade_id=otc_p2p_trades.id AND kind='payout' AND state='verified')";
-const EXPIRE_DELIVERY_TRADE: &str =
-    "UPDATE otc_p2p_trades SET state='expired',updated_at=now() WHERE id=$1 AND state='delivery_pending'";
+const EXPIRED_DELIVERY_TRADES: &str = "SELECT id FROM otc_p2p_trades WHERE state='delivery_pending' AND created_at<=now()-interval '24 hours' AND NOT EXISTS(SELECT 1 FROM otc_p2p_attempts WHERE trade_id=otc_p2p_trades.id AND kind='payout' AND (state='verified' OR (state='confirming' AND deposit_seen_at IS NOT NULL)))";
+const EXPIRE_DELIVERY_TRADE: &str = "UPDATE otc_p2p_trades SET state='expired',updated_at=now() WHERE id=$1 AND state='delivery_pending' AND NOT EXISTS(SELECT 1 FROM otc_p2p_attempts WHERE trade_id=$1 AND kind='payout' AND (state='verified' OR (state='confirming' AND deposit_seen_at IS NOT NULL)))";
 const LOCK_FEE_ATTEMPT: &str = "SELECT payer_actor,instructions,chain FROM otc_p2p_attempts WHERE id=$1 AND trade_id=$2 AND kind='fee' FOR UPDATE";
 const VERIFY_FEE_ATTEMPT: &str = "UPDATE otc_p2p_attempts SET state='verified',evidence=$2,updated_at=now() WHERE id=$1 AND kind='fee' AND state IN ('submitted','confirming','prepared')";
 const COLLECT_FEE: &str =
@@ -82,7 +80,7 @@ const ADVANCE_TRADE: &str =
 /// Finishes a deal from the EVER worker without overwriting the payout deadline.
 const COMPLETE_TRADE: &str =
     "UPDATE otc_p2p_trades SET state='completed',updated_at=now() WHERE id=$1 AND state='delivery_pending'";
-const TRADE_OFFER: &str = "SELECT offer_id FROM otc_p2p_trades WHERE id=$1";
+const FINISH_TRADE: &str = "WITH trade AS (UPDATE otc_p2p_trades SET state='completed',updated_at=now() WHERE id=$1 AND state='delivery_pending' RETURNING offer_id) UPDATE otc_public_offers SET state='settled' WHERE state='taken' AND id IN (SELECT offer_id FROM trade UNION ALL SELECT offer_id FROM otc_p2p_trades WHERE id=$1 AND state='completed')";
 const INSERT_FEE: &str = "INSERT INTO otc_p2p_fees(id,trade_id,offer_id,asset,basis_asset,precision,basis_units,fee_units,net_units,rate,version,state,payer_actor) VALUES($1,$2,$3,$4,$5,6,$6::text::numeric,$7::text::numeric,$8::text::numeric,$9::text::numeric,$10,'accrued',$11) ON CONFLICT (trade_id) DO NOTHING";
 const SETTLE_OFFER: &str =
     "UPDATE otc_public_offers SET state='settled' WHERE id=$1 AND state='taken'";
@@ -223,9 +221,9 @@ pub(crate) async fn attempt_by_key(
     id: &Uuid,
     kind: &str,
     key: &str,
-) -> Result<Option<(Uuid, Value, String)>> {
+) -> Result<Option<(Uuid, String, Value)>> {
     let row = client.query_opt(ATTEMPT_BY_KEY, &[id, &kind, &key]).await?;
-    Ok(row.map(|row| (row.get(0), row.get(1), row.get(2))))
+    Ok(row.map(|row| (row.get("id"), row.get("state"), row.get("instructions"))))
 }
 
 pub(crate) async fn fee_collected(client: &(impl GenericClient + Sync), id: &Uuid) -> Result<bool> {
@@ -553,9 +551,8 @@ pub(crate) async fn stale_trades(
     Ok(rows.iter().map(|row| (row.get(0), row.get(1))).collect())
 }
 
-pub(crate) async fn expire_trade(client: &(impl GenericClient + Sync), id: &Uuid) -> Result<()> {
-    client.execute(EXPIRE_TRADE, &[id]).await?;
-    Ok(())
+pub(crate) async fn expire_trade(client: &(impl GenericClient + Sync), id: &Uuid) -> Result<bool> {
+    Ok(client.execute(EXPIRE_TRADE, &[id]).await? == 1)
 }
 
 /// Returns ids of delivery deals that outlived the 24-hour deal lifetime.
@@ -569,9 +566,8 @@ pub(crate) async fn expired_delivery_trades(
 pub(crate) async fn expire_delivery_trade(
     client: &(impl GenericClient + Sync),
     id: &Uuid,
-) -> Result<()> {
-    client.execute(EXPIRE_DELIVERY_TRADE, &[id]).await?;
-    Ok(())
+) -> Result<bool> {
+    Ok(client.execute(EXPIRE_DELIVERY_TRADE, &[id]).await? == 1)
 }
 
 pub(crate) async fn overdue_trades(client: &(impl GenericClient + Sync)) -> Result<Vec<Uuid>> {
@@ -634,17 +630,9 @@ pub(crate) async fn complete_trade(client: &(impl GenericClient + Sync), id: &Uu
     Ok(())
 }
 
-/// Completes a funded deal and settles its public offer. Both statements are
-/// idempotent, so a retry after a partial failure is safe.
+/// Completes a funded deal and settles its public offer in the same statement.
 pub(crate) async fn finish_trade(client: &(impl GenericClient + Sync), id: &Uuid) -> Result<()> {
-    let offer_id = client
-        .query_opt(TRADE_OFFER, &[id])
-        .await?
-        .map(|row| row.get::<_, Uuid>(0));
-    complete_trade(client, id).await?;
-    if let Some(offer_id) = offer_id {
-        settle_offer(client, &offer_id).await?;
-    }
+    client.execute(FINISH_TRADE, &[id]).await?;
     Ok(())
 }
 
@@ -727,7 +715,8 @@ mod tests {
 
     #[test]
     fn a_funded_delivery_is_not_expired_before_settlement() {
-        assert!(EXPIRED_DELIVERY_TRADES.contains("kind='payout' AND state='verified'"));
+        assert!(EXPIRED_DELIVERY_TRADES.contains("kind='payout' AND (state='verified'"));
+        assert!(EXPIRED_DELIVERY_TRADES.contains("deposit_seen_at IS NOT NULL"));
         assert!(EXPIRED_DELIVERY_TRADES.contains("NOT EXISTS"));
     }
 }

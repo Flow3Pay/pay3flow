@@ -14,7 +14,7 @@ const BY_ADDRESS: &str = "SELECT id,trade_id,role,chain,address,derivation_index
 const SET_STATUS: &str = "UPDATE otc_temp_wallets SET status=$2,updated_at=now() WHERE id=$1";
 const RECYCLE: &str =
     "UPDATE otc_temp_wallets SET trade_id=NULL,status='recycled',updated_at=now() WHERE id=$1";
-const RETURN_TO_POOL: &str = "UPDATE otc_temp_wallets SET trade_id=NULL,status='active',updated_at=now() WHERE id=$1 AND status='active'";
+const RETURN_TO_POOL: &str = "WITH wallet AS (UPDATE otc_temp_wallets SET trade_id=NULL,updated_at=now() WHERE id=$1 AND trade_id=$2 AND status='active' RETURNING id) UPDATE otc_temp_settlements SET state='settled',last_error=NULL,updated_at=now() WHERE trade_id=$2 AND wallet_id IN (SELECT id FROM wallet)";
 const TREASURY: &str = "SELECT id,chain,address,derivation_index,salt,key_ciphertext,raw FROM otc_temp_wallets WHERE role='treasury' AND trade_id IS NULL AND chain=$1 AND status='active' ORDER BY created_at LIMIT 1";
 const LOCK_POOL_SLOT: &str = "SELECT id,address,derivation_index,salt,key_ciphertext FROM otc_temp_wallets WHERE trade_id IS NULL AND chain=$1 AND role IN ('usd','usd_in') AND status='active' ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED";
 const ATTACH_POOL_SLOT: &str = "UPDATE otc_temp_wallets SET trade_id=$2,role=$3,updated_at=now() WHERE id=$1 AND trade_id IS NULL AND status='active'";
@@ -24,28 +24,29 @@ const SETTLEMENT_STATE: &str = "SELECT state FROM otc_temp_settlements WHERE tra
 /// The USD payout is released only after the EVER worker has forwarded the
 /// buyer's EVER from the temporary wallet (`ever_state='paid'`). A deal with no
 /// EVER temporary wallet keeps the legacy direct flow.
-const DUE_SETTLEMENTS: &str = "SELECT s.trade_id,s.wallet_id,w.chain,w.role,w.address,w.derivation_index,w.salt,w.key_ciphertext,t.body,s.state,s.reference,s.fee_reference,s.attempts,s.deposit_address,s.deposit_memo,s.quote_id,s.source_units,s.minimum_units,s.reserve_units,s.output_signed_transaction,s.payout_signed_transaction,s.fee_signed_transaction FROM otc_temp_settlements s JOIN otc_temp_wallets w ON w.id=s.wallet_id JOIN otc_p2p_trades t ON t.id=s.trade_id WHERE t.state IN ('delivery_pending','completed') AND ((s.state='awaiting_payment' AND (s.ever_state='paid' OR NOT EXISTS(SELECT 1 FROM otc_temp_wallets ew WHERE ew.trade_id=s.trade_id AND ew.role='ever' AND ew.status='active'))) OR s.state IN ('payout_submitted','intents_submitted','intents_payout_submitted','fee_submitted') OR (s.state IN ('payout_claim','intents_payout_claim') AND s.updated_at<now()-interval '2 minutes') OR (s.state IN ('settled','fee_retained') AND t.state='delivery_pending' AND (s.ever_state='paid' OR NOT EXISTS(SELECT 1 FROM otc_temp_wallets ew WHERE ew.trade_id=s.trade_id AND ew.role='ever' AND ew.status='active')))) AND s.attempts<10 ORDER BY s.updated_at LIMIT 20";
+const DUE_SETTLEMENTS: &str = "SELECT s.trade_id,s.wallet_id,w.chain,w.role,w.address,w.derivation_index,w.salt,w.key_ciphertext,t.body,s.state,s.reference,s.fee_reference,s.attempts,s.deposit_address,s.deposit_memo,s.quote_id,s.source_units,s.minimum_units,s.reserve_units,s.output_signed_transaction,s.payout_signed_transaction,s.fee_signed_transaction,s.deposit_reference FROM otc_temp_settlements s JOIN otc_temp_wallets w ON w.id=s.wallet_id JOIN otc_p2p_trades t ON t.id=s.trade_id WHERE t.state IN ('delivery_pending','completed') AND ((s.state='awaiting_payment' AND (s.ever_state='paid' OR NOT EXISTS(SELECT 1 FROM otc_temp_wallets ew WHERE ew.trade_id=s.trade_id AND ew.role='ever' AND ew.status='active'))) OR s.state IN ('payout_submitted','intents_submitted','intents_payout_submitted','payout_confirmed','fee_submitted') OR (s.state IN ('payout_claim','intents_payout_claim') AND s.updated_at<now()-interval '2 minutes') OR (s.state IN ('settled','fee_retained') AND t.state='delivery_pending' AND (s.ever_state='paid' OR NOT EXISTS(SELECT 1 FROM otc_temp_wallets ew WHERE ew.trade_id=s.trade_id AND ew.role='ever' AND ew.status='active')))) AND s.attempts<10 ORDER BY s.last_polled_at NULLS FIRST,s.updated_at LIMIT 20";
 const CLAIM: &str = "UPDATE otc_temp_settlements SET state='payout_claim',updated_at=now() WHERE trade_id=$1 AND state='awaiting_payment'";
+const RELEASE_PAYOUT_CLAIM: &str = "UPDATE otc_temp_settlements SET state='awaiting_payment',last_error=$2,updated_at=now() WHERE trade_id=$1 AND state='payout_claim'";
 const CLAIM_INTENTS_PAYOUT: &str = "UPDATE otc_temp_settlements SET state='intents_payout_claim',updated_at=now() WHERE trade_id=$1 AND state='intents_submitted'";
 const SET_INTENTS_PAYOUT_REFERENCE: &str = "UPDATE otc_temp_settlements SET reference=$2,output_signed_transaction=$3,state='intents_payout_submitted',last_error=NULL,updated_at=now() WHERE trade_id=$1 AND state='intents_payout_claim'";
-const RESET_INTENTS_PAYOUT: &str = "UPDATE otc_temp_settlements SET reference=NULL,output_signed_transaction=NULL,state='intents_submitted',last_error=$2,updated_at=now() WHERE trade_id=$1 AND state='intents_payout_submitted'";
+const RESET_INTENTS_PAYOUT: &str = "UPDATE otc_temp_settlements SET reference=deposit_reference,output_signed_transaction=NULL,state='intents_submitted',last_error=$2,updated_at=now() WHERE trade_id=$1 AND state='intents_payout_submitted' AND reference=$3";
 /// A deal that ends without a payout returns the payer's deposit, so the
 /// temporary wallet never keeps funds nobody is settling. Only a wallet with
 /// no signed payout can be refunded: once an envelope is persisted it is
 /// `payout_submitted` and is never selected here.
-const REFUNDABLE: &str = "SELECT s.trade_id,s.wallet_id,w.chain,w.role,w.address,w.derivation_index,w.salt,w.key_ciphertext,t.body,s.state,s.reference,s.fee_reference,s.attempts,s.deposit_address,s.deposit_memo,s.quote_id,s.source_units,s.minimum_units,s.reserve_units,s.output_signed_transaction,s.payout_signed_transaction,s.fee_signed_transaction FROM otc_temp_settlements s JOIN otc_temp_wallets w ON w.id=s.wallet_id JOIN otc_p2p_trades t ON t.id=s.trade_id WHERE t.state IN ('expired','cancelled') AND (s.state='awaiting_payment' OR (s.state='refund_claim' AND s.updated_at<now()-interval '2 minutes') OR s.state='refund_submitted') AND s.ever_state IS DISTINCT FROM 'paid' AND s.attempts<10 ORDER BY s.updated_at LIMIT 20";
+const REFUNDABLE: &str = "SELECT s.trade_id,s.wallet_id,w.chain,w.role,w.address,w.derivation_index,w.salt,w.key_ciphertext,t.body,s.state,s.reference,s.fee_reference,s.attempts,s.deposit_address,s.deposit_memo,s.quote_id,s.source_units,s.minimum_units,s.reserve_units,s.output_signed_transaction,s.payout_signed_transaction,s.fee_signed_transaction,s.deposit_reference FROM otc_temp_settlements s JOIN otc_temp_wallets w ON w.id=s.wallet_id JOIN otc_p2p_trades t ON t.id=s.trade_id WHERE t.state IN ('expired','cancelled') AND (s.state='awaiting_payment' OR (s.state='refund_claim' AND s.updated_at<now()-interval '2 minutes') OR s.state='refund_submitted') AND s.ever_state IS DISTINCT FROM 'paid' AND s.attempts<10 ORDER BY s.last_polled_at NULLS FIRST,s.updated_at LIMIT 20";
 const CLAIM_REFUND: &str = "UPDATE otc_temp_settlements SET state='refund_claim',updated_at=now() WHERE trade_id=$1 AND state='awaiting_payment'";
 const SET_REFUND_REFERENCE: &str = "UPDATE otc_temp_settlements SET reference=$2,payout_signed_transaction=$3,state='refund_submitted',last_error=NULL,updated_at=now() WHERE trade_id=$1 AND state='refund_claim'";
 const SET_STATE: &str =
     "UPDATE otc_temp_settlements SET state=$2,last_error=$3,updated_at=now() WHERE trade_id=$1";
-const STALL_EXPIRED_INTENTS: &str = "UPDATE otc_temp_settlements SET state='stalled',last_error='NEAR Intents status remained pending for over two hours; operator review required',updated_at=now() WHERE trade_id=$1 AND state='intents_submitted' AND intents_started_at < now()-interval '2 hours'";
+const STALL_EXPIRED_INTENTS: &str = "UPDATE otc_temp_settlements SET state='stalled',last_error='NEAR Intents delivery remains unresolved after two hours; operator review required',updated_at=now() WHERE trade_id=$1 AND state='intents_submitted' AND intents_started_at < now()-interval '2 hours'";
 const SET_PAYOUT_REFERENCE: &str = "UPDATE otc_temp_settlements SET reference=$2,state='payout_submitted',last_error=NULL,updated_at=now() WHERE trade_id=$1 AND state IN ('awaiting_payment','payout_claim')";
-const SET_FEE_REFERENCE: &str = "UPDATE otc_temp_settlements SET fee_reference=$2,fee_signed_transaction=$3,state='fee_submitted',last_error=NULL,updated_at=now() WHERE trade_id=$1 AND state IN ('payout_submitted','intents_submitted','intents_payout_submitted')";
+const SET_FEE_REFERENCE: &str = "UPDATE otc_temp_settlements SET fee_reference=$2,fee_signed_transaction=$3,state='fee_submitted',last_error=NULL,updated_at=now() WHERE trade_id=$1 AND state='payout_confirmed'";
 /// Non-EVM payouts are signed by the deal wallet itself, so the exact envelope
 /// is stored before broadcast and replayed if the first response is lost.
 const SET_TEMP_PAYOUT_REFERENCE: &str = "UPDATE otc_temp_settlements SET reference=$2,payout_signed_transaction=$3,state='payout_submitted',last_error=NULL,updated_at=now() WHERE trade_id=$1 AND state IN ('awaiting_payment','payout_claim')";
 const SET_TREASURY_PAYMENT: &str = "UPDATE otc_temp_settlements SET reference=$2,reserve_units=$3,payout_signed_transaction=$4,state='payout_submitted',last_error=NULL,updated_at=now() WHERE trade_id=$1 AND state IN ('awaiting_payment','payout_claim')";
-const SET_INTENTS_QUOTE: &str = "UPDATE otc_temp_settlements SET reference=$2,deposit_address=$3,deposit_memo=$4,quote_id=$5,source_units=$6,minimum_units=$7,intents_started_at=now(),state='intents_submitted',last_error=NULL,updated_at=now() WHERE trade_id=$1 AND state IN ('awaiting_payment','payout_claim')";
+const SET_INTENTS_QUOTE: &str = "UPDATE otc_temp_settlements SET reference=$2,deposit_reference=$2,deposit_address=$3,deposit_memo=$4,quote_id=$5,source_units=$6,minimum_units=$7,payout_signed_transaction=$8,intents_started_at=now(),state='intents_submitted',last_error=NULL,updated_at=now() WHERE trade_id=$1 AND state='payout_claim'";
 const WALLET_SECRET_FOR_ROLE: &str = "SELECT chain,address,derivation_index,salt,key_ciphertext FROM otc_temp_wallets WHERE trade_id=$1 AND role=$2 AND status='active' LIMIT 1";
 /// A row that keeps failing stops being selected at ten attempts, so the tenth
 /// failure moves it to an explicit terminal state instead of freezing in a live
@@ -54,16 +55,31 @@ const NOTE_ERROR: &str = "UPDATE otc_temp_settlements SET attempts=attempts+1,la
 /// Gas funding claims one signer per deal wallet role. A stale claim is
 /// retried after the same two-minute window used by payouts, so a crashed
 /// worker cannot wedge a deal forever.
-const CLAIM_GAS: &str = "INSERT INTO otc_temp_gas(trade_id,role,address,state) VALUES($1,$2,$3,'claim') ON CONFLICT(trade_id,role) DO UPDATE SET state='claim',address=EXCLUDED.address,updated_at=now() WHERE otc_temp_gas.state IN ('pending','failed') OR (otc_temp_gas.state='claim' AND otc_temp_gas.updated_at<now()-interval '2 minutes')";
-/// The signed envelope is written before broadcast; a retry after an
-/// ambiguous RPC response replays exactly these bytes.
-const SET_GAS_SIGNED: &str = "UPDATE otc_temp_gas SET state='submitted',reference=$3,signed_transaction=$4,last_error=NULL,updated_at=now() WHERE trade_id=$1 AND role=$2 AND state='claim'";
-const REPLACE_GAS_SIGNED: &str = "UPDATE otc_temp_gas SET reference=$4,signed_transaction=$5,last_error=NULL,updated_at=now() WHERE trade_id=$1 AND role=$2 AND state='submitted' AND reference=$3";
-const NOTE_GAS_ERROR: &str = "UPDATE otc_temp_gas SET attempts=attempts+1,state=CASE WHEN attempts+1>=10 THEN 'failed' ELSE 'pending' END,last_error=$3,updated_at=now() WHERE trade_id=$1 AND role=$2";
-const NOTE_GAS_BROADCAST_ERROR: &str = "UPDATE otc_temp_gas SET last_error=$3,updated_at=now() WHERE trade_id=$1 AND role=$2 AND state='submitted'";
-const GAS_FUNDING: &str = "SELECT state,reference FROM otc_temp_gas WHERE trade_id=$1 AND role=$2";
-const GAS_SIGNED: &str =
-    "SELECT signed_transaction FROM otc_temp_gas WHERE trade_id=$1 AND role=$2";
+const CLAIM_GAS: &str = "INSERT INTO otc_temp_gas(trade_id,role,address,state) VALUES($1,$2,$3,'claim') ON CONFLICT(trade_id,role) DO UPDATE SET state='claim',address=EXCLUDED.address,updated_at=now() WHERE otc_temp_gas.state='pending' OR (otc_temp_gas.state='claim' AND otc_temp_gas.updated_at<now()-interval '2 minutes')";
+/// A retry after an ambiguous RPC response replays exactly these bytes.
+const SET_GAS_SIGNED: &str = "UPDATE otc_temp_gas SET state='submitted',reference=$3,signed_transaction=$4,chain=$5,sender=$6,submitted_at=now(),last_polled_at=NULL,last_error=NULL,updated_at=now() WHERE trade_id=$1 AND role=$2 AND state='claim'";
+const COMPLETE_GAS: &str = "UPDATE otc_temp_gas SET state='pending',reference=NULL,signed_transaction=NULL,submitted_at=NULL,attempts=0,last_error=NULL,updated_at=now() WHERE trade_id=$1 AND role=$2 AND state='submitted' AND reference=$3";
+const NOTE_GAS_ERROR: &str = "UPDATE otc_temp_gas SET attempts=attempts+1,state=CASE WHEN attempts+1>=10 THEN 'failed' ELSE 'pending' END,reference=NULL,signed_transaction=NULL,submitted_at=NULL,last_error=$4,updated_at=now() WHERE trade_id=$1 AND role=$2 AND ((state='claim' AND $3::text IS NULL) OR (state='submitted' AND reference=$3))";
+const NOTE_GAS_BROADCAST_ERROR: &str = "UPDATE otc_temp_gas SET last_error=$4,updated_at=now() WHERE trade_id=$1 AND role=$2 AND state='submitted' AND reference=$3";
+const GAS_FUNDING_STATE: &str = "SELECT state FROM otc_temp_gas WHERE trade_id=$1 AND role=$2";
+const PENDING_TREASURY_SEND: &str = "SELECT EXISTS(SELECT 1 FROM otc_temp_gas g WHERE g.state='submitted' AND (g.chain=$1 OR (g.chain IS NULL AND EXISTS(SELECT 1 FROM otc_temp_wallets w WHERE w.address=g.address AND w.chain=$1)))) OR EXISTS(SELECT 1 FROM otc_temp_gas_topups WHERE chain=$1 AND state='submitted')";
+// Older envelopes can recover their chain from the wallet that received the gas.
+const GAS_TO_RECONCILE: &str = "
+    WITH due AS (
+        SELECT trade_id,role FROM otc_temp_gas WHERE state='submitted'
+        ORDER BY last_polled_at NULLS FIRST,submitted_at LIMIT 20
+    ), polled AS (
+        UPDATE otc_temp_gas g SET last_polled_at=now()
+        FROM due WHERE g.trade_id=due.trade_id AND g.role=due.role RETURNING g.*
+    )
+    SELECT g.trade_id,g.role,g.reference,g.signed_transaction,g.sender,
+           COALESCE(g.submitted_at<now()-interval '30 minutes',false),
+           COALESCE(g.chain,w.chain),g.address
+    FROM polled g
+    LEFT JOIN LATERAL (
+        SELECT chain FROM otc_temp_wallets WHERE g.chain IS NULL AND address=g.address
+        ORDER BY (trade_id IS NOT DISTINCT FROM g.trade_id AND role=g.role) DESC, id LIMIT 1
+    ) w ON true";
 /// EVER is forwarded to the buyer once both deposits are verified. The USD
 /// payout then waits for `ever_state='paid'`; the buyer receives the asset
 /// before the seller's withheld stablecoin is released.
@@ -163,6 +179,7 @@ pub(crate) struct SettlementRow {
     pub output_signed_transaction: Option<Vec<u8>>,
     pub payout_signed_transaction: Option<Vec<u8>>,
     pub fee_signed_transaction: Option<Vec<u8>>,
+    pub deposit_reference: Option<String>,
 }
 
 /// One permanent platform treasury for a chain, including its gas reserve.
@@ -232,6 +249,17 @@ pub(crate) async fn claim_awaiting(
     Ok(client.execute(CLAIM, &[trade_id]).await? == 1)
 }
 
+pub(crate) async fn release_payout_claim(
+    client: &(impl GenericClient + Sync),
+    trade_id: &Uuid,
+    error: &str,
+) -> Result<()> {
+    client
+        .execute(RELEASE_PAYOUT_CLAIM, &[trade_id, &error])
+        .await?;
+    Ok(())
+}
+
 pub(crate) async fn settlement_state(
     client: &(impl GenericClient + Sync),
     trade_id: &Uuid,
@@ -266,7 +294,69 @@ fn settlement(row: &Row) -> SettlementRow {
         output_signed_transaction: row.get(19),
         payout_signed_transaction: row.get(20),
         fee_signed_transaction: row.get(21),
+        deposit_reference: row.get(22),
     }
+}
+
+/// Keep concurrent worker instances from preparing transfers from the same
+/// treasury. The transaction holds only the lock, so it can be rolled back
+/// independently of the signed envelopes already persisted by the worker.
+pub(crate) async fn lock_settlement_worker(
+    client: &deadpool_postgres::Transaction<'_>,
+) -> Result<bool> {
+    Ok(client
+        .query_one(
+            "SELECT pg_try_advisory_xact_lock(hashtextextended('otc_temp_settlement_worker',0))",
+            &[],
+        )
+        .await?
+        .get(0))
+}
+
+pub(crate) async fn pending_treasury_send(
+    client: &(impl GenericClient + Sync),
+    chain: &str,
+) -> Result<bool> {
+    Ok(client
+        .query_one(PENDING_TREASURY_SEND, &[&chain])
+        .await?
+        .get(0))
+}
+
+pub(crate) async fn mark_polled(
+    client: &(impl GenericClient + Sync),
+    trade_id: &Uuid,
+) -> Result<()> {
+    client
+        .execute(
+            "UPDATE otc_temp_settlements SET last_polled_at=now() WHERE trade_id=$1",
+            &[trade_id],
+        )
+        .await?;
+    Ok(())
+}
+
+pub(crate) async fn stall_unconfirmed(
+    client: &(impl GenericClient + Sync),
+    row: &SettlementRow,
+    reason: &str,
+) -> Result<()> {
+    client.execute(
+        "UPDATE otc_temp_settlements SET state='stalled',last_error=$3,updated_at=now() WHERE trade_id=$1 AND state=$2 AND updated_at<now()-interval '30 minutes'",
+        &[&row.trade_id, &row.state, &reason],
+    ).await?;
+    Ok(())
+}
+
+pub(crate) async fn mark_payout_confirmed(
+    client: &(impl GenericClient + Sync),
+    row: &SettlementRow,
+) -> Result<()> {
+    client.execute(
+        "UPDATE otc_temp_settlements SET state='payout_confirmed',attempts=0,last_error=NULL,updated_at=now() WHERE trade_id=$1 AND state=$2 AND reference IS NOT DISTINCT FROM $3",
+        &[&row.trade_id, &row.state, &row.reference],
+    ).await?;
+    Ok(())
 }
 
 pub(crate) async fn due_settlements(
@@ -400,8 +490,9 @@ pub(crate) async fn set_intents_quote(
     quote_id: &str,
     source_units: &str,
     minimum_units: &str,
+    signed_transaction: &[u8],
 ) -> Result<()> {
-    client
+    let updated = client
         .execute(
             SET_INTENTS_QUOTE,
             &[
@@ -412,9 +503,15 @@ pub(crate) async fn set_intents_quote(
                 &quote_id,
                 &source_units,
                 &minimum_units,
+                &signed_transaction,
             ],
         )
         .await?;
+    if updated != 1 {
+        return Err(crate::otc::error::Error::Conflict(
+            "Intents deposit claim was lost before it was persisted".into(),
+        ));
+    }
     Ok(())
 }
 
@@ -445,13 +542,38 @@ pub(crate) async fn claim_intents_payout(
     Ok(client.execute(CLAIM_INTENTS_PAYOUT, &[trade_id]).await? == 1)
 }
 
+pub(crate) async fn reset_temp_payout(
+    client: &(impl GenericClient + Sync),
+    trade_id: &Uuid,
+    reference: &str,
+) -> Result<()> {
+    client.execute(
+        "UPDATE otc_temp_settlements SET reference=NULL,payout_signed_transaction=NULL,state='awaiting_payment',updated_at=now() WHERE trade_id=$1 AND state='payout_submitted' AND reference=$2",
+        &[trade_id, &reference],
+    ).await?;
+    Ok(())
+}
+
+pub(crate) async fn reset_intents_deposit(
+    client: &(impl GenericClient + Sync),
+    trade_id: &Uuid,
+    reference: &str,
+) -> Result<()> {
+    client.execute(
+        "UPDATE otc_temp_settlements SET reference=NULL,deposit_reference=NULL,payout_signed_transaction=NULL,deposit_address=NULL,deposit_memo=NULL,quote_id=NULL,source_units=NULL,minimum_units=NULL,intents_started_at=NULL,state='awaiting_payment',updated_at=now() WHERE trade_id=$1 AND state='intents_submitted' AND deposit_reference=$2",
+        &[trade_id, &reference],
+    ).await?;
+    Ok(())
+}
+
 pub(crate) async fn reset_intents_payout(
     client: &(impl GenericClient + Sync),
     trade_id: &Uuid,
+    reference: &str,
     reason: &str,
 ) -> Result<()> {
     client
-        .execute(RESET_INTENTS_PAYOUT, &[trade_id, &reason])
+        .execute(RESET_INTENTS_PAYOUT, &[trade_id, &reason, &reference])
         .await?;
     Ok(())
 }
@@ -513,15 +635,46 @@ pub(crate) async fn claim_gas(
         == 1)
 }
 
-pub(crate) async fn gas_funding(
+pub(crate) struct SubmittedGas {
+    pub trade_id: Uuid,
+    pub role: String,
+    pub reference: Option<String>,
+    pub signed: Option<Vec<u8>>,
+    pub sender: Option<String>,
+    pub overdue: bool,
+    pub chain: Option<String>,
+    pub address: String,
+}
+
+pub(crate) async fn gas_funding_state(
     client: &(impl GenericClient + Sync),
     trade_id: &Uuid,
     role: &str,
-) -> Result<Option<(String, Option<String>)>> {
+) -> Result<Option<String>> {
     Ok(client
-        .query_opt(GAS_FUNDING, &[trade_id, &role])
+        .query_opt(GAS_FUNDING_STATE, &[trade_id, &role])
         .await?
-        .map(|row| (row.get(0), row.get(1))))
+        .map(|row| row.get(0)))
+}
+
+pub(crate) async fn gas_to_reconcile(
+    client: &(impl GenericClient + Sync),
+) -> Result<Vec<SubmittedGas>> {
+    Ok(client
+        .query(GAS_TO_RECONCILE, &[])
+        .await?
+        .into_iter()
+        .map(|row| SubmittedGas {
+            trade_id: row.get(0),
+            role: row.get(1),
+            reference: row.get(2),
+            signed: row.get(3),
+            sender: row.get(4),
+            overdue: row.get(5),
+            chain: row.get(6),
+            address: row.get(7),
+        })
+        .collect())
 }
 
 pub(crate) async fn set_gas_signed(
@@ -530,49 +683,39 @@ pub(crate) async fn set_gas_signed(
     role: &str,
     reference: &str,
     signed: &[u8],
-) -> Result<bool> {
-    Ok(client
-        .execute(SET_GAS_SIGNED, &[trade_id, &role, &reference, &signed])
-        .await?
-        == 1)
-}
-
-pub(crate) async fn replace_gas_signed(
-    client: &(impl GenericClient + Sync),
-    trade_id: &Uuid,
-    role: &str,
-    previous_reference: &str,
-    reference: &str,
-    signed: &[u8],
+    chain: &str,
+    sender: &str,
 ) -> Result<bool> {
     Ok(client
         .execute(
-            REPLACE_GAS_SIGNED,
-            &[trade_id, &role, &previous_reference, &reference, &signed],
+            SET_GAS_SIGNED,
+            &[trade_id, &role, &reference, &signed, &chain, &sender],
         )
         .await?
         == 1)
 }
 
-pub(crate) async fn gas_signed(
+pub(crate) async fn complete_gas(
     client: &(impl GenericClient + Sync),
     trade_id: &Uuid,
     role: &str,
-) -> Result<Option<Vec<u8>>> {
-    Ok(client
-        .query_opt(GAS_SIGNED, &[trade_id, &role])
-        .await?
-        .map(|row| row.get(0)))
+    reference: &str,
+) -> Result<()> {
+    client
+        .execute(COMPLETE_GAS, &[trade_id, &role, &reference])
+        .await?;
+    Ok(())
 }
 
 pub(crate) async fn note_gas_error(
     client: &(impl GenericClient + Sync),
     trade_id: &Uuid,
     role: &str,
+    reference: Option<&str>,
     error: &str,
 ) -> Result<()> {
     client
-        .execute(NOTE_GAS_ERROR, &[trade_id, &role, &error])
+        .execute(NOTE_GAS_ERROR, &[trade_id, &role, &reference, &error])
         .await?;
     Ok(())
 }
@@ -581,10 +724,14 @@ pub(crate) async fn note_gas_broadcast_error(
     client: &(impl GenericClient + Sync),
     trade_id: &Uuid,
     role: &str,
+    reference: &str,
     error: &str,
 ) -> Result<()> {
     client
-        .execute(NOTE_GAS_BROADCAST_ERROR, &[trade_id, &role, &error])
+        .execute(
+            NOTE_GAS_BROADCAST_ERROR,
+            &[trade_id, &role, &reference, &error],
+        )
         .await?;
     Ok(())
 }
@@ -628,9 +775,13 @@ pub(crate) async fn recycle(client: &(impl GenericClient + Sync), id: &Uuid) -> 
     Ok(())
 }
 
-/// Returns the same address to the available pool while retaining its dust.
-pub(crate) async fn return_to_pool(client: &(impl GenericClient + Sync), id: &Uuid) -> Result<()> {
-    let returned = client.execute(RETURN_TO_POOL, &[id]).await?;
+/// Settles the original deal atomically with returning its dust-bearing wallet.
+pub(crate) async fn return_to_pool(
+    client: &(impl GenericClient + Sync),
+    id: &Uuid,
+    trade_id: &Uuid,
+) -> Result<()> {
+    let returned = client.execute(RETURN_TO_POOL, &[id, trade_id]).await?;
     if returned != 1 {
         return Err(crate::otc::error::Error::Conflict(
             "temporary wallet could not be safely returned to the pool".into(),
@@ -792,11 +943,10 @@ pub(crate) async fn delete_role(
 #[cfg(test)]
 mod tests {
     use super::{
-        ATTACH_POOL_SLOT, CLAIM_EVER, CLAIM_GAS, COLUMNS, DELETE_ROLE, DUE_EVER, DUE_SETTLEMENTS,
-        GAS_FUNDING, GAS_SIGNED, LOCK_POOL_SLOT, NOTE_ERROR, NOTE_EVER_ERROR,
-        NOTE_GAS_BROADCAST_ERROR, NOTE_GAS_ERROR, REFUNDABLE, REPLACE_GAS_SIGNED, RETURN_TO_POOL,
-        SET_EVER_SIGNED, SET_GAS_SIGNED, SET_INTENTS_QUOTE, SET_TREASURY_PAYMENT,
-        STALL_EXPIRED_INTENTS, TREASURY,
+        ATTACH_POOL_SLOT, CLAIM_EVER, CLAIM_GAS, COLUMNS, COMPLETE_GAS, DELETE_ROLE, DUE_EVER,
+        DUE_SETTLEMENTS, GAS_TO_RECONCILE, LOCK_POOL_SLOT, NOTE_ERROR, NOTE_EVER_ERROR,
+        NOTE_GAS_BROADCAST_ERROR, NOTE_GAS_ERROR, REFUNDABLE, RETURN_TO_POOL, SET_EVER_SIGNED,
+        SET_GAS_SIGNED, SET_INTENTS_QUOTE, SET_TREASURY_PAYMENT, STALL_EXPIRED_INTENTS, TREASURY,
     };
 
     #[test]
@@ -851,20 +1001,22 @@ mod tests {
         assert!(LOCK_POOL_SLOT.contains("FOR UPDATE SKIP LOCKED"));
         assert!(ATTACH_POOL_SLOT.contains("trade_id=$2"));
         assert!(ATTACH_POOL_SLOT.contains("trade_id IS NULL"));
-        assert!(RETURN_TO_POOL.contains("trade_id=NULL,status='active'"));
+        assert!(RETURN_TO_POOL.contains("SET trade_id=NULL"));
+        assert!(RETURN_TO_POOL.contains("trade_id=$2 AND status='active'"));
+        assert!(RETURN_TO_POOL.contains("SET state='settled'"));
     }
 
     #[test]
     fn gas_funding_persists_the_envelope_and_replays_it() {
         assert!(CLAIM_GAS.contains("ON CONFLICT(trade_id,role)"));
-        assert!(CLAIM_GAS.contains("state IN ('pending','failed')"));
+        assert!(CLAIM_GAS.contains("state='pending'"));
         assert!(SET_GAS_SIGNED.contains("signed_transaction=$4"));
         assert!(SET_GAS_SIGNED.contains("state='claim'"));
-        assert!(REPLACE_GAS_SIGNED.contains("state='submitted'"));
+        assert!(COMPLETE_GAS.contains("state='submitted' AND reference=$3"));
         assert!(NOTE_GAS_BROADCAST_ERROR.contains("state='submitted'"));
-        assert!(GAS_SIGNED.contains("SELECT signed_transaction"));
+        assert!(GAS_TO_RECONCILE.contains("g.reference,g.signed_transaction"));
         assert!(NOTE_GAS_ERROR.contains("attempts+1>=10"));
-        assert!(GAS_FUNDING.contains("FROM otc_temp_gas"));
+        assert!(GAS_TO_RECONCILE.contains("FROM otc_temp_gas"));
     }
 
     #[test]

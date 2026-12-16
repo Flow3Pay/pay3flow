@@ -3091,7 +3091,7 @@
   place-items: center;
   overflow: hidden;
   border-radius: 50%;
-  background: #eef2ea;
+  background: var(--color-panel);
 }
 
 .networkDot img {

@@ -136,10 +136,27 @@ export function swapPayoutRows(amount: string, options: SwapOption[]): Array<Swa
     .map(({ units, ...option }) => ({ ...option, net: decimal(units.toString(), 6) }));
 }
 
-/** One 3% service fee per P2P deal, rounded up to its six USDT decimals. */
-export function p2pFeeSplit(usdt: string): { basis: string; fee: string; net: string } | null {
+/** One 3% service fee plus the flat connection supplement per P2P deal, rounded
+ *  up to its six USDT decimals. The supplement is a six-decimal unit string;
+ *  malformed or negative values fall back to zero. */
+export function p2pFeeSplit(
+  usdt: string,
+  connectionFeeUnits = "0",
+): { basis: string; serviceFee: string; connectionFee: string; fee: string; net: string } | null {
   const units = offerUnits(usdt, 6);
   if (units === null) return null;
-  const fee = (units * 3n + 99n) / 100n;
-  return { basis: decimal((units + fee).toString(), 6), fee: decimal(fee.toString(), 6), net: decimal(units.toString(), 6) };
+  let connectionFee = 0n;
+  try {
+    const parsed = BigInt(connectionFeeUnits || "0");
+    if (parsed > 0n) connectionFee = parsed;
+  } catch { connectionFee = 0n; }
+  const serviceFee = (units * 3n + 99n) / 100n;
+  const fee = serviceFee + connectionFee;
+  return {
+    basis: decimal((units + fee).toString(), 6),
+    serviceFee: decimal(serviceFee.toString(), 6),
+    connectionFee: decimal(connectionFee.toString(), 6),
+    fee: decimal(fee.toString(), 6),
+    net: decimal(units.toString(), 6),
+  };
 }

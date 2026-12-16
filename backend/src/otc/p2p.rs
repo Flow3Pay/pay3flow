@@ -76,7 +76,7 @@ impl From<&str> for DealPrepareRequest {
 fn accepted_destination(
     direction: Direction,
     offer_terms: &Value,
-    default_address: &str,
+    default_address: Option<&str>,
     destination: AcceptOfferRequest,
 ) -> Result<(String, Option<String>, String)> {
     if direction == Direction::Sell
@@ -110,11 +110,16 @@ fn accepted_destination(
         destination
             .stablecoin_address
             .as_deref()
-            .unwrap_or(default_address)
+            .or(default_address.filter(|_| network == "ethereum"))
+            .ok_or_else(|| invalid("stablecoin receiving address is required for this network"))?
             .trim()
             .to_string()
     } else {
-        default_address.trim().to_string()
+        offer_terms["usdt_address"]
+            .as_str()
+            .ok_or_else(|| invalid("offer terms are malformed"))?
+            .trim()
+            .to_string()
     };
     crate::route_execution::validate_otc_wallet_address(&network, &address)
         .map_err(|_| invalid("invalid stablecoin receiving address"))?;
@@ -238,15 +243,6 @@ impl Service {
         if !self.p2p_available() {
             return Err(Error::Disabled);
         }
-        let taker_eth = self.wallet(actor, "ethereum").await?;
-        // The taker of a buy offer signs the EVER leg and therefore needs a
-        // verified EVER wallet. The taker of a sell offer only receives EVER, so
-        // a missing wallet is tolerated until the destination is resolved.
-        let taker_ever_wallet = match self.wallet(actor, "everscale").await {
-            Ok(address) => Some(address),
-            Err(Error::VerificationRequired("everscale")) => None,
-            Err(error) => return Err(error),
-        };
         let mut client = self.pool.get().await?;
         let tx = client.transaction().await?;
         repo::p2p::lock_offer(&tx, &format!("otc-p2p-offer:{offer_id}")).await?;
@@ -278,8 +274,6 @@ impl Service {
             .as_str()
             .ok_or_else(|| invalid("offer terms are malformed"))?
             .to_string();
-        // The fee policy is frozen with the deal: republishing the offer later
-        // must never change what this trade agreed to pay.
         let stablecoin = super::public_offers::Stablecoin::from_terms(&terms)?;
         let token_contract = terms
             .get("stablecoin_contract")
@@ -291,11 +285,23 @@ impl Service {
                 .as_str()
                 .ok_or_else(|| invalid("offer terms are malformed"))?,
         )?;
+        // The fee policy is frozen with the deal. Offers published before the
+        // connection supplement existed are upgraded once at acceptance so the
+        // surcharge still applies to every deal; a policy that already carries
+        // the supplement keeps its published amounts.
+        let connection_fee_units = self.cfg.connection_fee_units()?;
         let mut fee_policy = terms
             .get("fee_policy")
             .filter(|policy| policy.is_object())
+            .filter(|policy| policy.get("connection_fee_units").is_some())
             .cloned()
-            .unwrap_or_else(|| super::public_offers::fee_policy(usdt_basis, stablecoin.symbol()));
+            .unwrap_or_else(|| {
+                super::public_offers::fee_policy(
+                    usdt_basis,
+                    stablecoin.symbol(),
+                    connection_fee_units,
+                )
+            });
         fee_policy["version"] = json!(super::public_offers::P2P_FEE_VERSION);
         fee_policy["asset"] = json!("USDT");
         fee_policy["payer"] = json!("stablecoin_sender");
@@ -340,7 +346,7 @@ impl Service {
             ));
         }
         let taker_ever = match direction {
-            Direction::Buy => taker_ever_wallet.ok_or(Error::VerificationRequired("everscale"))?,
+            Direction::Buy => repo::verified_wallet(&tx, actor, "everscale").await?,
             Direction::Sell => match destination
                 .taker_ever
                 .as_deref()
@@ -349,18 +355,10 @@ impl Service {
             {
                 Some(address) => super::wallet::address("everscale", address)
                     .map_err(|_| invalid("invalid EVER receiving address"))?,
-                None => taker_ever_wallet.ok_or(Error::VerificationRequired("everscale"))?,
+                None => repo::verified_wallet(&tx, actor, "everscale").await?,
             },
         };
-        let (usdt_payer, default_usdt_payee, ever_payer, ever_payee) = match direction {
-            Direction::Sell => (taker_eth, usdt_address.clone(), seller_ever, taker_ever),
-            Direction::Buy => (usdt_address, taker_eth, taker_ever, seller_ever),
-        };
-        // Read the payer's chosen source before the destination request is
-        // consumed below.
         let payer_source = accepted_payer_source(&destination, &stablecoin)?;
-        let (output_network, output_asset_id, usdt_payee) =
-            accepted_destination(direction, &terms, &default_usdt_payee, destination)?;
         let (payer_network, payer_asset_id) = if direction == Direction::Buy {
             (
                 offer_network.to_string(),
@@ -373,6 +371,37 @@ impl Service {
                 ("ethereum".to_string(), None)
             })
         };
+        let default_usdt_payee = if direction == Direction::Buy
+            && destination.stablecoin_address.is_none()
+            && crate::route_engine::canonical_network_id(
+                destination
+                    .stablecoin_network
+                    .as_deref()
+                    .unwrap_or("ethereum"),
+            ) == "ethereum"
+        {
+            Some(repo::verified_wallet(&tx, actor, "ethereum").await?)
+        } else {
+            None
+        };
+        let (output_network, mut output_asset_id, usdt_payee) = accepted_destination(
+            direction,
+            &terms,
+            default_usdt_payee.as_deref(),
+            destination,
+        )?;
+        let (usdt_payer, ever_payer, ever_payee) = match direction {
+            Direction::Buy => (Some(usdt_address), taker_ever, seller_ever),
+            Direction::Sell => {
+                let payer = if super::config::evm_chain_id(&payer_network).is_some() {
+                    Some(repo::verified_wallet(&tx, actor, "ethereum").await?)
+                } else {
+                    // The handoff binds the signing address on the booked network.
+                    None
+                };
+                (payer, seller_ever, taker_ever)
+            }
+        };
         ensure_no_tron_route(&payer_network, &output_network)?;
         let mut output_contract = token_contract.to_string();
         let mut fee_usdt_contract = if output_network == "ethereum" {
@@ -382,7 +411,10 @@ impl Service {
         };
         let mut fee_usdt_asset_id = None;
         let output_chain_id = super::config::evm_chain_id(&output_network);
-        if output_network != "ethereum" || output_asset_id.is_some() {
+        if output_network != "ethereum"
+            || output_asset_id.is_some()
+            || (payer_network == output_network && payer_asset_id.is_some())
+        {
             let provider = self.near_intents.as_ref().ok_or(Error::RouteUnavailable)?;
             let output_asset = Asset::new(stablecoin.symbol(), Some(&output_network))
                 .map_err(|_| invalid("unsupported stablecoin receiving network"))?;
@@ -402,6 +434,16 @@ impl Service {
             {
                 return Err(invalid("selected network token does not match the deal"));
             }
+            if payer_network == output_network
+                && payer_asset_id
+                    .as_deref()
+                    .is_some_and(|asset_id| asset_id != token.asset_id)
+            {
+                return Err(invalid(
+                    "the same-network payment must use the booked stablecoin contract",
+                ));
+            }
+            output_asset_id = Some(token.asset_id.clone());
             if let Some(contract) = token
                 .contract_address
                 .as_deref()
@@ -426,34 +468,30 @@ impl Service {
             if fee_usdt_contract.is_none() {
                 return Err(Error::RouteUnavailable);
             }
-            if direction == Direction::Buy && output_network != "ethereum" {
-                let source_asset = Asset::new(stablecoin.symbol(), Some("ethereum"))?;
-                let source_token = provider
-                    .token_for_asset(&source_asset)
-                    .await
-                    .map_err(|_| Error::RouteUnavailable)?;
-                if source_token.decimals != Some(6)
-                    || source_token
-                        .contract_address
-                        .as_deref()
-                        .is_none_or(|address| !address.eq_ignore_ascii_case(stablecoin.contract()))
-                    || !provider.route_available(&source_asset, &output_asset).await
-                {
-                    return Err(Error::RouteUnavailable);
-                }
-            }
         }
-        if usdt_payer == usdt_payee || ever_payer == ever_payee {
+        if usdt_payer.as_deref() == Some(usdt_payee.as_str()) || ever_payer == ever_payee {
             return Err(Error::Conflict(
                 "offer uses the same wallet as your verified accounts".into(),
             ));
         }
         let pay_by = Utc::now() + Duration::hours(DEAL_LIFETIME_HOURS);
+        // Cross-network Intents delivery is direct unless the payout wallet has
+        // opted into custody. The decision is frozen into the trade body so a
+        // later preference change cannot re-route an accepted deal.
+        let cross_network = payer_network != output_network;
+        let direct_delivery = if cross_network {
+            let (custody_network, custody_address) =
+                super::wallet::custody_wallet(&output_network, &usdt_payee)
+                    .unwrap_or((output_network.clone(), usdt_payee.clone()));
+            !repo::custody::custodial_for(&tx, &custody_network, &custody_address).await?
+        } else {
+            false
+        };
         let temp_plan = if self.cfg.temp_wallets
             && self.p2p_direct_network_available(&payer_network)
             && (payer_network == output_network || self.near_intents.is_some())
         {
-            super::temp_wallet::plan(&payer_network, &output_network)?
+            super::temp_wallet::plan(&payer_network, &output_network, direct_delivery)?
         } else {
             None
         };
@@ -467,39 +505,44 @@ impl Service {
         // Same-network payouts are signed directly from the temporary wallet, so
         // Accept no longer requires the treasury to front the stablecoin net.
         // Treasury gas is still preflighted above.
-        let temp_token = match temp_plan {
-            Some(_) if payer_network == output_network => {
-                Some((output_contract.clone(), payer_asset_id.clone()))
+        let routed_source = if cross_network && (direction == Direction::Buy || temp_plan.is_some())
+        {
+            let provider = self.near_intents.as_ref().ok_or(Error::RouteUnavailable)?;
+            let source_asset = Asset::new(stablecoin.symbol(), Some(&payer_network))
+                .map_err(|_| invalid("unsupported stablecoin paying network"))?;
+            let token_result = match payer_asset_id.as_deref() {
+                Some(asset_id) => provider.token_for_asset_id(&source_asset, asset_id).await,
+                None => provider.token_for_asset(&source_asset).await,
+            };
+            let token = token_result.map_err(|_| Error::RouteUnavailable)?;
+            if token.decimals != Some(6) || !token.symbol.eq_ignore_ascii_case(stablecoin.symbol())
+            {
+                return Err(invalid(
+                    "selected paying network token does not match the deal",
+                ));
             }
-            Some(_) => {
-                let provider = self.near_intents.as_ref().ok_or(Error::RouteUnavailable)?;
-                let source_asset = Asset::new(stablecoin.symbol(), Some(&payer_network))
-                    .map_err(|_| invalid("unsupported stablecoin paying network"))?;
-                let token_result = match payer_asset_id.as_deref() {
-                    Some(asset_id) => provider.token_for_asset_id(&source_asset, asset_id).await,
-                    None => provider.token_for_asset(&source_asset).await,
-                };
-                let token = token_result.map_err(|_| Error::RouteUnavailable)?;
-                if token.decimals != Some(6)
-                    || !token.symbol.eq_ignore_ascii_case(stablecoin.symbol())
-                {
-                    return Err(invalid(
-                        "selected paying network token does not match the deal",
-                    ));
-                }
-                let contract = token
-                    .contract_address
-                    .clone()
-                    .filter(|contract| !contract.trim().is_empty())
-                    .ok_or(Error::RouteUnavailable)?;
-                let output_asset = Asset::new(stablecoin.symbol(), Some(&output_network))
-                    .map_err(|_| invalid("unsupported stablecoin receiving network"))?;
-                if !provider.route_available(&source_asset, &output_asset).await {
-                    return Err(Error::RouteUnavailable);
-                }
-                Some((contract, Some(token.asset_id)))
+            let contract = token
+                .contract_address
+                .filter(|contract| !contract.trim().is_empty())
+                .ok_or(Error::RouteUnavailable)?;
+            let output_asset = Asset::new(stablecoin.symbol(), Some(&output_network))
+                .map_err(|_| invalid("unsupported stablecoin receiving network"))?;
+            if (payer_network == "ethereum"
+                && !contract.eq_ignore_ascii_case(stablecoin.contract()))
+                || !provider.route_available(&source_asset, &output_asset).await
+            {
+                return Err(Error::RouteUnavailable);
             }
-            None => None,
+            Some((contract, Some(token.asset_id)))
+        } else {
+            None
+        };
+        let temp_token = if temp_plan.is_none() {
+            None
+        } else if cross_network {
+            routed_source
+        } else {
+            Some((output_contract.clone(), payer_asset_id.clone()))
         };
         let mut body = json!({
             "direction": direction,
@@ -521,6 +564,13 @@ impl Service {
             "ever_network_id": 42,
             "fee_policy": fee_policy,
         });
+        if cross_network {
+            body["intents_delivery"] = json!(if direct_delivery {
+                "direct"
+            } else {
+                "custodial"
+            });
+        }
         let id = Uuid::new_v4();
         let temp_wallet = match (temp_plan, temp_token) {
             (Some(plan), Some((token, asset_id))) => {
@@ -697,7 +747,7 @@ impl Service {
             .await?
             .ok_or(Error::NotFound)?;
         let state: String = row.get("state");
-        if matches!(state.as_str(), "delivery_pending" | "completed") {
+        if state == "delivery_pending" {
             if let Some(temp_state) = repo::temp_wallets::settlement_state(&tx, &id).await? {
                 if !matches!(temp_state.as_str(), "settled" | "fee_retained") {
                     return Err(Error::Conflict(
@@ -898,12 +948,23 @@ impl Service {
         }
         let mut client = self.pool.get().await?;
         let tx = client.transaction().await?;
+        let row = repo::p2p::lock_trade_by_actor(&tx, &id, actor)
+            .await?
+            .ok_or(Error::NotFound)?;
+        let mut body: Value = row.get("body");
+        if kind == "payment" {
+            let expected_payer = match body["direction"].as_str() {
+                Some("sell") => row.get::<_, String>("taker_actor"),
+                Some("buy") => row.get::<_, String>("owner_actor"),
+                _ => return Err(invalid("deal direction is malformed")),
+            };
+            if actor != expected_payer {
+                return Err(Error::Unauthorized);
+            }
+        }
         if let Some((existing_id, existing_state, existing_instructions)) =
             repo::p2p::attempt_by_key(&tx, &id, kind, key).await?
         {
-            let row = repo::p2p::trade_by_actor(&tx, &id, actor)
-                .await?
-                .ok_or(Error::NotFound)?;
             let mut result = deal_view(&tx, &row, actor).await?;
             result["attempt"] = json!({
                 "id": existing_id,
@@ -913,37 +974,66 @@ impl Service {
             tx.commit().await?;
             return Ok(result);
         }
-        let row = repo::p2p::lock_trade_by_actor(&tx, &id, actor)
-            .await?
-            .ok_or(Error::NotFound)?;
         let state: String = row.get("state");
-        let body: Value = row.get("body");
         let pay_by: DateTime<Utc> = row.get("pay_by");
         // A temporary-wallet payment is signed on the payer's own network, even
         // when the deal's stablecoin settles on a different destination chain.
-        let mut network = body["stablecoin_network"].as_str().unwrap_or("ethereum");
-        if body.get("temp_wallet").is_some() {
-            if let Some(payer_network) = body["payer_network"].as_str() {
-                network = payer_network;
-            }
-        }
+        let network = body["temp_wallet"]["chain"]
+            .as_str()
+            .or_else(|| {
+                body.get("temp_wallet")
+                    .and_then(|_| body["payer_network"].as_str())
+            })
+            .or_else(|| body["stablecoin_network"].as_str())
+            .unwrap_or("ethereum")
+            .to_string();
+        let mut payer_changed = false;
         // A non-EVM direct payment is signed by the booked wallet itself; the
         // transfer evidence, not an Ethereum login wallet, proves control.
         let direct_non_evm_payment = kind == "payment"
-            && super::config::evm_chain_id(network).is_none()
-            && self.p2p_direct_network_available(network)
-            && crate::route_execution::validate_otc_wallet_address(
-                network,
-                body["usdt_payer"].as_str().unwrap_or_default(),
-            )
-            .is_ok();
+            && super::config::evm_chain_id(&network).is_none()
+            && self.p2p_direct_network_available(&network);
         if kind == "payment"
-            && super::config::evm_chain_id(network).is_none()
+            && super::config::evm_chain_id(&network).is_none()
             && !direct_non_evm_payment
         {
             return Err(Error::Conflict(
                 "this payment requires a supported conversion route".into(),
             ));
+        }
+        if direct_non_evm_payment {
+            let booked = body["usdt_payer"].as_str().unwrap_or_default();
+            let needs_binding = body["direction"] == "sell"
+                && body["payer_wallet_bound"].as_bool() != Some(true)
+                && (booked.is_empty() || super::wallet::address("ethereum", booked).is_ok());
+            if needs_binding {
+                let address = request
+                    .source_address
+                    .as_deref()
+                    .ok_or_else(|| invalid("connect the payment wallet on the booked network"))?;
+                let (_, address) = super::wallet::custody_wallet(&network, address)?;
+                let same_payee = body["usdt_payee"]
+                    .as_str()
+                    .and_then(|payee| super::wallet::custody_wallet(&network, payee).ok())
+                    .is_some_and(|(_, payee)| payee == address);
+                if body["stablecoin_network"].as_str() == Some(network.as_str()) && same_payee {
+                    return Err(Error::Conflict(
+                        "the payer and payee must use different wallets".into(),
+                    ));
+                }
+                body["usdt_payer"] = json!(address);
+                body["payer_wallet_bound"] = json!(true);
+                payer_changed = true;
+            } else {
+                let booked = super::wallet::custody_wallet(&network, booked)?.1;
+                if let Some(requested) = &request.source_address {
+                    if super::wallet::custody_wallet(&network, requested)?.1 != booked {
+                        return Err(Error::Conflict(
+                            "the connected wallet differs from the booked payer".into(),
+                        ));
+                    }
+                }
+            }
         }
         // Wallet freshness proves the signing party controls the booked sender
         // address. A non-EVM direct payment is proven by its signed transfer, so
@@ -957,17 +1047,10 @@ impl Service {
         } else {
             self.wallet(actor, "ethereum").await?
         };
-        if kind == "payment" {
-            let expected_payer = match body["direction"].as_str() {
-                Some("sell") => row.get::<_, String>("taker_actor"),
-                Some("buy") => row.get::<_, String>("owner_actor"),
-                _ => return Err(invalid("deal direction is malformed")),
-            };
-            if actor != expected_payer {
-                return Err(Error::Unauthorized);
-            }
-        }
-        if kind == "payment" && !self.p2p_direct_network_available(network) {
+        if kind == "payment"
+            && !direct_non_evm_payment
+            && !self.p2p_direct_network_available(&network)
+        {
             return Err(Error::Conflict(
                 "this payment requires a supported conversion route".into(),
             ));
@@ -1164,7 +1247,16 @@ impl Service {
             }
             None => Value::Null,
         };
-        let fee_preflight = if kind == "payment" && body.get("temp_wallet").is_none() {
+        // The fixed Ethereum USDT contract already matches the fee asset.
+        // Legacy direct deals may lack a provider asset ID.
+        let fixed_ethereum_usdt = leg.chain == "ethereum"
+            && evm_net
+                .as_ref()
+                .is_some_and(|net| net.usdt.eq_ignore_ascii_case(super::config::USDT));
+        let fee_preflight = if kind == "payment"
+            && body.get("temp_wallet").is_none()
+            && !fixed_ethereum_usdt
+        {
             let source_network = body["stablecoin_network"].as_str().unwrap_or("ethereum");
             let source_symbol = body["stablecoin"].as_str().unwrap_or("USDT");
             let source_asset = Asset::new(source_symbol, Some(source_network))?;
@@ -1280,6 +1372,13 @@ impl Service {
             "submit_path": format!("/p2p/attempts/{attempt}/reference"),
             "prepared_at": Utc::now(),
         });
+        if payer_changed {
+            tx.execute(
+                "UPDATE otc_p2p_trades SET body=$2, updated_at=now() WHERE id=$1",
+                &[&id, &body],
+            )
+            .await?;
+        }
         repo::p2p::insert_attempt(
             &tx,
             &attempt,
@@ -1343,7 +1442,7 @@ impl Service {
             .await?
             .ok_or(Error::NotFound)?;
         let state: String = row.get("state");
-        let mut body: Value = row.get("body");
+        let body: Value = row.get("body");
         let owner: String = row.get("owner_actor");
         let taker: String = row.get("taker_actor");
         let pay_by: DateTime<Utc> = row.get("pay_by");
@@ -1354,21 +1453,6 @@ impl Service {
         };
         if actor != expected_payer {
             return Err(Error::Unauthorized);
-        }
-        // A same-network payment from a connected non-EVM wallet has no booked
-        // EVM payer yet. Promote that wallet to the deal payer so the direct
-        // settlement path can sign from it instead of forcing a NEAR Intents
-        // quote for identical assets.
-        if from == to
-            && self.p2p_direct_network_available(network)
-            && super::config::evm_chain_id(network).is_none()
-        {
-            body["usdt_payer"] = json!(source_address);
-            tx.execute(
-                "UPDATE otc_p2p_trades SET body=$2, updated_at=now() WHERE id=$1",
-                &[&id, &body],
-            )
-            .await?;
         }
         if let Some((existing_id, existing_state, existing_instructions)) =
             repo::p2p::payment_attempt_by_key(&tx, &id, key).await?
@@ -1381,6 +1465,11 @@ impl Service {
             });
             tx.commit().await?;
             return Ok(result);
+        }
+        if body["temp_wallet"]["address"].is_string() {
+            return Err(Error::Conflict(
+                "this deal must be paid to its booked temporary wallet".into(),
+            ));
         }
         if state != "payment_pending" || Utc::now() > pay_by {
             return Err(Error::Conflict("stablecoin payment is unavailable".into()));
@@ -1446,12 +1535,31 @@ impl Service {
                 &destination_token.asset_id,
             ) && self.p2p_direct_network_available(network)
         } else {
-            from == to && self.p2p_direct_network_available(network)
+            from == to
+                && source_token.asset_id == destination_token.asset_id
+                && self.p2p_direct_network_available(network)
         };
         if from == to && !direct_payment {
             return Err(invalid(
                 "source and destination token identities do not match",
             ));
+        }
+        if direct_payment {
+            if super::config::evm_chain_id(network).is_some()
+                && !source_address
+                    .eq_ignore_ascii_case(body["usdt_payer"].as_str().unwrap_or_default())
+            {
+                return Err(Error::Conflict(
+                    "the connected wallet differs from the booked payer".into(),
+                ));
+            }
+            tx.rollback().await?;
+            drop(client);
+            let request = DealPrepareRequest {
+                source_address: Some(source_address.to_string()),
+                .."payment".into()
+            };
+            return Box::pin(self.p2p_prepare(actor, id, key, request)).await;
         }
         let fee_units = amount::integer(
             body["fee_policy"]["fee_units"]
@@ -1562,19 +1670,6 @@ impl Service {
             {
                 return Err(invalid("unsupported Ethereum stablecoin contract"));
             }
-        }
-        // Direct settlement signs from the booked `usdt_payer`. That address is
-        // valid on every EVM network but only on its own non-EVM network, so a
-        // same-network route from a different wallet must stay a provider quote.
-        let same_payer = if super::config::evm_chain_id(network).is_some() {
-            source_address.eq_ignore_ascii_case(body["usdt_payer"].as_str().unwrap_or_default())
-        } else {
-            source_address == body["usdt_payer"].as_str().unwrap_or_default()
-        };
-        if from == to && same_payer {
-            tx.rollback().await?;
-            drop(client);
-            return Box::pin(self.p2p_prepare(actor, id, key, "payment")).await;
         }
         let recipient = body["usdt_payee"]
             .as_str()
@@ -2193,7 +2288,7 @@ impl Service {
                     repo::p2p::fail_attempt(&client, &attempt).await?;
                     tracing::warn!(trade=%id, attempt=%attempt, "otc.p2p.transfer_failed");
                 }
-                Ok(Some(_)) => {
+                Ok(Some(evidence)) if evidence.successful => {
                     // The exact authorized transfer is in a block but the chain
                     // has not finalized it: the recipient already holds the
                     // funds, so record the sighting before the wait for
@@ -2201,7 +2296,7 @@ impl Service {
                     repo::p2p::mark_deposit_seen(&client, &attempt).await?;
                     tracing::debug!(trade=%id, attempt=%attempt, "otc.p2p.deposit_seen");
                 }
-                Ok(None) => {}
+                Ok(_) => {}
                 Err(error) => {
                     // A reader disagreement or a transient RPC fault says nothing about the
                     // transfer itself; keeping the attempt open is what prevents a resend.
@@ -2210,21 +2305,25 @@ impl Service {
                 }
             }
         }
+        drop(client);
         if let Err(error) = self.temp_settlement_tick().await {
             tracing::warn!(error=%error, "otc.p2p.temp_settlement_failed");
         }
+        let client = self.pool.get().await?;
         // Unpaid deals expire; the offer may return to the book.
         let stale = repo::p2p::stale_trades(&client).await?;
         for (id, offer_id) in stale {
-            repo::p2p::expire_trade(&client, &id).await?;
-            repo::p2p::reopen_offer(&client, &offer_id).await?;
-            tracing::info!(trade=%id, "otc.p2p.payment_expired");
+            if repo::p2p::expire_trade(&client, &id).await? {
+                repo::p2p::reopen_offer(&client, &offer_id).await?;
+                tracing::info!(trade=%id, "otc.p2p.payment_expired");
+            }
         }
         // A deal is only valid for its lifetime. A delivery that is still open
         // when the deadline passes is closed so it stops asking for action.
         for id in repo::p2p::expired_delivery_trades(&client).await? {
-            repo::p2p::expire_delivery_trade(&client, &id).await?;
-            tracing::info!(trade=%id, "otc.p2p.deal_expired");
+            if repo::p2p::expire_delivery_trade(&client, &id).await? {
+                tracing::info!(trade=%id, "otc.p2p.deal_expired");
+            }
         }
         for id in repo::p2p::overdue_trades(&client).await? {
             tracing::warn!(trade=%id, "otc.p2p.delivery_overdue");
@@ -2343,6 +2442,7 @@ impl Service {
                     .as_str()
                     .ok_or_else(|| invalid("deal terms are malformed"))?,
             )?;
+            let connection_fee_units = self.cfg.connection_fee_units()?;
             let policy = body
                 .get("fee_policy")
                 .filter(|policy| policy.is_object())
@@ -2351,7 +2451,7 @@ impl Service {
                     let stablecoin = super::public_offers::Stablecoin::from_terms(&body)
                         .map(|stablecoin| stablecoin.symbol())
                         .unwrap_or("USDT");
-                    super::public_offers::fee_policy(basis, stablecoin)
+                    super::public_offers::fee_policy(basis, stablecoin, connection_fee_units)
                 });
             let fee_asset = policy
                 .get("asset")
@@ -2728,7 +2828,7 @@ mod route_status_tests {
         let destination = accepted_destination(
             Direction::Buy,
             &json!({}),
-            &format!("0x{}", "a".repeat(40)),
+            None,
             AcceptOfferRequest {
                 stablecoin_network: Some("NEAR".into()),
                 stablecoin_asset_id: Some("nep141:usdt.near".into()),
@@ -2748,7 +2848,7 @@ mod route_status_tests {
         assert!(accepted_destination(
             Direction::Buy,
             &json!({}),
-            &default_address,
+            Some(&default_address),
             AcceptOfferRequest {
                 stablecoin_network: Some("near".into()),
                 stablecoin_address: Some("alice.near".into()),
@@ -2759,7 +2859,7 @@ mod route_status_tests {
         assert!(accepted_destination(
             Direction::Buy,
             &json!({}),
-            &default_address,
+            Some(&default_address),
             AcceptOfferRequest {
                 stablecoin_network: Some("ethereum".into()),
                 stablecoin_address: Some(format!("0x{}", "0".repeat(40))),
@@ -2770,7 +2870,7 @@ mod route_status_tests {
         assert!(accepted_destination(
             Direction::Sell,
             &json!({"stablecoin_network":"near","stablecoin_asset_id":"nep141:usdt.near"}),
-            "alice.near",
+            None,
             AcceptOfferRequest {
                 stablecoin_address: Some("mallory.near".into()),
                 ..AcceptOfferRequest::default()
@@ -3136,7 +3236,7 @@ fn deal(row: &Row, actor: &str, avatars: &HashMap<String, String>, attempts: &[V
                     let stablecoin = super::public_offers::Stablecoin::from_terms(&body)
                         .map(|stablecoin| stablecoin.symbol())
                         .unwrap_or("USDT");
-                    super::public_offers::fee_policy(basis, stablecoin)
+                    super::public_offers::fee_policy(basis, stablecoin, 0)
                 })
         })
         .unwrap_or(Value::Null);

@@ -393,9 +393,17 @@ export interface EvmWalletChoice {
 const EVM_WALLET_BRANDING: Record<string, { name?: string; icon?: string }> = {
   "io.metamask": { icon: "/icons/wallets/metamask.png" },
   "me.rainbow": { icon: "/icons/wallets/rainbow.png" },
-  "com.trustwallet.app": { name: "TrustWallet", icon: "/icons/wallets/trustwallet.png" },
-  "com.trust.wallet": { name: "TrustWallet", icon: "/icons/wallets/trustwallet.png" },
+  "com.trustwallet.app": { name: "Trust Wallet", icon: "/icons/wallets/trustwallet.png" },
+  "com.trust.wallet": { name: "Trust Wallet", icon: "/icons/wallets/trustwallet.png" },
 };
+
+// Reown AppKit powers the WalletConnect relay. Without a project id the relay
+// cannot be reached, so the connector is only offered when it is configured.
+export const WALLETCONNECT_EVM_CONNECTOR_ID = "walletconnect";
+
+export function walletConnectEvmAvailable(): boolean {
+  return Boolean(env.PUBLIC_REOWN_PROJECT_ID?.trim());
+}
 
 export async function evmWalletChoices(): Promise<EvmWalletChoice[]> {
   const { config } = await injectedApp();
@@ -404,7 +412,7 @@ export async function evmWalletChoices(): Promise<EvmWalletChoice[]> {
   // The legacy aggregated proxy is only a fallback; hide it when extensions
   // announce themselves so the picker lists real wallets.
   const visible = announced.length ? announced : ordered;
-  return visible.map(connector => {
+  const injected = visible.map(connector => {
     const id = connector.id ?? "";
     const brand = EVM_WALLET_BRANDING[id];
     return {
@@ -413,6 +421,14 @@ export async function evmWalletChoices(): Promise<EvmWalletChoice[]> {
       icon: brand?.icon,
     };
   });
+  if (walletConnectEvmAvailable()) {
+    // Without a real injected provider the legacy proxy would only surface a
+    // broken entry, so when WalletConnect is configured it stands alone.
+    // WalletConnect goes last: an installed extension is the direct route.
+    const choices = announced.length || hasInjectedEvmProvider() ? [...injected, { id: WALLETCONNECT_EVM_CONNECTOR_ID, name: "WalletConnect", icon: "/icons/wallets/walletconnect.svg" }] : [{ id: WALLETCONNECT_EVM_CONNECTOR_ID, name: "WalletConnect", icon: "/icons/wallets/walletconnect.svg" }];
+    return choices;
+  }
+  return injected;
 }
 
 export async function extraExecutionWalletChoices(network: string) {
@@ -462,7 +478,14 @@ async function connectInjectedEvm(config: unknown, chainId: number, connectorId?
 export async function connectEvm(network: string, connectorId?: string): Promise<EvmConnection> {
   const chainId = chainIdForNetwork(network);
   if (!chainId) throw new Error(`Embedded EVM execution is unavailable for ${network}`);
-  if (usesAppKitEvm()) {
+  if (connectorId === WALLETCONNECT_EVM_CONNECTOR_ID && !walletConnectEvmAvailable()) {
+    throw new Error("WalletConnect is not configured");
+  }
+  // An explicit injected connector (a picked MetaMask/Trust Wallet) must
+  // never be rerouted through the AppKit/WalletConnect modal just because a
+  // Reown project id is configured; only an unpicked connect (mobile
+  // deep-link flow) goes through AppKit when there is no injected provider.
+  if (connectorId === WALLETCONNECT_EVM_CONNECTOR_ID || (!connectorId && usesAppKitEvm())) {
     const { modal, config } = await appKit();
     await waitForEvmAddress(modal);
     const { getAccount } = await import("@wagmi/core");
@@ -854,16 +877,34 @@ function requiredAtomic(action: RouteExecutionAction): bigint {
 }
 
 async function nearBalance(wallet: NearConnection, tokenContract?: string): Promise<bigint> {
-  const query = tokenContract
-    ? { request_type: "call_function", finality: "final", account_id: tokenContract, method_name: "ft_balance_of", args_base64: btoa(JSON.stringify({ account_id: wallet.address })) }
-    : { request_type: "view_account", finality: "final", account_id: wallet.address };
-  const response = await fetch("https://rpc.mainnet.near.org", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: "pay3flow-balance", method: "query", params: query }) });
-  if (!response.ok) throw new Error("Unable to read NEAR balance");
+  if (tokenContract) {
+    return BigInt(await nearView<string>(tokenContract, "ft_balance_of", { account_id: wallet.address }));
+  }
+  const account = await nearQuery({ request_type: "view_account", account_id: wallet.address });
+  return BigInt(account.amount ?? "0");
+}
+
+async function nearQuery(query: Record<string, string>) {
+  const response = await fetch("https://rpc.mainnet.near.org", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: "pay3flow-wallet", method: "query", params: { finality: "final", ...query } }),
+  });
+  if (!response.ok) throw new Error("Unable to read NEAR account or token storage");
   const payload = await response.json() as { error?: unknown; result?: { amount?: string; result?: number[] } };
-  if (payload.error || !payload.result) throw new Error("Unable to read NEAR balance");
-  if (!tokenContract) return BigInt(payload.result?.amount ?? "0");
-  const bytes = payload.result?.result ?? [];
-  return BigInt(JSON.parse(new TextDecoder().decode(Uint8Array.from(bytes))) as string);
+  if (payload.error || !payload.result) throw new Error("Unable to read NEAR account or token storage");
+  return payload.result;
+}
+
+async function nearView<T>(contract: string, method: string, args: Record<string, string>): Promise<T> {
+  const call = await nearQuery({
+    request_type: "call_function",
+    account_id: contract,
+    method_name: method,
+    args_base64: btoa(JSON.stringify(args)),
+  });
+  if (!Array.isArray(call.result)) throw new Error("NEAR contract returned incomplete data");
+  return JSON.parse(new TextDecoder().decode(Uint8Array.from(call.result))) as T;
 }
 
 export function sourceNetwork(execution: { from_asset: string }): string {
@@ -947,7 +988,7 @@ export interface OtcTransferCall {
   fee_limit?: number;
 }
 
-export async function executeOtcTransfer(call: OtcTransferCall, wallet: ConnectedWallet): Promise<string> {
+export async function executeOtcTransfer(call: OtcTransferCall, wallet: ConnectedWallet, callbackUrl?: string): Promise<string> {
   try {
     if (!call.amount || !/^\d+$/.test(call.amount) || !call.to) throw new Error("The transfer instructions are incomplete");
     const amount = BigInt(call.amount);
@@ -970,7 +1011,7 @@ export async function executeOtcTransfer(call: OtcTransferCall, wallet: Connecte
     if (call.family === "near") {
       if (wallet.family !== "near") throw new Error("Select a NEAR wallet for this transfer.");
       if (!call.contract) throw new Error("The NEP-141 token contract is missing");
-      return executeNearTransfer(asNear(wallet), call.contract, call.to, amount);
+      return executeNearTransfer(asNear(wallet), call.contract, call.to, amount, callbackUrl);
     }
     throw new Error("Unsupported wallet transfer.");
   } catch (error) {
@@ -989,13 +1030,24 @@ async function executeNearTransfer(
   contract: string,
   recipient: string,
   amount: bigint,
+  callbackUrl?: string,
 ): Promise<string> {
   const selected = await wallet.selector.wallet();
   const { actionCreators } = await import("@near-js/transactions");
+  const deposit = await nearView<{ total: string } | null>(contract, "storage_balance_of", { account_id: recipient });
+  const actions = [];
+  if (!deposit || BigInt(deposit.total) === 0n) {
+    const { min } = await nearView<{ min: string }>(contract, "storage_balance_bounds", {});
+    if (!/^\d+$/.test(min) || BigInt(min) <= 0n) throw new Error("NEAR contract returned an invalid storage deposit");
+    const registration = new TextEncoder().encode(JSON.stringify({ account_id: recipient, registration_only: true }));
+    actions.push(actionCreators.functionCall("storage_deposit", registration, 30_000_000_000_000n, BigInt(min)));
+  }
   const args = new TextEncoder().encode(JSON.stringify({ receiver_id: recipient, amount: amount.toString() }));
+  actions.push(actionCreators.functionCall("ft_transfer", args, 30_000_000_000_000n, 1n));
   const outcome = await selected.signAndSendTransaction({
     receiverId: contract,
-    actions: [actionCreators.functionCall("ft_transfer", args, 30_000_000_000_000n, 1n)],
+    actions,
+    callbackUrl,
   });
   const reference = outcome?.transaction?.hash ?? outcome?.transaction_outcome?.id;
   if (!reference) throw new Error("NEAR wallet did not return a transaction hash");

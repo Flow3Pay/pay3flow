@@ -37,8 +37,8 @@ const EXPIRE_QUOTES: &str =
 /// Custody stalls and failed gas funding are terminal for the worker, so an
 /// operator must be paged; only live deals qualify, otherwise resolved trades
 /// would page forever.
-const STALLED_SETTLEMENTS: &str = "SELECT s.trade_id FROM otc_temp_settlements s JOIN otc_p2p_trades t ON t.id=s.trade_id WHERE s.state='stalled' AND t.state='delivery_pending' ORDER BY s.updated_at LIMIT 50";
-const FAILED_GAS_FUNDING: &str = "SELECT g.trade_id,g.role FROM otc_temp_gas g JOIN otc_p2p_trades t ON t.id=g.trade_id WHERE g.state='failed' AND t.state='delivery_pending' ORDER BY g.updated_at LIMIT 50";
+const STALLED_SETTLEMENTS: &str = "SELECT s.trade_id,s.state FROM otc_temp_settlements s JOIN otc_p2p_trades t ON t.id=s.trade_id WHERE s.state IN ('stalled','failed','intents_refunded') AND t.state IN ('delivery_pending','expired','cancelled') ORDER BY s.updated_at LIMIT 50";
+const FAILED_GAS_FUNDING: &str = "SELECT g.trade_id,g.role,g.state FROM otc_temp_gas g JOIN otc_p2p_trades t ON t.id=g.trade_id WHERE (g.state='failed' OR (g.state='submitted' AND g.submitted_at<now()-interval '30 minutes')) AND t.state IN ('delivery_pending','expired','cancelled') ORDER BY g.updated_at LIMIT 50";
 
 pub(crate) async fn open_trades(client: &(impl GenericClient + Sync)) -> Result<i64> {
     Ok(client.query_one(OPEN_TRADES, &[]).await?.get(0))
@@ -217,17 +217,22 @@ pub(crate) async fn expire_quotes(client: &(impl GenericClient + Sync)) -> Resul
     Ok(())
 }
 
-pub(crate) async fn stalled_settlements(client: &(impl GenericClient + Sync)) -> Result<Vec<Uuid>> {
-    let rows = client.query(STALLED_SETTLEMENTS, &[]).await?;
-    Ok(rows.iter().map(|row| row.get(0)).collect())
-}
-
-/// Returns `(trade_id, wallet_role)` per deal whose gas funding gave up.
-pub(crate) async fn failed_gas_funding(
+pub(crate) async fn stalled_settlements(
     client: &(impl GenericClient + Sync),
 ) -> Result<Vec<(Uuid, String)>> {
-    let rows = client.query(FAILED_GAS_FUNDING, &[]).await?;
+    let rows = client.query(STALLED_SETTLEMENTS, &[]).await?;
     Ok(rows.iter().map(|row| (row.get(0), row.get(1))).collect())
+}
+
+/// Returns `(trade_id, wallet_role, state)` for terminal or overdue funding.
+pub(crate) async fn failed_gas_funding(
+    client: &(impl GenericClient + Sync),
+) -> Result<Vec<(Uuid, String, String)>> {
+    let rows = client.query(FAILED_GAS_FUNDING, &[]).await?;
+    Ok(rows
+        .iter()
+        .map(|row| (row.get(0), row.get(1), row.get(2)))
+        .collect())
 }
 
 #[cfg(test)]
@@ -237,11 +242,11 @@ mod tests {
     #[test]
     fn custody_alerts_only_cover_live_deals() {
         for query in [STALLED_SETTLEMENTS, FAILED_GAS_FUNDING] {
-            assert!(query.contains("t.state='delivery_pending'"));
+            assert!(query.contains("t.state IN ('delivery_pending','expired','cancelled')"));
             assert!(query.contains("JOIN otc_p2p_trades t ON t.id="));
             assert!(query.ends_with("LIMIT 50"));
         }
-        assert!(STALLED_SETTLEMENTS.contains("s.state='stalled'"));
+        assert!(STALLED_SETTLEMENTS.contains("s.state IN ('stalled','failed','intents_refunded')"));
         assert!(FAILED_GAS_FUNDING.contains("g.state='failed'"));
         assert!(FAILED_GAS_FUNDING.contains("g.trade_id,g.role"));
     }

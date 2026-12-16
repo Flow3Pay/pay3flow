@@ -71,8 +71,8 @@
     custodyChains: config?.wallet_custody_chains ?? [],
     enabled: !!(config?.wallet_login_available ?? config?.enabled), requestingQuote, quoteReady, quoteStatus: quote ? "" : quoteStatus,
     onClose: closeIdentity,
-    onConnect: chain => run(() => connectAccount(chain)),
-    onVerify: network => run(() => verify(network)),
+    onConnect: (chain, connectorId) => run(() => connectAccount(chain, connectorId)),
+    onVerify: (network, connectorId) => run(() => verify(network, connectorId)),
     onDisconnect: () => disconnect().catch(e => { error = e instanceof Error ? e.message : "Disconnect failed"; }),
     onRequest: () => { closeWalletDialog(); void run(rfq); },
   });
@@ -217,20 +217,20 @@
     sessionStorage.removeItem("pay3flow.otc.wallets");
     window.dispatchEvent(new CustomEvent("pay3flow:otc-session", { detail: current }));
   }
-  async function connectAccount(chain: "ethereum" | "everscale") {
+  async function connectAccount(chain: "ethereum" | "everscale", connectorId?: string) {
     const version = ++accountVersion;
-    const current = await signInWallet(chain, message => walletProgress = message);
+    const current = await signInWallet(chain, message => walletProgress = message, connectorId);
     if (!mounted || version !== accountVersion) { await request("/session/revoke", current.token, {}); return; }
     clearAccount(false); retainSession(current);
     await refresh();
   }
-  async function verify(network: string) {
+  async function verify(network: string, connectorId?: string) {
     if (!session) return;
     const owner = session;
     if (!(config?.wallet_proof_chains ?? config?.wallet_login_chains ?? ["ethereum", "everscale"]).includes(network)) {
       throw new Error("Wallet ownership proof is unavailable for this network.");
     }
-    await proveWalletOwnership(owner.token, network, message => walletProgress = message);
+    await proveWalletOwnership(owner.token, network, message => walletProgress = message, connectorId);
     if (!mounted || session?.token !== owner.token) return;
     await refresh();
     if (!mounted || session?.token !== owner.token) return;
@@ -358,7 +358,7 @@
     return () => { closeWalletDialog(); otcWalletDialog.set(null); stopped = true; mounted = false; accountVersion++; clearInterval(timer); clearInterval(balanceTimer); clearInterval(clock); media.removeEventListener("change", motionChanged); viewport.removeEventListener("change", viewportChanged); window.removeEventListener("hashchange", restoreDirection); window.removeEventListener("popstate", restoreDirection); window.removeEventListener("pay3flow:otc-session", avatarSession); };
   });
 </script>
-<OtcOffers enabled={!!config?.public_offers_available} {direction} {session} {busy} bind:posting={offersBusy} onConnect={() => run(() => session ? verify("everscale") : connectAccount("everscale"))} onPublished={() => { tab = "trades"; }} let:ticket let:offers let:mine let:history={offerHistory} let:offerError let:onCancel>
+<OtcOffers enabled={!!config?.public_offers_available} {direction} {session} {busy} bind:posting={offersBusy} onConnect={() => run(() => session ? verify("everscale") : connectAccount("everscale"))} onPublished={side => { tab = mobile ? side : "trades"; }} let:ticket let:offers let:mine let:history={offerHistory} let:offerError let:onCancel>
 <section class="otcWorkspace" data-testid="otc-workspace" data-state={!loaded ? "connecting" : !healthy ? "unavailable" : "connected"}>
   <div class="pageIntro" class:localeLong={$locale !== "en"}><ScrambleHeadline phrases={copy.heroPhrases} active={introCompleted} /></div>
   {#if error}<p class="otcError" role="alert" data-testid="otc-error">{error}</p>{/if}

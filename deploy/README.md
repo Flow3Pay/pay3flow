@@ -1,5 +1,18 @@
 # Nix release commands
 
+## PowerShell deploy (Windows workstation)
+
+From Windows you can deploy the current committed revision without Nix:
+
+```powershell
+.\deploy\deploy.ps1
+.\deploy\powershell\verify.ps1
+.\deploy\powershell\rollback.ps1 -ImageTag live-YYYYMMDD-xxxxxxx
+```
+
+See [`powershell/README.md`](powershell/README.md). The production SSH key
+lives git-ignored at `deploy\powershell\ssh\lefine_pro`.
+
 The normal release workflow is defined in [`release.nix`](release.nix). Deploy,
 verification and rollback use Nix entry points with declared tool dependencies;
 they do not call the legacy Fish or Ruby deployment scripts.
@@ -237,6 +250,11 @@ requires `HEX_TRADING_ENABLED=true` on the backend and a browser-compatible
 `PUBLIC_HOT_KIT_API_KEY` on the frontend. The image-patch deploy preserves existing
 environment settings; the rendered manifest supplies an optional HOT Secret
 reference and defaults HEX execution to disabled.
+
+The optional `PUBLIC_REOWN_PROJECT_ID` (Reown/WalletConnect) is read from the
+same `pay3flow-secrets` Secret. Add the key there and the next rollout exposes
+the branded WalletConnect connector in the EVM wallet picker; without it the
+frontend falls back to injected wallets only.
 
 Live deployment uses [`frontend-runtime/Dockerfile`](frontend-runtime/Dockerfile) with the
 frontend directory as its build context. Its dependency and builder stages

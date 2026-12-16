@@ -157,6 +157,22 @@ impl super::super::Service {
         Ok(total.parse::<u128>().unwrap_or(0) > 0)
     }
 
+    pub(crate) async fn near_storage_minimum(
+        &self,
+        endpoints: &[String],
+        contract: &str,
+    ) -> Result<u128> {
+        let terms = self
+            .near_call_json(endpoints, contract, "storage_balance_bounds", json!({}))
+            .await?
+            .ok_or_else(|| invalid("NEAR token storage bounds are missing"))?;
+        let amount = super::number(&terms["min"])?;
+        if amount == 0 {
+            return Err(invalid("NEAR token storage minimum is zero"));
+        }
+        Ok(amount)
+    }
+
     /// `None` while the hash is unknown, `Some(true)` once the transaction
     /// succeeded, `Some(false)` when it failed on chain.
     pub(crate) async fn near_transaction_confirmed(
@@ -166,12 +182,13 @@ impl super::super::Service {
         sender: &str,
     ) -> Result<Option<bool>> {
         let mut last = None;
+        let mut pending = false;
         for endpoint in endpoints.iter().take(2) {
             let body = json!({
                 "jsonrpc": "2.0",
                 "id": 1,
                 "method": "tx",
-                "params": [hash, sender]
+                "params": {"tx_hash": hash, "sender_account_id": sender, "wait_until": "NONE"}
             });
             match self.near_read_raw(endpoint, body).await {
                 Ok(value) => {
@@ -182,9 +199,14 @@ impl super::super::Service {
                             || cause.contains("UNKNOWN_TRANSACTION")
                             || message.contains("UnknownTransaction")
                         {
-                            return Ok(None);
+                            pending = true;
+                            continue;
                         }
                         last = Some(invalid("NEAR transaction status failed"));
+                        continue;
+                    }
+                    if value["result"]["final_execution_status"].as_str() != Some("FINAL") {
+                        pending = true;
                         continue;
                     }
                     let status = &value["result"]["status"];
@@ -194,10 +216,13 @@ impl super::super::Service {
                     if status.get("Failure").is_some() {
                         return Ok(Some(false));
                     }
-                    return Ok(None);
+                    pending = true;
                 }
                 Err(error) => last = Some(error),
             }
+        }
+        if pending {
+            return Ok(None);
         }
         Err(last.unwrap_or_else(|| invalid("NEAR transaction status read failed")))
     }
@@ -459,6 +484,7 @@ impl super::super::Service {
         public_key: &str,
     ) -> Result<u64> {
         let mut last = None;
+        let mut nonce = None;
         for endpoint in endpoints.iter().take(2) {
             let body = json!({
                 "jsonrpc": "2.0",
@@ -473,15 +499,15 @@ impl super::super::Service {
             });
             match self.near_read(endpoint, body).await {
                 Ok(value) => {
-                    let nonce = value["result"]["nonce"]
+                    let seen = value["result"]["nonce"]
                         .as_u64()
                         .ok_or_else(|| invalid("NEAR access key nonce missing"))?;
-                    return Ok(nonce);
+                    nonce = Some(nonce.map_or(seen, |previous: u64| previous.max(seen)));
                 }
                 Err(error) => last = Some(error),
             }
         }
-        Err(last.unwrap_or_else(|| invalid("NEAR access key nonce fetch failed")))
+        nonce.ok_or_else(|| last.unwrap_or_else(|| invalid("NEAR access key nonce fetch failed")))
     }
 }
 

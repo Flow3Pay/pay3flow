@@ -15,16 +15,15 @@ Related baselines:
 - [Temporary wallet incident runbook](otc-temp-wallet-runbook.md)
 
 Status: **partially implemented; production custodial enablement is not ready**.
-The flag is off by default. Signed USD custody currently supports Ethereum,
-Polygon and Avalanche C only, when two RPC endpoints are configured. Accept
-creates two or three rows and serializes concurrent reuse of eligible USD
-deposit slots. Same-network USD is paid from the permanent per-chain treasury;
-the gross deposit remains on the temp wallet until the payout confirms and is
-then swept. Cross-network EVM settlement sends the exact-output Intents quote
-to a separate `usd_out` temp address, then pays the recipient after confirming
-the output balance. The signed EVM payout and sweep bytes are persisted before
-broadcast so recovery can resend the same transaction. The 3% fee is withheld
-from the stablecoin side only; sub-$1 balances stay on the reusable slot.
+The flag is off by default. Signed USD custody supports configured EVM
+networks, NEAR, Solana and TON with two independent endpoints. Accept
+serializes concurrent reuse of eligible USD deposit slots. The deposit wallet
+sends a same-network payout directly. For a cross-network deal it funds the
+exact-output Intents quote. Intents delivers to the booked payee when their
+receiving wallet has custody turned off, or to the separate `usd_out` address
+that pays the recipient after verifying the output balance. The worker stores
+the signed envelopes and references before sending. The 3% fee is withheld
+from the stablecoin side and sub-$1 balances stay on the reusable slot.
 
 The `ever` temp deposit and forward worker exist, with the network reserve
 included in the incoming amount and no 3% EVER fee. The API reports treasury
@@ -33,18 +32,19 @@ the configured native reserve are funded from the permanent treasury by a
 signed transfer persisted in `otc_temp_gas` before broadcast; a retry after an
 ambiguous RPC response replays the same envelope. Accept requires the treasury
 to hold two reserves so it can fund the deal wallet and still pay its own
-transaction. Solana, NEAR and TON settlement
-workers are implemented: each pays the net from the deal wallet, sweeps the
-withheld fee to the treasury and recycles the address after the sweep
-confirms. Solana creates the payee's associated token account in the payout
-transaction and NEAR registers the payee's NEP-141 storage first. Aptos
-settlement, treasury top-up from collected fees, and alerting remain
-not implemented.
+transaction. Solana creates the payee's associated token account in the
+payout transaction. NEAR adds the token contract's current NEP-145 storage
+minimum and includes registration in the same transaction when needed. TON
+pairs the signed inbound envelope with the wallet transaction and verifies
+the recipient's jetton credit. A confirmed customer payout completes the
+trade independently of fee collection and wallet recycling. Custody incidents
+page the operator and EVM treasury replenishment uses the configured Intents
+provider. Operators fund non-EVM treasuries.
 Everscale payout now persists the exact signed external message before
-broadcast and retries that message after an ambiguous send. Recovery still
-requires operator review if the message expires without inclusion. Do not
-enable production custody until the remaining gaps and operational checklist
-in §10 are closed. TRON remains unsupported for OTC.
+broadcast and retries that message after an ambiguous send. The worker can
+replace an expired message and records a failure if it reaches its attempt
+limit. Do not enable production custody until the remaining gaps and
+operational checklist in §10 are closed. TRON remains unsupported for OTC.
 Operational recovery is in [the runbook](otc-temp-wallet-runbook.md). See §10 for
 the checklist and §10.1 for the shipped code paths and deviations.
 
@@ -58,8 +58,7 @@ Small USDT/USDC deals lose money on bridge/network fees. Peer-to-peer direct
 settlement and Intents-only deposits do not give the desk a place to:
 
 - hold the **3%** service fee on-chain before sweeping;
-- pay same-network USD from a **reserve** while withholding the counterparty’s
-  deposit;
+- pay same-network USD from a funded deal wallet after the EVER delivery;
 - recycle dust below **$1** without burning a useful address forever.
 
 ### Decision
@@ -68,7 +67,7 @@ For each accepted P2P deal the backend **creates, stores (encrypted), and
 signs** temporary wallets. Users send assets to those addresses. After both
 legs are funded and accepted, the backend signs outbound transfers:
 
-- from USD temp → NEAR Intents (or same-chain peer/reserve path);
+- from USD temp → NEAR Intents or the same-chain payee;
 - from Everscale temp → the USD seller’s main Ever wallet.
 
 ### Custody boundary
@@ -93,9 +92,9 @@ Canonical network ids (match `route_execution` / route engine aliases):
 | Polygon | `polygon-pos` | EVM | same EVM key/address as ethereum family | Yes, with two configured RPC endpoints |
 | Avalanche C | `avalanche-c` | EVM | same EVM key/address as ethereum family | Yes, with two configured RPC endpoints |
 | TRON | `tron` | secp256k1 + Tron address | Address derivation / Base58Check only for the address generator | No; excluded from OTC offers, temp deal plans, and payouts |
-| Solana | `solana` | ed25519 | Solana pubkey Base58 | Not yet |
-| NEAR | `near` | ed25519 | implicit account hex | Not yet |
-| TON | `ton` | ed25519 | TON-friendly address encoding | Not yet |
+| Solana | `solana` | ed25519 | Solana pubkey Base58 | Yes, with two configured RPC endpoints |
+| NEAR | `near` | ed25519 | implicit account hex | Yes, with two configured RPC endpoints |
+| TON | `ton` | ed25519 | TON-friendly address encoding | Yes, with two configured RPC endpoints |
 | Aptos | `aptos` | ed25519 | `0x` + 32-byte account | Not yet |
 | Everscale (EVER leg) | `everscale` | ed25519 / EverWallet | reuse `m/44'/396'/…` pattern from evernode-multisig | EVER deposit/forward only |
 
@@ -149,13 +148,14 @@ Let:
 
 | Condition | Temp wallets | Roles |
 | --- | --- | --- |
-| `send_chain_usd != get_chain_usd` | **3** | `ever`, `usd_in`, `usd_out` |
+| Cross-network, output custody enabled | **3** | `ever`, `usd_in`, `usd_out` |
+| Cross-network, Intents pays the booked recipient | **2** | `ever`, `usd_in` |
 | `send_chain_usd == get_chain_usd` | **2** | `ever`, `usd` |
 
 Examples:
 
 - EVER ↔ USDT on Ethereum only → 2 wallets (`everscale` + `ethereum`).
-- Pay USDT on Ethereum, receive USDT on Polygon, EVER on Everscale → 3 wallets
+- Pay USDT on Ethereum, receive USDT with custody on Polygon, EVER on Everscale → 3 wallets
   (`everscale` + `ethereum` + `polygon-pos`).
 
 Creation happens **once at Accept**, idempotent on `(trade_id, role)`.
@@ -250,7 +250,7 @@ Operator env (names illustrative):
 - Per-chain gas RPC already via `p2p_evm_rpcs` / `p2p_chain_rpcs`.
 - Permanent treasury signing material uses the same salt+ciphertext table
   (`role = treasury`); legacy reserve rows are migrated in place.
-- Same-chain payouts require a funded treasury on `get_chain_usd`.
+- Accept checks native gas on each treasury that funds a reserved USD wallet.
 
 ---
 
@@ -258,170 +258,50 @@ Operator env (names illustrative):
 
 ### 6.0 User-facing workflow
 
-This section describes the deal flow from the perspective of the two
-participants: the **EVER buyer** (wants to receive EVER, pays stablecoin) and
-the **EVER seller** (wants to receive stablecoin, pays EVER).
+The **EVER buyer** sends stablecoin and receives EVER. The **EVER seller** sends
+EVER and receives stablecoin. Either party can publish the offer.
 
-**Roles:**
+1. The offer records the EVER amount, stablecoin, network and address. The
+   taker chooses the route, confirms the terms and accepts the deal.
+2. Accept freezes the terms and reserves the two or three temporary wallets
+   for that route. It shows each party the address for their deposit.
+3. The EVER buyer sends the gross stablecoin amount to `usd` or `usd_in`. The
+   EVER seller sends EVER with the network fee reserve to `ever`. The chain
+   observers can confirm either deposit first.
+4. After confirming both deposits, the worker sends the booked EVER amount
+   from `ever` to the buyer. It waits for the EVER transfer to confirm before
+   releasing the stablecoin leg.
+5. The USD worker pays the seller on the same network or submits the
+   exact-output Intents deposit. Use the booked recipient and net amount below.
+6. The worker records final customer delivery, sweeps fees and retires or
+   recycles the temporary addresses (§7).
 
-| Role | Sends | Receives |
-| --- | --- | --- |
-| EVER buyer | USDT/USDC on a stablecoin network | EVER on Everscale |
-| EVER seller | EVER on Everscale | USDT/USDC on a stablecoin network |
+If the EVER deposit never arrives and the deal expires before a payout was
+signed, the refund worker can return the stablecoin deposit to its payer.
 
-**Step-by-step:**
+### 6.1 Cross-network USD (`send_chain_usd != get_chain_usd`)
 
-1. **EVER seller creates an offer.** They specify the EVER amount, the desired
-   stablecoin, and the receiving network for that stablecoin.
+Accept reserves `ever` and `usd_in`. A recipient with custody enabled also
+gets `usd_out` on the booked output chain. The worker funds the source wallet's
+native gas and requests an exact-output quote for `net_units`. The quote uses
+`usd_in` as the refund address and the booked `usd_out` or recipient address as
+the destination. Input must fit the deposited stablecoin balance. The quote's
+route costs can use part of the withheld fee.
 
-2. **EVER buyer agrees to the offer.** They specify the stablecoin network they
-   will pay from, connect a wallet, and confirm the terms.
+The worker persists the quote, deposit address, memo, signed envelope and
+transfer reference before broadcasting. After an Intents `SUCCESS`, the worker
+checks the delivered amount against `net_units` and validates the booked
+recipient. When the destination is `usd_out`, it verifies that wallet's token
+balance, funds its gas and signs its transfer to the seller. Final delivery
+unlocks fee settlement.
 
-3. **Both parties accept.** The backend freezes the deal terms and generates
-   the temporary intermediary wallets (2 or 3 depending on whether both sides
-   use the same stablecoin network — see §4).
+### 6.2 Same-network USD (`send_chain_usd == get_chain_usd`)
 
-4. **Both sides fund their temp wallets asynchronously.** The backend watches
-   both chains independently; neither party waits for the other before
-   sending.
-
-   4.1. **EVER buyer sends 100% of the stablecoin amount** to the temp USD
-        wallet (`temp_usd` or `temp_usd_in`). The platform monitors the
-        incoming transfer via chain observers. While the stablecoin deposit is
-        unconfirmed, it is not forwarded and can still be returned to the
-        sender by expiry.
-
-   4.2. **EVER seller sends EVER** to `temp_ever`. The platform monitors the
-        Everscale network independently.
-
-   4.3. **Gate: stablecoin is not forwarded until EVER is deposited.** Until
-        the observer confirms EVER on `temp_ever`, the backend withholds the
-        stablecoin on `temp_usd_in`. This protects the EVER buyer: if the EVER
-        seller never sends, the stablecoin expires on the temp and returns to
-        the buyer when the deal times out. The platform never touches the
-        stablecoin principal before both legs are funded.
-
-   4.4. **Once both temps are funded** the backend freezes the 3% fee on the
-        USD temp and begins settlement.
-
-5. **Stablecoin conversion (if networks differ).** The backend submits an
-   exact-output NEAR Intents quote from `temp_usd_in` to `temp_usd_out` on
-   the EVER seller's receiving network, waits for `SUCCESS`, then forwards
-   the net amount to the EVER seller's main wallet.
-
-   5.1. **If both sides use the same stablecoin network** there is no Intents
-        hop. The backend pays the net directly from the per-chain treasury to
-        the EVER seller's main wallet, and withholds the EVER buyer's deposit
-        on `temp_usd` until the deal is complete.
-
-6. **EVER payout.** After the stablecoin leg is confirmed, the backend signs
-   a transfer from `temp_ever` to the EVER buyer's main Everscale wallet for
-   the booked EVER amount.
-
-7. **Final delivery to main wallets.** Once both transfers are confirmed:
-   - `temp_ever` is marked `deleted`.
-   - USD temp balance ≥ $1 → commission is swept to the treasury, temp marked
-     `deleted`.
-   - USD temp balance < $1 → address enters the reusable pool for the next
-     deal (§7).
-
-**Stablecoin safety rule:** the platform never converts or forwards the EVER
-buyer's stablecoin principal before the EVER seller's deposit is confirmed on
-`temp_ever`. An unconfirmed or missing EVER deposit leaves the stablecoin on
-the temp until deal expiry, at which point it is returned.
-
-**Gas note:** all gas for temp-wallet transactions comes from the platform
-treasury, not from users. Users only need gas to send to the temp address;
-all subsequent hops are paid by the platform (see §8).
-
----
-
-Pseudo-workflow (internal):
-
-```text
-[Intent: receive USDT on chain1]
-Ever seller  -> p3f everscale temp wallet
-Usd seller   -> p3f wallet chain2
-Accept
--3% usd seller   // remain on USD temp
-Send usd p3f temp -> NEAR Intents exchange -> ever seller main USD wallet
-  && Send ever p3f temp -> usd seller main ever wallet
-
-if send_chain_usd == get_chain_usd:
-  send from main p3f reserve -> ever seller
-  withholding_of_funds(usd seller)  // USD stays on temp
-
-temps -> mains (as above)
-
-if temp_usd balance < $1:
-  return old_usd_temp to sequential pool, retaining its dust
-else:
-  sweep full balance to permanent treasury
-  retain old row as recycled; create a child slot
-
-delete(ever temp)
-```
-
-### 6.1 Cross-network USD (`send_chain_usd != get_chain_usd`) — 3 wallets
-
-> Accept persists the full planned set (`ever`, `usd_in`, `usd_out`).
-> `usd_in`, `usd_out`, and `ever` are funded: Intents pays the separate USD
-> output temp, the worker forwards it to the payee, and the EVER worker
-> forwards `temp_ever` after the USD net is delivered.
-
-Step-by-step:
-
-1. **Offer exists** with destination `(stablecoin, get_chain_usd)` and Ever terms.
-2. **Taker accepts** with source `(stablecoin, send_chain_usd)` and verified
-   main wallets for both parties (`usdt_payer`, `usdt_payee`, `ever_payer`,
-   `ever_payee` semantics as today).
-3. Backend checks `max(30$, technical floors)` and fee recipient / catalog.
-4. Backend creates **three** temps: `ever`, `usd_in` on `send_chain_usd`,
-   `usd_out` on `get_chain_usd` (if `usd_out` is only needed as Intents
-   refund/destination control, still persist it; if Intents pays straight to
-   the EVER seller’s main USD wallet, `usd_out` may be unused for custody and
-   should be justified in code comments — default: create all three as in the
-   product table).
-5. UI/API shows:
-   - Ever seller pays EVER → `temp_ever.address`;
-   - USD seller pays stablecoin → `temp_usd_in.address`.
-6. Observers confirm exact amount credits on both temps (same evidence rules as
-   current OTC: no client-reported hash alone).
-7. **Accept settlement gate**: both funded → freeze fee policy; withhold **3%**
-   of USD gross on `usd_in` (do not forward fee through Intents).
-8. Backend requests NEAR Intents **exact-output** quote:
-   - source: `usd_in` address / asset on `send_chain_usd`;
-   - destination: `usd_out` on `get_chain_usd`;
-   - refund address: `usd_in` (our temp);
-   - amount out: `net_units` (gross − 3%).
-9. Backend **decrypts**, signs, broadcasts deposit from `usd_in` to Intents
-   `depositAddress` (+ memo if required).
-10. Poll Intents until SUCCESS with `amountOut ≥ net_units`, or FAILED/REFUNDED.
-11. Verify `usd_out` received `net_units`, then sign its stablecoin transfer to
-    the EVER seller's main USD wallet. Persist the signed envelope before send.
-12. In parallel or after USD principal path is safe: sign EVER transfer
-    `temp_ever` → USD seller main Ever wallet for the booked EVER amount.
-13. Record attempts in `otc_attempts` with `temp_wallet_id`, tx hashes, quote id.
-14. **Lifecycle** (§7).
-
-### 6.2 Same-network USD (`send_chain_usd == get_chain_usd`) — 2 wallets
-
-> Accept persists `ever` + `usd`. The EVER payer deposits on `temp_ever`;
-> after the USD net is delivered the worker forwards the booked EVER amount to
-> `ever_payee` and completes the deal. The USD net is paid directly from the
-> buyer's temporary wallet, leaving the withheld fee there until the sweep,
-> and Accept preflights treasury native gas only.
-
-1. Accept creates `ever` + `usd` on that single USD network.
-2. Users fund `temp_ever` and `temp_usd` as above.
-3. After both funded:
-   - **Do not** require Intents for the USD leg.
-   - Pay EVER seller’s main USD wallet from the **per-chain treasury** for `net_units`.
-   - **Withhold** the USD seller’s deposit on `temp_usd` (including the 3%).
-4. Sign EVER: `temp_ever` → USD seller main Ever wallet.
-5. Later: sweep commission from `temp_usd` / recycle dust (§7).
-6. Treasury inventory accounting must debit the treasury and credit when
-   withheld funds are swept (ops metric + DB ledger row recommended).
+Accept reserves `ever` and `usd`. After confirmed EVER delivery, the worker
+checks `usd` for the gross deposit, funds its native gas shortfall and signs
+its direct transfer for `net_units` to the seller. The fee remains on `usd`
+until the worker sweeps it. The direct payout uses the booked token and
+recipient and can proceed without an Intents quote.
 
 ### 6.3 Failure and refund
 
@@ -429,9 +309,9 @@ Step-by-step:
 | --- | --- |
 | User underpays / wrong asset | Stay unfunded; expire deal per `payment_seconds` |
 | Intents FAILED/REFUNDED | Refund lands on `usd_in`; incident + manual or automated return to USD seller main |
-| Partial Intents out | Do not complete EVER payout until policy says otherwise; default: block EVER until USD net delivered |
+| Partial Intents out | Keep USD delivery unresolved and reconcile the quote against the booked output |
 | Signing/RPC failure | Attempt stays `unknown`/`failed`; idempotent retry with same idempotency key |
-| Reserve insufficient (same-chain) | Do not Accept-settle; 409 with clear inventory error |
+| Treasury gas below the acceptance threshold | HTTP 409 before reserving temporary wallets |
 
 Timeouts must not mark success. Persist enough to resume after process restart
 (quote id, deposit address, memo, temp wallet ids, last status).
@@ -447,33 +327,25 @@ to USD seller):
 flowchart TD
   done[Settlement complete]
   bal{"USD temp balance less than 1 USD"}
-  based[create_based_on: next derivation index]
-  markOld[status deleted on old USD temp]
-  fee[sendcommission to main p3f or fee recipient]
-  delUsd[status deleted on USD temp]
-  delEver[status deleted on Ever temp]
+  reuse[Return the same USD temp to the pool]
+  fee[Sweep the remaining balance to the treasury]
+  based[After confirmation, derive the next pool address]
+  markOld[Mark the swept USD temp recycled]
   done --> bal
-  bal -->|yes| based --> markOld --> delEver
-  bal -->|no| fee --> delUsd --> delEver
+  bal -->|yes| reuse
+  bal -->|no| fee --> based --> markOld
 ```
 
 ### Rules
 
 1. Measure USD temp liquid balance in six-decimal stablecoin units.
-2. If **< 1_000_000** (< $1):
-   - `new = create_based_on(old)` → same seed family, `derivation_index + 1`,
-     new address, new salt/ciphertext row, `parent_wallet_id = old.id`;
-   - mark old `deleted` / `recycled`;
-   - enqueue `new` into a **reusable pool** for future deals on that chain
-     (implementer: either attach on next Accept or keep trade-scoped only —
-     **default: reusable pool** so dust addresses are not thrown away empty).
-3. If **≥ $1**:
-   - `sendcommission()`: sign transfer of withhold/fee (and any residual
-     principal owed to treasury) to configured main fee/treasury address on
-     that network;
-   - mark USD temp `deleted`.
-4. Always mark Everscale temp `deleted` after successful EVER payout (no
-   recycle pool required unless dust EVER is material — default: delete only).
+2. Below $1, detach the USD wallet from the deal and keep the same address
+   available for reuse. Accept locks the pool slot while attaching it.
+3. At $1 or more, sweep the full remaining balance to the treasury. After the
+   sweep confirms, derive a wallet at `derivation_index + 1` from the same
+   seed, save it with a fresh salt and ciphertext and mark the old wallet
+   `recycled`. The child's `parent_wallet_id` points to the swept wallet.
+4. Mark the EVER temporary wallet `deleted` once its payout verifies.
 5. Never log decrypted keys during lifecycle.
 
 ---
@@ -491,45 +363,34 @@ Differences from today’s user-signed Intents deposit:
 
 ### 8.1 Gas policy for temp wallets
 
-Gas for every temp-wallet transaction comes from the platform treasury.
-Users never pay gas for the intermediate hops; they only need gas to send
-their asset to the initial temp address.
+The platform treasury funds native gas for the temporary stablecoin wallets.
+The EVER payer includes the EVER forward fee reserve in the booking deposit.
 
 **Treasury gas thresholds (per EVM network):**
 
 | Condition | Action |
 | --- | --- |
-| Treasury native balance ≥ `OTC_TEMP_GAS_LOW_THRESHOLD` | No treasury refill |
-| Treasury native balance < `OTC_TEMP_GAS_LOW_THRESHOLD` | EVM worker requests an exact-output NEAR Intents swap up to `OTC_TEMP_GAS_TARGET` |
+| Treasury native balance ≥ `temp_gas_low_threshold` | No treasury refill |
+| Treasury native balance < `temp_gas_low_threshold` | EVM worker requests an exact-output NEAR Intents swap for `temp_gas_target` |
 | Treasury native balance < `temp_gas_reserve × 2` | Accept preflight blocks deals until enough native gas is available |
 
-Defaults are `OTC_TEMP_GAS_LOW_THRESHOLD=0.001` and
-`OTC_TEMP_GAS_TARGET=0.005` native units on each EVM network; deployments may
-override them. These are native-token amounts, not USD values.
+Defaults are `temp_gas_low_threshold=0.001` and `temp_gas_target=0.005`
+in the network's native currency. Set both in the OTC configuration.
 
 When a treasury falls below the low threshold, the worker:
 
 1. Resolves the USDT source token and wrapped-native destination token on that
    same EVM network, including their Intents asset IDs and the source token
    contract.
-2. Requests an exact-output quote for `OTC_TEMP_GAS_TARGET` native units.
+2. Requests an exact-output quote for `temp_gas_target` native units.
 3. Signs the source-token transfer from that chain's treasury, saving the
    signed envelope before broadcast, then polls the Intents status.
 
 This treasury auto-swap currently applies to EVM networks only and requires
 enough same-network USDT to pay the quote and transaction fee. Operators must
 manually replenish NEAR, Solana and TON treasury native balances. Errors and
-insufficient USDT are logged; keep the runbook's treasury alerts enabled.
-
-**Per-chain top-up minimums** (document next to `eth_gas_reserve` / chain RPCs):
-
-| Network | `temp_gas_reserve` default | Suggested manual top-up batch |
-| --- | --- | --- |
-| Ethereum | 0.0003 ETH | ≥ 0.01 ETH |
-| Polygon | 0.0003 MATIC | ≥ 1 MATIC |
-| Avalanche C | 0.0003 AVAX | ≥ 0.05 AVAX |
-
-Add rows as new networks are enabled.
+insufficient USDT are logged. See the [runbook](otc-temp-wallet-runbook.md#71-starting-capital-requirements)
+for acceptance thresholds and readiness checks.
 
 ---
 
@@ -594,12 +455,11 @@ defined verification path before marking funded.
 
 ### Phase D — Deal wiring
 
-- [x] Accept creates the planned 2–3 rows (`ever` + `usd`, or `ever` +
-      `usd_in` + `usd_out`) for EVM stablecoin sources (flag on, idempotent);
-      the USD input row and the reserved `ever` row are funded, `usd_out` stays
-      unfunded
+- [x] Accept creates the wallet set in §4 for configured EVM, NEAR, Solana and
+      TON sources when custody is enabled. Repeated Accept uses the original
+      deal and wallet set.
 - [x] Deal payload exposes `temp_wallets`
-- [x] The existing EVM observer verifies the transfer into the temp address
+- [x] Chain observers verify the deposits into the booked temporary addresses
 - [x] Cross-chain: exact-output Intents quote, signed deposit from the temp,
       status polling, fee withhold/recycle on success
 - [x] Same-chain direct pay: the net is paid directly from the buyer's
@@ -632,9 +492,8 @@ defined verification path before marking funded.
       Intents floors
 - [x] Expose the product floor as `min_stablecoin_amount`; expose technical
       route floors via `swap_minimums`
-- [x] Update `otc-service.md` and `OTC_MULTI_CHAIN_REQUIREMENTS.md`; the assets
-      payload reports the product floor as `min_stablecoin_amount` (OpenAPI has
-      no OTC P2P paths to extend)
+- [x] Document the product floor and OTC P2P endpoints in the service guide
+      and OpenAPI
 - [x] Revise “never holds signing keys” wording to the custody boundary in §1
 
 ### Phase G — Rollout
@@ -649,7 +508,10 @@ defined verification path before marking funded.
 
 ---
 
-### 10.1 Implementation status (2026-11-21)
+### 10.1 Implementation status as of 2026-11-21
+
+This subsection records the first custody rollout. See the status at the top
+and the [runbook](otc-temp-wallet-runbook.md) for current behavior.
 
 The custody layer only creates temp wallets when an EVM signer can sweep them:
 the payer must be on Ethereum/Polygon/Avalanche, two RPC endpoints and a fee
@@ -720,12 +582,12 @@ recipient on that network must be configured, and the flag must be on.
 | EVM nonce/gas/fee reads and broadcast | `backend/src/otc/chain/mod.rs` |
 | Payout worker, direct/Intents payout, 3% withhold, fee sweep, recycle | `backend/src/otc/temp_settle.rs` |
 | Settlement state table | `backend/migrations/otc_temp_settlements.sql` |
-| Same-network reserve payout | `backend/src/otc/temp_settle.rs` (`temp_reserve_payout`, `ensure_reserve`) |
-| Reserve wallet rows | `otc_temp_wallets` (`role = 'reserve'`, one per chain) |
+| Treasury gas funding | `backend/src/otc/temp_settle.rs` (`ensure_temp_gas`, `ensure_token_native_gas`) |
+| Treasury wallet rows | `otc_temp_wallets` (`role = 'treasury'`, one per chain) |
 | EVER temp payout | `backend/src/otc/everwallet.rs` (`transfer`), `backend/src/otc/chain/mod.rs` (`ever_temp_transfer`), `backend/src/otc/temp_settle.rs` (`ever_settlement_tick`) |
 | EVER payout state | `otc_temp_settlements.ever_state/ever_reference/ever_error/ever_attempts` |
 | `usd_out` retirement | `repo::temp_wallets::delete_role` on terminal USD payout states |
-| Two/three wallet role planning | `backend/src/otc/temp_wallet.rs` (`plan`, gated on an EVM payer) |
+| Two/three wallet role planning | `backend/src/otc/temp_wallet.rs` (`plan`, gated on a supported custody source) |
 | Table | `backend/migrations/otc_temp_wallets.sql` |
 | Repository helpers | `backend/src/otc/repo/temp_wallets.rs` |
 | Attempt-to-wallet link | `otc_p2p_attempts.temp_wallet_id` (migration `otc_temp_wallets.sql`) |
@@ -742,13 +604,14 @@ would create temps here; the spec’s `otc_trades` predates that table.
    `validate_otc_wallet_address`.
 2. **Salt encrypt**: same plaintext → different ciphertext; decrypt OK; wrong
    `SECRETS_KEY` fails.
-3. **Wallet count**: same USD networks → 2 rows; different → 3 rows.
+3. **Wallet count**: two rows for same-network or direct Intents delivery.
+   Three rows when Intents delivers to an output custody wallet.
 4. **Min amount**: 29.999999 rejected; 30.000000 accepted subject to route
    floors; TRON is rejected from OTC regardless of configured RPCs; its generator address derivation remains available outside OTC.
-5. **Withhold**: after funding, outbound Intents/reserve amount equals
-   `net_units`; 3% remains until commission/recycle.
-6. **Lifecycle**: mock balance 0.5 → recycled child; mock balance 5 → commission
-   attempt then `deleted`.
+5. **Withhold**: the buyer receives EVER before the seller receives the booked
+   `net_units`. The remaining stablecoin is held until fee settlement.
+6. **Lifecycle**: a balance of $0.50 keeps the address available for reuse. A
+   balance of $5 is swept before the worker derives the next address.
 7. **Idempotency**: double Accept / double settle does not create duplicate
    temps or double pay.
 8. **Flag off**: no temp rows; legacy path unchanged.

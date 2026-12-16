@@ -15,6 +15,7 @@
   export let everAmount = "", usdtAmount = "", askingRate = "", seller = "", receivingAddress = "";
   export let error = "";
   export let busy = false;
+  export let connectionFeeUnits = "0";
   export let onClose: () => void;
   export let onPublish: () => void;
   let dialog: HTMLDialogElement;
@@ -25,7 +26,7 @@
     gnosis: "Gnosis", near: "NEAR", solana: "Solana", ton: "TON", sui: "Sui", aptos: "Aptos",
   };
   $: networkLabel = networkNames[stablecoinNetwork] ?? stablecoinNetwork;
-  $: fee = p2pFeeSplit(usdtAmount);
+  $: fee = p2pFeeSplit(usdtAmount, connectionFeeUnits);
   $: swapViaIntents = stablecoinNetwork !== "ethereum";
   $: swapTooSmall = swapViaIntents && !!swapMinimum && Number(usdtAmount || 0) > 0 && Number(usdtAmount) < Number(swapMinimum);
   $: payoutRows = swapPayoutRows(usdtAmount, swapOptions);
@@ -43,7 +44,7 @@
     <h2 id="otc-offer-review-title">{say("Review your offer", "Проверьте предложение")}</h2>
     <p class="reviewPending">{say("Not published yet. Check the terms and press Publish offer.", "Ещё не опубликовано. Проверьте условия и нажмите «Опубликовать предложение».")}</p>
     <strong class="offerSummary">{direction === "buy" ? say("Buy", "Купить") : say("Sell", "Продать")} {offerDecimal(everAmount, 9)} EVER · {offerDecimal(usdtAmount, 6)} {stablecoin}</strong>
-    {#if fee}<dl class="feeSplit" data-testid="otc-offer-fee-split"><div><dt>{say("Gross offer amount", "Сумма оффера до комиссии")}</dt><dd>{fee.basis} {stablecoin}</dd></div><div><dt>{say("Service fee (3%)", "Комиссия сервиса (3%)")}</dt><dd>{fee.fee} USDT</dd></div><div class="net"><dt>{say("Seller receives", "Продавец получает")}</dt><dd>{fee.net} {stablecoin}</dd></div></dl>{/if}
+    {#if fee}<dl class="feeSplit" data-testid="otc-offer-fee-split"><div><dt>{say("Gross offer amount", "Сумма оффера до комиссии")}</dt><dd>{fee.basis} {stablecoin}</dd></div><div><dt>{say("Service fee (3%)", "Комиссия сервиса (3%)")}</dt><dd>{fee.serviceFee} USDT</dd></div>{#if fee.connectionFee && fee.connectionFee !== "0"}<div><dt>{say("Wallet connection fee", "Комиссия подключения кошелька")}</dt><dd>{fee.connectionFee} USDT</dd></div>{/if}<div class="net"><dt>{say("Seller receives", "Продавец получает")}</dt><dd>{fee.net} {stablecoin}</dd></div></dl>{/if}
     {#if swapViaIntents}
       <p class="swapNote" class:swapWarn={swapTooSmall} data-testid="otc-offer-swap-note">
         <img src={venueIcon("near-intents")} alt="" width="16" height="16" loading="lazy" decoding="async" />

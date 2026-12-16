@@ -151,7 +151,7 @@ Documentation: [official authentication example](https://github.com/officeappbot
 | `http_addr`, `log_filter` | Backend listener and structured log filter |
 | `ap_*`, `fmatch_*` | ActivityPub identity and fmatch endpoints |
 | `service_fee_percent`, `fx_*`, `pairs_cache_ttl_secs` | Fees, FX source, and pair cache |
-| `p2p_search_*`, `p2p_fmatch_stale_secs`, `playwright_chromium_executable`, `p2p_workflow_debug_screenshot` | Read-only public P2P search, Fmatch cache, and browser workflow behavior |
+| `p2p_search_*`, `p2p_fmatch_stale_secs` | Read-only public P2P search and Fmatch cache behavior |
 | `near_intents_*` | 1-Click API endpoint, public quote addresses, and refresh interval |
 | `route_*` | Fiat, asset, withdrawal, and route-depth capabilities |
 | `cow_*` | Optional CoW same-chain quote endpoints and token metadata |
@@ -190,9 +190,15 @@ adapter-node server. See [widget integration](swap-widgets.md) and
 
 The shared frontend menu connects injected/Reown EVM wallets, NEAR Wallet
 Selector, TronLink and EVER Wallet on their supported mainnets. Connections are
-shared between the header and route instructions. The optional frontend
-`PUBLIC_REOWN_PROJECT_ID` enables the Reown
-wallet picker; injected Ethereum wallets work without it.
+shared between the header and route instructions. Networks with more than one
+compatible connection open a searchable connector step with a back action:
+Solana and Sui list their injected adapters, and EVM lists injected providers
+next to WalletConnect. The optional frontend `PUBLIC_REOWN_PROJECT_ID` enables
+the Reown wallet picker and the branded WalletConnect option; without it EVM
+falls back to injected wallets only. WalletConnect is offered only for EVM
+because that is the only family with the Reown AppKit adapter wired up; the
+other networks use their native connectors rather than a relabelled
+WalletConnect entry. All connector icons are served from local static assets.
 
 NEAR Intents execution supports deposits from the supported EVM networks, NEAR,
 and TRON. CoW execution is limited to supported same-chain ERC20 pairs.

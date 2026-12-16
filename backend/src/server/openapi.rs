@@ -342,6 +342,17 @@ fn components() -> Value {
                     "type": "array",
                     "items": { "type": "string" },
                     "description": "OTC receiving networks supported by wallet custody preferences."
+                },
+                "p2p_fee": {
+                    "type": "object",
+                    "description": "Per-deal fee terms for public offers and temporary-wallet settlement. fee_units in a frozen deal equals the 3% service fee plus the flat connection supplement; the supplement recovers the Reown/WalletConnect project cost, which is billed per monthly active user and RPC rather than per transfer.",
+                    "properties": {
+                        "rate": { "type": "string", "example": "0.03" },
+                        "payer": { "type": "string", "example": "stablecoin_sender" },
+                        "currency": { "type": "string", "example": "USDT" },
+                        "connection_fee_units": { "type": "string", "description": "Flat per-deal connection supplement in six-decimal USDT; \"0\" disables it." },
+                        "connection_fee": { "type": "string", "description": "Operator-configured supplement as a decimal USDT string." }
+                    }
                 }
             }
         }),
@@ -1204,10 +1215,37 @@ const OPERATIONS: &[Operation] = &[
         "/api/otc/p2p/assets",
         "get",
         "List executable OTC stablecoin routes",
-        "Return USDT/USDC routes available from the current token catalog and NEAR Intents provider; excludes TRON. min_stablecoin_amount is the operator-configured min_usdt product floor; each asset includes effective_minimum and swap_minimums reports route technical floors. custody.readiness reports permanent EVM treasury balances and why custody routes are paused. Ready networks fund deal-wallet gas from the treasury with a persisted signed transfer and require two native reserves; token inventory remains amount-specific and is checked during deal preflight.",
+        "Return USDT/USDC routes available from the current token catalog and NEAR Intents provider; excludes TRON. Each paying asset lists its compatible destination_asset_ids. min_stablecoin_amount is the operator-configured min_usdt product floor; each asset includes effective_minimum and swap_minimums reports route technical floors. custody.readiness reports native balance thresholds and treasury readiness for configured EVM, NEAR, Solana, and TON networks. The worker funds only a deal wallet's native gas shortfall and persists the signed transfer before broadcast. On EVM the funding target covers the signed transfer's maximum gas cost. On TON the worker confirms the recipient's native credit through both indexers. A Solana replacement requires two finalized height and history checks against the stored expiry. The worker checks the deal wallet's token balance before payout and uses a fresh quote for an Intents deposit.",
         "Catalogs",
         false,
         false,
+    ),
+    (
+        "/api/otc/offers",
+        "post",
+        "Publish an OTC offer",
+        "Publish a Buy or Sell offer. A retry with the same Idempotency-Key and terms returns the saved offer with its original creation and expiration times and current state.",
+        "OTC",
+        true,
+        true,
+    ),
+    (
+        "/api/otc/offers/{id}/accept",
+        "post",
+        "Accept an OTC offer",
+        "Reserve an open offer and create a deal. A Buy offer requires a verified EVER wallet to send EVER. An explicit stablecoin_address is sufficient to receive stablecoin; non-Ethereum destinations also require stablecoin_asset_id. With no Ethereum receiving address, the taker's verified Ethereum address is the fallback. A Sell offer uses the offer's stablecoin receiving terms and accepts taker_ever as an EVER receiving address. The taker needs a verified Ethereum wallet when the booked payment source is EVM. For a non-EVM source, terms.usdt_payer may be null before transfer preparation.",
+        "OTC",
+        true,
+        true,
+    ),
+    (
+        "/api/otc/p2p/trades/{id}/prepare",
+        "post",
+        "Prepare an OTC deal transfer",
+        "Prepare the requested deal leg. A retry with the same Idempotency-Key returns the saved instructions and the attempt's current state. Send source_address from the connected NEAR, Solana, or TON wallet when preparing a Sell deal's direct payment for the first time. The deal binds that payer address and verifies the subsequent on-chain transfer against it. Requires an OTC bearer token and Idempotency-Key.",
+        "OTC",
+        true,
+        true,
     ),
     (
         "/api/otc/config",
@@ -1792,7 +1830,7 @@ fn add_operation(paths: &mut Map<String, Value>, operation: Operation) {
 
     if request_body {
         operation["requestBody"] = json!({
-            "required": true,
+            "required": path != "/api/otc/offers/{id}/accept",
             "content": { "application/json": { "schema": request_schema(path, method) } }
         });
     }
@@ -1853,6 +1891,37 @@ fn array_schema(name: &str) -> Value {
 }
 
 fn request_schema(path: &str, method: &str) -> Value {
+    if path == "/api/otc/offers" && method == "post" {
+        return json!({"type":"object", "additionalProperties":false, "required":["ever_amount","usdt_amount","usdt_address"], "properties":{
+            "direction":{"type":"string","enum":["buy","sell"],"default":"sell"},
+            "stablecoin":{"type":"string","enum":["USDT","USDC"],"default":"USDT"},
+            "ever_amount":{"type":"string"},
+            "usdt_amount":{"type":"string"},
+            "usdt_address":{"type":"string","description":"Stablecoin paying address for a Buy offer or receiving address for a Sell offer, on stablecoin_network. The web ticket uses the connected wallet and reuses the saved address for an idempotent retry."},
+            "stablecoin_network":{"type":"string","default":"ethereum"},
+            "stablecoin_asset_id":{"type":"string","nullable":true}
+        }});
+    }
+    if path == "/api/otc/offers/{id}/accept" && method == "post" {
+        return json!({"type":"object", "additionalProperties":false, "properties":{
+            "stablecoin_network":{"type":"string","default":"ethereum"},
+            "stablecoin_asset_id":{"type":"string","description":"Required when accepting a Buy offer on a non-Ethereum receiving network."},
+            "stablecoin_address":{"type":"string","description":"The taker's receiving address. Required when accepting a Buy offer on a non-Ethereum receiving network."},
+            "payment_source":{"type":"string","description":"Source asset for the taker of a Sell offer, written as SYMBOL@network."},
+            "payment_source_asset_id":{"type":"string"},
+            "taker_ever":{"type":"string","description":"EVER receiving address for the taker of a Sell offer."}
+        }});
+    }
+    if path == "/api/otc/p2p/trades/{id}/prepare" && method == "post" {
+        return json!({"type":"object", "additionalProperties":false, "required":["kind"], "properties":{
+            "kind":{"type":"string","enum":["payment","payout","fee","near-intents","near-intents-fee"]},
+            "source_address":{"type":"string","description":"Connected payer address. Required for near-intents and the first direct payment from an unbound NEAR, Solana, or TON wallet."},
+            "source_asset":{"type":"string"},
+            "source_asset_id":{"type":"string"},
+            "source_amount":{"type":"string"},
+            "slippage_bps":{"type":"integer","minimum":0}
+        }});
+    }
     if path == "/api/otc/wallet/challenge" && method == "post" {
         return schema_ref("OtcWalletChallengeRequest");
     }
@@ -1999,6 +2068,16 @@ fn success_response(path: &str, method: &str) -> Value {
 
 fn extra_parameters(path: &str, method: &str) -> Vec<Value> {
     let mut parameters = Vec::new();
+    if matches!(
+        path,
+        "/api/otc/offers" | "/api/otc/offers/{id}/accept" | "/api/otc/p2p/trades/{id}/prepare"
+    ) && method == "post"
+    {
+        parameters.push(json!({
+            "name":"Idempotency-Key", "in":"header", "required":true,
+            "schema":{"type":"string","minLength":1,"maxLength":128}
+        }));
+    }
     if path == "/api/otc/wallet/custody" && method == "get" {
         for name in ["network", "address"] {
             parameters.push(json!({

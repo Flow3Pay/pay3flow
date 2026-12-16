@@ -4,7 +4,7 @@ CREATE TABLE IF NOT EXISTS otc_temp_settlements (
  trade_id UUID PRIMARY KEY REFERENCES otc_p2p_trades(id) ON DELETE CASCADE,
  wallet_id UUID NOT NULL REFERENCES otc_temp_wallets(id),
  state TEXT NOT NULL DEFAULT 'awaiting_payment'
-   CHECK(state IN ('awaiting_payment','payout_claim','payout_submitted','intents_submitted','intents_payout_claim','intents_payout_submitted','intents_refunded','fee_submitted','fee_retained','stalled','settled','failed','refund_claim','refund_submitted','refunded')),
+   CHECK(state IN ('awaiting_payment','payout_claim','payout_submitted','payout_confirmed','intents_submitted','intents_payout_claim','intents_payout_submitted','intents_refunded','fee_submitted','fee_retained','stalled','settled','failed','refund_claim','refund_submitted','refunded')),
  reference TEXT,
  fee_reference TEXT,
  deposit_address TEXT,
@@ -26,6 +26,9 @@ CREATE TABLE IF NOT EXISTS otc_temp_settlements (
 -- Tables created by an earlier build gain the Intents columns in place.
 ALTER TABLE otc_temp_settlements ADD COLUMN IF NOT EXISTS deposit_address TEXT;
 ALTER TABLE otc_temp_settlements ADD COLUMN IF NOT EXISTS deposit_memo TEXT;
+ALTER TABLE otc_temp_settlements ADD COLUMN IF NOT EXISTS deposit_reference TEXT;
+UPDATE otc_temp_settlements SET deposit_reference=reference
+ WHERE state IN ('intents_submitted','intents_payout_claim') AND deposit_reference IS NULL;
 ALTER TABLE otc_temp_settlements ADD COLUMN IF NOT EXISTS quote_id TEXT;
 ALTER TABLE otc_temp_settlements ADD COLUMN IF NOT EXISTS intents_started_at TIMESTAMPTZ;
 UPDATE otc_temp_settlements SET intents_started_at=updated_at
@@ -36,9 +39,10 @@ ALTER TABLE otc_temp_settlements ADD COLUMN IF NOT EXISTS reserve_units TEXT;
 ALTER TABLE otc_temp_settlements ADD COLUMN IF NOT EXISTS output_signed_transaction BYTEA;
 ALTER TABLE otc_temp_settlements ADD COLUMN IF NOT EXISTS payout_signed_transaction BYTEA;
 ALTER TABLE otc_temp_settlements ADD COLUMN IF NOT EXISTS fee_signed_transaction BYTEA;
+ALTER TABLE otc_temp_settlements ADD COLUMN IF NOT EXISTS last_polled_at TIMESTAMPTZ;
 ALTER TABLE otc_temp_settlements DROP CONSTRAINT IF EXISTS otc_temp_settlements_state_check;
 ALTER TABLE otc_temp_settlements ADD CONSTRAINT otc_temp_settlements_state_check
-  CHECK(state IN ('awaiting_payment','payout_claim','payout_submitted','intents_submitted','intents_payout_claim','intents_payout_submitted','intents_refunded','fee_submitted','fee_retained','stalled','settled','failed','refund_claim','refund_submitted','refunded'));
+  CHECK(state IN ('awaiting_payment','payout_claim','payout_submitted','payout_confirmed','intents_submitted','intents_payout_claim','intents_payout_submitted','intents_refunded','fee_submitted','fee_retained','stalled','settled','failed','refund_claim','refund_submitted','refunded'));
 -- Earlier builds had a narrower state check; widen it in place.
 CREATE INDEX IF NOT EXISTS otc_temp_settlements_due
  ON otc_temp_settlements(state, updated_at);
@@ -59,4 +63,9 @@ CREATE TABLE IF NOT EXISTS otc_temp_gas (
  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
  PRIMARY KEY(trade_id, role)
 );
+ALTER TABLE otc_temp_gas ADD COLUMN IF NOT EXISTS submitted_at TIMESTAMPTZ;
+ALTER TABLE otc_temp_gas ADD COLUMN IF NOT EXISTS chain TEXT;
+ALTER TABLE otc_temp_gas ADD COLUMN IF NOT EXISTS sender TEXT;
+ALTER TABLE otc_temp_gas ADD COLUMN IF NOT EXISTS last_polled_at TIMESTAMPTZ;
+UPDATE otc_temp_gas SET submitted_at=updated_at WHERE state='submitted' AND submitted_at IS NULL;
 CREATE INDEX IF NOT EXISTS otc_temp_gas_due ON otc_temp_gas(state, updated_at);

@@ -41,13 +41,15 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
   let selectedOffer: PublicOffer | null = null;
   let dialog: HTMLDialogElement;
   let copied = "";
-  let buyDestinationAssets: Array<{ symbol: "USDT" | "USDC"; network: string; asset_id: string }> = [];
+  type DestinationAsset = { symbol: "USDT" | "USDC"; network: string; asset_id: string };
+  let buyDestinationAssets: DestinationAsset[] = [];
+  let destinationAssets: DestinationAsset[] | undefined;
   type PaymentSource = { asset: string; symbol: "USDT" | "USDC"; network: string; asset_id: string; destination_asset_ids: string[] };
   let paymentSourceAssets: PaymentSource[] = [];
   let paymentSourceAsset = "";
   let destinationAssetId = "";
   $: offerToken = selectedOffer ? offerStablecoin(selectedOffer) : "USDT";
-  $: buyDestinationNetworks = buyDestinationAssets.filter(asset => asset.symbol === offerToken);
+  $: buyDestinationNetworks = buyDestinations(selectedOffer, destinationAssets, paymentSourceAssets, buyDestinationAssets);
   $: selectedBuyDestination = buyDestinationNetworks.find(asset => asset.asset_id === destinationAssetId)
     || buyDestinationNetworks.find(asset => asset.network === "ethereum")
     || buyDestinationNetworks[0]
@@ -60,7 +62,7 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
   // withheld from that transfer, so only the net amount has to be spendable.
   const balanceNetworkLabels: Record<string, string> = { ethereum: "Ethereum", sei: "Sei", "bnb-smart-chain": "BNB Smart Chain", "polygon-pos": "Polygon", "avalanche-c": "Avalanche", "arbitrum-one": "Arbitrum One", base: "Base", optimism: "Optimism", gnosis: "Gnosis", tron: "TRON", solana: "Solana", ton: "TON", near: "NEAR", sui: "Sui", aptos: "Aptos" };
   $: takerSide = selectedOffer ? offerDirection(selectedOffer) : "sell";
-  $: takerFee = selectedOffer ? p2pFeeSplit(selectedOffer.terms.usdt_amount) : null;
+  $: takerFee = selectedOffer ? p2pFeeSplit(selectedOffer.terms.usdt_amount, config?.p2p_fee?.connection_fee_units) : null;
   $: takerPaysToken = takerSide === "sell";
   $: takerSymbol = selectedOffer && takerPaysToken ? offerStablecoin(selectedOffer) : "EVER";
   $: takerAmount = selectedOffer ? (takerPaysToken ? takerFee?.basis ?? selectedOffer.terms.usdt_amount : selectedOffer.terms.ever_amount) : "";
@@ -69,7 +71,7 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
   // source network the provider can route to the seller's receiving network.
   $: paymentDestinationId = selectedOffer
     ? selectedOffer.terms.stablecoin_asset_id
-      || buyDestinationAssets.find(asset => asset.symbol === offerToken && asset.network === (selectedOffer?.terms.stablecoin_network || "ethereum"))?.asset_id
+      || (destinationAssets || buyDestinationAssets).find(asset => asset.symbol === offerToken && asset.network === (selectedOffer?.terms.stablecoin_network || "ethereum"))?.asset_id
       || ""
     : "";
   $: paymentNetworks = selectedOffer && takerPaysToken
@@ -90,8 +92,28 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
   // Reuse a connected wallet on the selected network. A verified EVM address is
   // still valid on every EVM chain, so it remains the fallback there.
   const defaultDestinationAddress = (network: string) => destinationAddressFor(network, wallets, evmAddress);
-  /** Prefer a network the trader already has a wallet for, without hiding the explicit picker. */
-  const preferredDestination = (symbol: string) => preferredDestinationAsset(buyDestinationAssets, symbol, wallets);
+  function buyDestinations(
+    offer: PublicOffer | null,
+    destinations: DestinationAsset[] | undefined,
+    sources: PaymentSource[],
+    legacyDestinations: DestinationAsset[],
+  ): DestinationAsset[] {
+    if (!offer || offerDirection(offer) !== "buy") return [];
+    const symbol = offerStablecoin(offer);
+    if (!destinations) return legacyDestinations.filter(asset => asset.symbol === symbol);
+    const sourceId = offer.terms.stablecoin_asset_id;
+    const source = sourceId
+      ? sources.find(asset => asset.asset_id === sourceId)
+      : sources.find(asset => asset.symbol === symbol && asset.network === (offer.terms.stablecoin_network || "ethereum"));
+    return destinations.filter(asset => asset.symbol === symbol && source?.destination_asset_ids.includes(asset.asset_id));
+  }
+  function preferredDestination(offer: PublicOffer) {
+    return preferredDestinationAsset(
+      buyDestinations(offer, destinationAssets, paymentSourceAssets, buyDestinationAssets),
+      offerStablecoin(offer),
+      wallets,
+    );
+  }
   $: destinationValid = !!selectedBuyDestination && isValidWalletAddress(destinationNetwork, destinationAddress.trim());
   // The taker of a sell offer receives EVER without signing that leg, so a
   // typed address is enough when no EVER wallet is connected or verified.
@@ -149,7 +171,7 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
     selectedOffer = offer;
     copied = "";
     paymentSourceAsset = "";
-    const initialDestination = preferredDestination(offerStablecoin(offer));
+    const initialDestination = preferredDestination(offer);
     destinationAssetId = initialDestination?.asset_id || "";
     destinationAddress = initialDestination ? defaultDestinationAddress(initialDestination.network) : "";
     everPayoutAddress = connectedAddress("everscale") || everAddress;
@@ -166,12 +188,13 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
     catch { copied = ""; }
   }
   onMount(() => {
-    void request<{ assets?: PaymentSource[]; buy_destination_assets?: typeof buyDestinationAssets }>("/p2p/assets")
+    void request<{ assets?: PaymentSource[]; destination_assets?: DestinationAsset[]; buy_destination_assets?: DestinationAsset[] }>("/p2p/assets")
       .then(result => {
         buyDestinationAssets = (result.buy_destination_assets || []).filter(asset => otcNetworkAllowed(asset.network));
+        destinationAssets = result.destination_assets?.filter(asset => otcNetworkAllowed(asset.network));
         paymentSourceAssets = (result.assets || []).filter(asset => otcNetworkAllowed(asset.network));
         if (selectedOffer && !destinationAssetId) {
-          const fallback = preferredDestination(offerToken);
+          const fallback = preferredDestination(selectedOffer);
           destinationAssetId = fallback?.asset_id || "";
           if (fallback && !destinationAddress) destinationAddress = defaultDestinationAddress(fallback.network);
         }
@@ -275,7 +298,7 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
   {@const selected = selectedOffer}
   {@const side = offerDirection(selected)}
   {@const token = offerStablecoin(selected)}
-  {@const fee = p2pFeeSplit(selected.terms.usdt_amount)}
+  {@const fee = p2pFeeSplit(selected.terms.usdt_amount, config?.p2p_fee?.connection_fee_units)}
   {@const isOwn = ownIds.includes(selected.id)}
   {@const offerChain = selected.terms.ethereum_chain_id ?? 1}
   {@const stablecoinNetwork = balanceNetworkLabels[selected.terms.stablecoin_network || "ethereum"] ?? selected.terms.stablecoin_network ?? "Ethereum"}
@@ -284,14 +307,14 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
   <dialog bind:this={dialog} class="offerDialog" aria-labelledby="otc-offer-details-title" on:cancel|preventDefault={closeOffer} on:click={(event) => { if (event.target === dialog) closeOffer(); }}>
     <div class="dialogHead"><div><span class="dialogEyebrow" class:sell={side === "sell"}>{side === "buy" ? say("BUY OFFER", "ОФФЕР НА ПОКУПКУ") : say("SELL OFFER", "ОФФЕР НА ПРОДАЖУ")}</span><h2 id="otc-offer-details-title">{say("Offer details", "Детали оффера")}</h2></div><button type="button" class="iconButton" aria-label={say("Close", "Закрыть")} on:click={closeOffer}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></button></div>
     <div class="dialogSummary"><div><span>{say("Price", "Цена")}</span><strong>{saleRate(selected.terms.ever_amount,selected.terms.usdt_amount)} <small>{token} / EVER</small></strong></div><div><span>{say("Amount", "Количество")}</span><strong>{selected.terms.ever_amount} <small>EVER</small></strong></div><div><span>{say("Total", "Сумма")}</span><strong>{selected.terms.usdt_amount} <small>{token}</small></strong></div></div>
-    {#if fee}<p class="feeSummary">{say("Separate service fee", "Отдельная комиссия сервиса")}: {fee.fee} USDT (3%). {token === "USDC" ? say("Calculated at nominal 1:1 USDC/USDT parity.", "Рассчитана по номинальному курсу 1:1 USDC/USDT.") : ""} {say("Accounted separately; not deducted from the transfer and not automatically collected.", "Учитывается отдельно; не вычитается из перевода и автоматически не взыскивается.")}</p>{/if}
+    {#if fee}<p class="feeSummary">{say("Service fee", "Комиссия сервиса")}: {fee.serviceFee} USDT (3%){fee.connectionFee && fee.connectionFee !== "0" ? ` + ${say("wallet connection fee", "комиссия подключения кошелька")} ${fee.connectionFee} USDT` : ""}. {token === "USDC" ? say("Calculated at nominal 1:1 USDC/USDT parity.", "Рассчитана по номинальному курсу 1:1 USDC/USDT.") : ""} {say("Paid by the stablecoin sender.", "Оплачивает отправитель стейблкоина.")}</p>{/if}
     <div class="addressList">
       <div class="addressRow"><img src="/icons/assets/ever.svg" alt="" width="22" height="22"><div><span>{side === "buy" ? say("EVER receiving wallet", "Кошелёк получения EVER") : say("Seller EVER wallet", "EVER-кошелёк продавца")}</span><code>{offerOwner(selected)}</code></div><button class="copyButton" type="button" aria-label={say("Copy EVER address", "Копировать EVER-адрес")} on:click={() => copyAddress(offerOwner(selected), "ever")}>{#if copied === "ever"}<span>{say("Copied", "Скопировано")}</span>{:else}<svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="7" y="7" width="9" height="10" rx="1.5" stroke="currentColor" stroke-width="1.5"/><path d="M12 7V4.5A1.5 1.5 0 0 0 10.5 3h-6A1.5 1.5 0 0 0 3 4.5v8A1.5 1.5 0 0 0 4.5 14H7" stroke="currentColor" stroke-width="1.5"/></svg>{/if}</button></div>      <div class="addressRow"><img src={token === "USDC" ? "/icons/assets/usdc.png" : "/icons/assets/usdt.png"} alt="" width="22" height="22"><div><span>{side === "buy" ? say(`${token} paying wallet · ${stablecoinNetwork}`, `Кошелёк оплаты ${token} · ${stablecoinNetwork}`) : say(`${token} receiving wallet · ${stablecoinNetwork}`, `Кошелёк получения ${token} · ${stablecoinNetwork}`)}</span><code>{selected.terms.usdt_address}</code></div><button class="copyButton" type="button" aria-label={say("Copy stablecoin address", "Копировать адрес стейблкоина")} on:click={() => copyAddress(selected.terms.usdt_address, "usdt")}>{#if copied === "usdt"}<span>{say("Copied", "Скопировано")}</span>{:else}<svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="7" y="7" width="9" height="10" rx="1.5" stroke="currentColor" stroke-width="1.5"/><path d="M12 7V4.5A1.5 1.5 0 0 0 10.5 3h-6A1.5 1.5 0 0 0 3 4.5v8A1.5 1.5 0 0 0 4.5 14H7" stroke="currentColor" stroke-width="1.5"/></svg>{/if}</button></div>
     </div>
     <div class="dialogFoot"><span><svg width="15" height="15" viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="7" stroke="currentColor" stroke-width="1.4"/><path d="M10 6v4l2.5 1.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>{say("Open until", "Действует до")} {new Date(selected.expires_at).toLocaleString($locale, { hour12: false })}</span>{#if isOwn && selected.state === "open"}<button type="button" class="cancelOffer" disabled={busy} on:click={() => { onCancel(selected.id); closeOffer(); }}>{say("Cancel offer", "Снять оффер")}</button>{/if}</div>
     {#if canAccept}
       <div class="acceptRow">
-        <p>{say(`Two transfers settle this offer: one side sends ${token}, the other sends EVER. There is no escrow, so verify all addresses before proceeding.`, `Для расчёта оффера нужны два перевода: одна сторона отправляет ${token}, другая — EVER. Эскроу нет, поэтому проверьте все адреса перед отправкой.`)}</p>
+        <p>{say(`Two transfers settle this offer: one side sends ${token}, the other sends EVER. Verify both addresses before proceeding.`, `Для расчёта оффера нужны два перевода: одна сторона отправляет ${token}, другая — EVER. Проверьте оба адреса перед отправкой.`)}</p>
         {#if side === "buy"}
           <div class="buyDestination">
             <span class="destinationLabel">{say(`${token} receiving network`, `Сеть получения ${token}`)}</span>
