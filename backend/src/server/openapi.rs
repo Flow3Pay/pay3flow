@@ -337,7 +337,7 @@ fn components() -> Value {
                 },
                 "p2p_fee": {
                     "type": "object",
-                    "description": "Per-deal fee terms for public offers and temporary-wallet settlement. fee_units in a frozen deal equals the 3% service fee plus the flat connection supplement; the supplement recovers the Reown/WalletConnect project cost, which is billed per monthly active user and RPC rather than per transfer.",
+                    "description": "Per-deal fee terms for public offers and temporary-wallet settlement. fee_units in a frozen deal equals the 3% service fee plus an optional operator supplement (default zero for every connector); the supplement recovers the Reown/WalletConnect project cost, which is billed per monthly active user and RPC rather than per transfer.",
                     "properties": {
                         "rate": { "type": "string", "example": "0.03" },
                         "payer": { "type": "string", "example": "stablecoin_sender" },

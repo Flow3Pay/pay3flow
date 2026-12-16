@@ -104,7 +104,7 @@ fn default_temp_gas_target() -> String {
 /// this is the operator's per-deal recovery amount, shown as a separate line
 /// in the frozen fee policy. Set `0` to disable it.
 fn default_connection_fee_usdt() -> String {
-    "0.50".into()
+    "0".into()
 }
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]

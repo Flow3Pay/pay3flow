@@ -439,10 +439,10 @@ mod tests {
         assert_eq!(terms["fee_policy"]["precision"], 6);
         assert_eq!(terms["fee_policy"]["basis_units"], "30000000");
         assert_eq!(terms["fee_policy"]["service_fee_units"], "900000");
-        assert_eq!(terms["fee_policy"]["connection_fee_units"], "500000");
-        assert_eq!(terms["fee_policy"]["fee_units"], "1400000");
+        assert_eq!(terms["fee_policy"]["connection_fee_units"], "0");
+        assert_eq!(terms["fee_policy"]["fee_units"], "900000");
         assert_eq!(terms["fee_policy"]["net_units"], "30000000");
-        assert_eq!(terms["fee_policy"]["gross_units"], "31400000");
+        assert_eq!(terms["fee_policy"]["gross_units"], "30900000");
         assert_eq!(terms["fee_policy"]["asset"], "USDT");
         assert_eq!(terms["fee_policy"]["basis_asset"], "USDT");
         assert_eq!(terms["fee_policy"]["conversion"]["rate"], "1");

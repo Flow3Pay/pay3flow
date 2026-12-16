@@ -237,8 +237,7 @@ payouts. Same-network deals use the exact booked token.
 Each P2P deal accrues a service fee exactly once from the gross USDT
 leg (`otc_p2p_fees`; startup also applies `backend/migrations/otc_p2p_fees.sql`).
 The fee is the 3% service component plus a flat per-deal connection
-supplement (`OTC_CONNECTION_FEE_USDT`, default `0.50` USDT = 500000
-six-decimal units; set `0` to disable). The supplement recovers the
+supplement (`OTC_CONNECTION_FEE_USDT`, default `0`). New offers for 1 USDT therefore require 1.03 USDT before any routing costs. An explicit nonzero setting applies to all connectors. The supplement recovers the
 Reown/WalletConnect project cost, which Reown bills per monthly active
 user and RPC rather than per transfer, so the platform passes a flat
 share of that bill to every deal. It is the platform's own fee, not a
