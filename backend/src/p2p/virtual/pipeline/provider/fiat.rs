@@ -218,15 +218,12 @@ impl P2pSearchService {
         batches: Option<&mpsc::Sender<RouteBatch>>,
     ) -> (Vec<P2pRoute>, bool) {
         let capabilities = self.provider_capabilities_for_query(query).await;
-        let provider_assets = capabilities
-            .iter()
-            .flat_map(|capability| capability.assets.iter().cloned())
-            .collect::<Vec<_>>();
         let mut symbols = if query.assets_explicit {
             query.assets.clone()
         } else {
-            provider_assets
+            capabilities
                 .iter()
+                .flat_map(|capability| capability.assets.iter())
                 .map(|asset| asset.symbol.clone())
                 .collect::<Vec<_>>()
         };
@@ -293,16 +290,27 @@ impl P2pSearchService {
         let mut jobs_by_provider = Vec::new();
         for capability in capabilities.iter() {
             let mut jobs = Vec::new();
+            // Only join symbols with real offers on the appropriate side.
+            // Provider catalogs can contain thousands of unrelated tokens.
+            let destinations = capability
+                .assets
+                .iter()
+                .filter(|asset| {
+                    exits
+                        .get(&asset.symbol)
+                        .is_some_and(|offers| !offers.is_empty())
+                })
+                .collect::<Vec<_>>();
             let mut pairs = capability
                 .assets
                 .iter()
-                .flat_map(|from| capability.assets.iter().map(move |to| (from, to)))
-                .filter(|(from, to)| {
-                    from != to
-                        && capability.supports(from, to)
-                        && symbols.contains(&from.symbol)
-                        && symbols.contains(&to.symbol)
+                .filter(|asset| {
+                    entries
+                        .get(&asset.symbol)
+                        .is_some_and(|offers| !offers.is_empty())
                 })
+                .flat_map(|from| destinations.iter().copied().map(move |to| (from, to)))
+                .filter(|(from, to)| from != to && capability.supports(from, to))
                 .collect::<Vec<_>>();
             pairs.sort_by_key(|(from, to)| {
                 (
