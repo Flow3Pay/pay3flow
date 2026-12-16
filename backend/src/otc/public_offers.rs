@@ -453,7 +453,7 @@ mod tests {
         assert_eq!(usdc_terms["stablecoin"], "USDC");
         assert_eq!(usdc_terms["fee_policy"]["asset"], "USDT");
         assert_eq!(usdc_terms["fee_policy"]["basis_asset"], "USDC");
-        assert_eq!(usdc_terms["fee_policy"]["fee_units"], "1400000");
+        assert_eq!(usdc_terms["fee_policy"]["fee_units"], "900000");
         assert_eq!(usdc_terms["fee_policy"]["conversion"]["rate"], "1");
         assert_eq!(terms["fee_policy"]["asset"], "USDT");
         assert_eq!(terms["fee_policy"]["payer"], "stablecoin_sender");
@@ -500,6 +500,9 @@ mod tests {
 
     #[test]
     fn p2p_fee_policy_rounds_up_at_six_decimals_without_a_floor() {
+        let cfg = super::super::config::Config::default();
+        let policy = fee_policy(1_000_000, "USDT", cfg.connection_fee_units().unwrap());
+        assert_eq!(policy["gross_units"], "1030000");
         let tiny = fee_policy(1, "USDT", 0);
         assert_eq!(tiny["fee_units"], "1");
         assert_eq!(tiny["service_fee_units"], "1");
@@ -642,7 +645,7 @@ mod tests {
         );
         assert_eq!(
             usdc.terms(&cfg).unwrap()["fee_policy"]["fee_units"],
-            "1400000"
+            "900000"
         );
         let mut invalid = body;
         invalid["direction"] = json!("anything");
