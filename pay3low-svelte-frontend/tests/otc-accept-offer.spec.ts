@@ -202,6 +202,7 @@ test("a direct NEAR payment lets a disconnected payer use and dismiss the wallet
 
   const selector = page.locator("#near-wallet-selector-modal .nws-modal-wrapper.open");
   await expect(selector).toBeVisible({ timeout: 15_000 });
+  await expect(modal).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("near-wallet-selector.png"), animations: "disabled" });
   await selector.locator(".close-button").click({ timeout: 5_000 });
   await expect(selector).toHaveCount(0);
@@ -213,25 +214,7 @@ test("a direct NEAR payment lets a disconnected payer use and dismiss the wallet
 
 test("one direct NEAR payment click prepares the deposit, signs once and submits its reference", async ({ page }) => {
   await page.addInitScript(() => { Reflect.set(window, "nearPaymentSignatures", 0); });
-  await page.route(/\/node_modules\/\.vite\/deps\/@near-wallet-selector_core\.js(?:\?|$)/, route => route.fulfill({
-    contentType: "application/javascript",
-    body: `
-      export async function setupWalletSelector() {
-        return {
-          store: {
-            getState: () => ({ accounts: [{ active: true, accountId: ${JSON.stringify(nearPayer)} }] }),
-            observable: { subscribe: () => ({ unsubscribe() {} }) },
-          },
-          wallet: async () => ({
-            signAndSendTransaction: async () => {
-              window.nearPaymentSignatures += 1;
-              return { transaction: { hash: ${JSON.stringify(nearHash)} } };
-            },
-          }),
-        };
-      }
-    `,
-  }));
+  await mockNearWallet(page);
   await page.route("https://rpc.mainnet.near.org/", route => route.fulfill({
     json: { result: { result: [...new TextEncoder().encode('{"total":"1000000000000000000000","available":"0"}')] } },
   }));
@@ -314,22 +297,24 @@ test("the receiving network picker excludes TRON and keeps the verified EVM addr
   await expect(choices.nth(1)).toHaveText("Polygon");
   await expect(choices.nth(0)).toHaveAttribute("aria-pressed", "true");
   expect(await choices.nth(0).locator("img").getAttribute("src")).toContain("eth");
-  const address = dialog.getByTestId("otc-buy-destination-address");
-  await expect(address).toHaveValue(eth);
+  await expect(dialog.getByTestId("otc-buy-destination-address")).toHaveCount(0);
+  const address = dialog.getByTestId("otc-buy-destination-wallet-filled");
+  await expect(address).toHaveText(eth);
   await expect(dialog.getByTestId("otc-accept-offer")).toBeEnabled();
   await choices.nth(1).click();
   await expect(choices.nth(1)).toHaveAttribute("aria-pressed", "true");
-  await expect(address).toHaveValue(eth);
+  await expect(address).toHaveText(eth);
   await expect(choices.getByText("TRON")).toHaveCount(0);
 });
 
 test("an EVER payer accepts a buy offer with a NEAR receiving address and only an EVER session", async ({ page }) => {
+  await mockNearWallet(page);
   const { calls } = await setup(page, {
     takerEver: "500", takerUsdt: null, offerDirection: "buy", sessionEthereum: false,
   });
   const dialog = await openOffer(page, "buy");
   await dialog.getByRole("button", { name: "NEAR", exact: true }).click();
-  await dialog.getByTestId("otc-buy-destination-address").fill(nearPayer);
+  await expect(dialog.getByTestId("otc-buy-destination-wallet-filled")).toHaveText(nearPayer);
   await dialog.getByTestId("otc-accept-offer").click();
   await expect(page.getByTestId("otc-p2p-deal-id")).toBeVisible();
   expect(calls.find(call => call.path === "/offers/offer-foreign/accept")?.body).toEqual({
@@ -342,6 +327,7 @@ test("an EVER payer accepts a buy offer with a NEAR receiving address and only a
 });
 
 test("a buy offer shows only destinations available from its booked stablecoin source", async ({ page }) => {
+  await mockNearWallet(page);
   const { calls } = await setup(page, {
     takerEver: "500", takerUsdt: null, offerDirection: "buy", bookedNearSource: true,
   });
@@ -350,7 +336,8 @@ test("a buy offer shows only destinations available from its booked stablecoin s
   await expect(networks).toHaveCount(1);
   await expect(networks.first()).toHaveText("NEAR");
   await expect(networks.first()).toHaveAttribute("aria-pressed", "true");
-  await dialog.getByTestId("otc-buy-destination-address").fill("taker.near");
+  await networks.first().click();
+  await expect(dialog.getByTestId("otc-buy-destination-wallet-filled")).toHaveText(nearPayer);
   await dialog.getByTestId("otc-accept-offer").click();
   await expect(page.getByTestId("otc-p2p-deal-id")).toBeVisible();
   expect(calls.find(call => call.path === "/offers/offer-foreign/accept")?.body).toMatchObject({
@@ -366,3 +353,25 @@ test("a rejected acceptance reports why instead of closing silently", async ({ p
   await expect(page.getByTestId("otc-error")).toHaveText("offer is no longer open");
   await expect(page.getByTestId("otc-p2p-deal-id")).toHaveCount(0);
 });
+
+async function mockNearWallet(page: Page) {
+  await page.route(/\/node_modules\/\.vite\/deps\/@near-wallet-selector_core\.js(?:\?|$)/, route => route.fulfill({
+    contentType: "application/javascript",
+    body: `
+      export async function setupWalletSelector() {
+        return {
+          store: {
+            getState: () => ({ accounts: [{ active: true, accountId: ${JSON.stringify(nearPayer)} }] }),
+            observable: { subscribe: () => ({ unsubscribe() {} }) },
+          },
+          wallet: async () => ({
+            signAndSendTransaction: async () => {
+              window.nearPaymentSignatures += 1;
+              return { transaction: { hash: ${JSON.stringify(nearHash)} } };
+            },
+          }),
+        };
+      }
+    `,
+  }));
+}

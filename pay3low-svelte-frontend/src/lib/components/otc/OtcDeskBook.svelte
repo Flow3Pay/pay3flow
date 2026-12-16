@@ -5,6 +5,7 @@
   import { request, type Config, type Direction, type Proposal, type WalletBalance } from "$lib/otc/service";
   import { saleRate, compareOfferRates, offerDirection, offerOwner, offerStablecoin, p2pFeeSplit, balanceUnits, offerShortfall, type PublicOffer } from "$lib/otc/public-offers";
   import { identiconDataUri } from "$lib/otc/identicon";
+  import { requestWalletConnection, walletDialogMode } from "$lib/wallet-dialog";
   import { connectedWalletAddress, destinationAddressFor, isValidWalletAddress, preferredDestinationAsset } from "$lib/wallet-address";
   import type { ConnectedWallet, WalletFamily } from "$lib/wallet-execution";
   import { networkIcon } from "$lib/icons";
@@ -89,9 +90,6 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
   $: takerShort = !!selectedOffer && offerShortfall(balanceUnits(takerAmount, takerPrecision), balanceUnits(takerAvailable, takerPrecision));
   /** Address of the connected wallet that can receive on this network, if any. */
   const connectedAddress = (network: string) => connectedWalletAddress(network, wallets);
-  // Reuse a connected wallet on the selected network. A verified EVM address is
-  // still valid on every EVM chain, so it remains the fallback there.
-  const defaultDestinationAddress = (network: string) => destinationAddressFor(network, wallets, evmAddress);
   function buyDestinations(
     offer: PublicOffer | null,
     destinations: DestinationAsset[] | undefined,
@@ -118,16 +116,20 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
   // The taker of a sell offer receives EVER without signing that leg, so a
   // typed address is enough when no EVER wallet is connected or verified.
   $: everPayoutValid = isEverscaleAddress(everPayoutAddress.trim());
-  $: destinationWallet = connectedAddress(destinationNetwork);
-  $: destinationWalletMatches = !!destinationWallet && destinationAddress.trim().toLowerCase() === destinationWallet.toLowerCase();
+  $: destinationAddress = destinationAddressFor(destinationNetwork, wallets, evmAddress);
+  let choosingWallet = false;
   function chooseDestination(assetId: string, network: string) {
     destinationAssetId = assetId;
-    const current = destinationAddress.trim();
-    // Keep a typed or reused address while it stays valid on the new network
-    // (for example when moving between two EVM chains).
-    destinationAddress = current && isValidWalletAddress(network, current)
-      ? current
-      : defaultDestinationAddress(network);
+    if (!destinationAddressFor(network, wallets, evmAddress)) {
+      // A native modal makes the portalled wallet picker inert.
+      dialog.close();
+      choosingWallet = true;
+      requestWalletConnection(network);
+    }
+  }
+  $: if (choosingWallet && !$walletDialogMode) {
+    choosingWallet = false;
+    if (selectedOffer && dialog && !dialog.open) dialog.showModal();
   }
   $: say = (en: string, ru: string) => $locale === "ru" ? ru : en;
   $: offers = listings.map(proposal => ({ proposal, direction: proposalDirection(proposal, config) })).filter(item => item.direction);
@@ -173,7 +175,6 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
     paymentSourceAsset = "";
     const initialDestination = preferredDestination(offer);
     destinationAssetId = initialDestination?.asset_id || "";
-    destinationAddress = initialDestination ? defaultDestinationAddress(initialDestination.network) : "";
     everPayoutAddress = connectedAddress("everscale") || everAddress;
     await tick();
     if (dialog && !dialog.open) dialog.showModal();
@@ -196,7 +197,6 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
         if (selectedOffer && !destinationAssetId) {
           const fallback = preferredDestination(selectedOffer);
           destinationAssetId = fallback?.asset_id || "";
-          if (fallback && !destinationAddress) destinationAddress = defaultDestinationAddress(fallback.network);
         }
       })
       .catch(() => { destinationAssetsError = say("Receiving networks are temporarily unavailable.", "Сети получения временно недоступны."); });
@@ -331,18 +331,13 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
               <p class="settlementNote">{destinationAssetsError || say("No supported receiving network is available for this token.", "Для этого токена нет доступной сети получения.")}</p>
             {/if}
           </div>
-          <label class="buyDestination">{say(`${token} receiving address`, `Адрес получения ${token}`)}
-            <input bind:value={destinationAddress} required autocomplete="off" spellcheck="false" placeholder={destinationNetwork === "ethereum" ? "0x…" : say("Address on selected network", "Адрес в выбранной сети")} disabled={busy} data-testid="otc-buy-destination-address" />
-          </label>
-          {#if destinationWallet && !destinationWalletMatches}
-            <button type="button" class="walletSource" data-testid="otc-buy-destination-wallet" disabled={busy} on:click={() => destinationAddress = destinationWallet}>
-              {say(`Use my ${networkLabel(destinationNetwork)} wallet`, `Использовать мой кошелёк ${networkLabel(destinationNetwork)}`)}
-              <code>{destinationWallet.slice(0, 6)}…{destinationWallet.slice(-4)}</code>
+          {#if destinationAddress}
+            <p class="walletSource" data-testid="otc-buy-destination-wallet-filled"><code>{destinationAddress}</code></p>
+          {:else if selectedBuyDestination}
+            <button type="button" class="walletSource" disabled={busy} on:click={() => chooseDestination(selectedBuyDestination!.asset_id, destinationNetwork)}>
+              {say("Connect wallet", "Подключить кошелёк")}
             </button>
-          {:else if destinationWalletMatches}
-            <p class="walletSource" data-testid="otc-buy-destination-wallet-filled">{say(`Reused your connected ${networkLabel(destinationNetwork)} wallet.`, `Использован подключённый кошелёк ${networkLabel(destinationNetwork)}.`)}</p>
           {/if}
-          {#if destinationAddress.trim() && !destinationValid}<p class="acceptError" role="alert">{say(`Enter a valid ${token} address for ${networkLabel(destinationNetwork)}.`, `Укажите корректный адрес ${token} в сети ${networkLabel(destinationNetwork)}.`)}</p>{/if}
           {#if destinationAssetsError}<p class="settlementNote" role="alert">{destinationAssetsError}</p>{/if}
         {:else}
           <div class="buyDestination">

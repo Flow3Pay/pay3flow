@@ -388,16 +388,16 @@
     const activeDealId = selectedId;
     const activeToken = session?.token;
     // Wallet SDKs can mount their own prompts beside the native deal dialog.
-    // Closing it releases the browser's modal layer while the prompt is active.
+    // Keep the order visible outside the top layer while the SDK is active.
     walletInteraction = true;
     activeDialog.close();
-    unlockPageScroll?.();
-    unlockPageScroll = undefined;
+    activeDialog.show();
     try {
       return await work();
     } finally {
       walletInteraction = false;
-      if (activeDialog.isConnected && dialog === activeDialog && selectedId === activeDealId && session?.token === activeToken) {
+      if (activeDialog.open && activeDialog.isConnected && dialog === activeDialog && selectedId === activeDealId && session?.token === activeToken) {
+        activeDialog.close();
         await present();
       }
     }
@@ -553,7 +553,10 @@
   }
 
   export async function openDeal(id: string, paymentSource?: string) {
-    if (walletInteraction) return;
+    if (walletInteraction) {
+      if (id === selectedId && dialog && !dialog.open) dialog.show();
+      return;
+    }
     if (paymentSource) preferredSources[id] = paymentSource;
     dismissed.delete(id);
     saveDismissed(session?.actor || "");
@@ -1018,6 +1021,7 @@
 
 <style>
   .dealDialog { position:fixed; top:50%; right:auto; bottom:auto; left:50%; margin:0; width:min(430px,calc(100% - 32px)); max-height:calc(100dvh - 32px); height:fit-content; padding:0; overflow:auto; transform:translate(-50%,-50%); border:1px solid var(--color-border-strong); border-radius:18px; background:var(--color-paper); color:var(--color-text); box-shadow:0 24px 80px #0005; }
+  .dealDialog[open]:not(:modal) { z-index: 100; }
   .dealDialog.chatOpen { box-sizing:border-box; width:min(896px,calc(100% - 32px)); height:min(680px,calc(100dvh - 32px)); padding:12px; overflow:hidden; }
   .dealDialog::backdrop { background:#10151bcc; backdrop-filter:blur(4px); }
   .modalPanels { display:grid; min-height:0; grid-template-columns:minmax(0,1fr); }
