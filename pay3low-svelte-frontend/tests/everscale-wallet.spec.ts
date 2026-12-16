@@ -287,3 +287,65 @@ test("TON shows the injected Trust Wallet bridge alongside TON Connect", async (
   await expect(picker.getByRole("button", { name: "Connect with TON Connect" })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("ton-choices.png") });
 });
+
+test("Solana uses the local Solflare icon and offers a configured WalletConnect relay", async ({ page }, testInfo) => {
+  await page.addInitScript(() => {
+    Reflect.set(window, "solana", { connect() {}, signTransaction() {} });
+    window.addEventListener("wallet-standard:app-ready", event => {
+      (event as CustomEvent).detail.register({
+        name: "Solflare", chains: ["solana:mainnet"], accounts: [],
+        features: { "standard:connect": { connect() {} } },
+      });
+    });
+  });
+  await setup(page, "missing");
+  await page.getByRole("button", { name: "Connect Solana wallet", exact: true }).click();
+  const picker = page.locator("#wallet-connections");
+  await expect(picker.locator('img[src="/icons/wallets/solflare.svg"]')).toBeVisible();
+  if (process.env.PUBLIC_REOWN_PROJECT_ID) {
+    await expect(picker.getByRole("button", { name: "Connect with WalletConnect" })).toBeVisible();
+  }
+  await page.screenshot({ path: testInfo.outputPath("solana-choices.png") });
+});
+
+test("NEAR selector lists a compatible injected Trust Wallet", async ({ page }) => {
+  await page.addInitScript(() => {
+    Reflect.set(window, "trustwallet", { near: {
+      signIn() {}, signOut() {}, getAccounts: async () => [],
+      signAndSendTransaction() {}, signAndSendTransactions() {},
+    } });
+  });
+  await setup(page, "missing");
+  await page.getByRole("button", { name: "Connect NEAR wallet", exact: true }).click();
+  await expect(page.locator("#near-wallet-selector-modal").getByText("Trust Wallet", { exact: true })).toBeVisible();
+  await expect(page.locator(".walletBackdrop")).toBeHidden();
+});
+
+test("TON prompt takes focus above the picker and returns on cancel", async ({ page }) => {
+  await page.route(/\/(?:@tonconnect_ui\.js|@tonconnect\/ui\/lib\/index\.mjs)(?:\?|$)/, route => route.fulfill({
+    contentType: "application/javascript",
+    body: `
+      export class TonConnectUI {
+        setConnectionNetwork() {}
+        onStatusChange() { return () => {}; }
+        onModalStateChange(callback) { this.notify = callback; return () => {}; }
+        async openModal() {
+          const cancel = document.createElement("button");
+          cancel.textContent = "Cancel TON connection";
+          cancel.style.cssText = "position:fixed;top:50%;left:30%;z-index:5000";
+          cancel.onclick = () => { cancel.remove(); this.notify({ status: "closed" }); };
+          document.body.append(cancel);
+          this.notify({ status: "opened" });
+          cancel.focus();
+        }
+      }
+    `,
+  }));
+  await setup(page, "missing");
+  await page.getByRole("button", { name: "Connect TON wallet", exact: true }).click();
+  const cancel = page.getByRole("button", { name: "Cancel TON connection" });
+  await expect(cancel).toBeFocused();
+  await expect(page.locator(".walletBackdrop")).toBeHidden();
+  await cancel.click();
+  await expect(page.locator("#wallet-connections")).toBeVisible();
+});

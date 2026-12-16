@@ -25,7 +25,7 @@ export default defineConfig({
     reuseExistingServer: !process.env.CI,
     timeout: 30_000,
   }, {
-    env: { SHARE_API_URL: `http://127.0.0.1:${sharePort}`, PUBLIC_AURORA_INTENTS_API_KEY: "playwright-widget-key" },
+    env: { PUBLIC_TONCONNECT_MANIFEST_URL: `${baseURL}/tonconnect-manifest.json`, SHARE_API_URL: `http://127.0.0.1:${sharePort}`, PUBLIC_AURORA_INTENTS_API_KEY: "playwright-widget-key" },
     command: process.env.PLAYWRIGHT_USE_PREBUILT_VENDOR === "1"
       ? `test -f static/vendor/hex-hot-kit.js && node node_modules/vite/bin/vite.js --host 127.0.0.1 --port ${port}`
       : `pnpm run dev --host 127.0.0.1 --port ${port}`,

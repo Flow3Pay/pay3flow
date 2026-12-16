@@ -212,7 +212,7 @@ test("a direct NEAR payment lets a disconnected payer use and dismiss the wallet
   expect(calls.filter(call => call.path === "/p2p/trades/deal-1/prepare")).toHaveLength(0);
 });
 
-test("one direct NEAR payment click prepares the deposit, signs once and submits its reference", async ({ page }) => {
+test("one direct NEAR payment click prepares the deposit, signs once and submits its reference", async ({ page }, testInfo) => {
   await page.addInitScript(() => { Reflect.set(window, "nearPaymentSignatures", 0); });
   await mockNearWallet(page);
   await page.route("https://rpc.mainnet.near.org/", route => route.fulfill({
@@ -221,6 +221,15 @@ test("one direct NEAR payment click prepares the deposit, signs once and submits
   const { calls } = await setup(page, { takerEver: "2", takerUsdt: "500", custodyNetwork: "near", offerNetwork: "near" });
   const modal = page.getByTestId("otc-p2p-modal");
   await modal.getByRole("button", { name: "Send directly", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => typeof Reflect.get(window, "finishSigning"))).toBe("function");
+  await expect(modal).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("order-signing.png"), animations: "disabled" });
+  await modal.getByRole("button", { name: "Close window", exact: true }).click();
+  await page.getByRole("tab", { name: /^My orders/ }).click();
+  await page.getByTestId("otc-open-active-deal").click();
+  await expect(modal).toBeVisible();
+  await expect(modal.getByTestId("otc-p2p-confirm")).toBeDisabled();
+  await page.evaluate(() => Reflect.get(window, "finishSigning")());
   await expect.poll(() => calls.filter(call => call.path === "/p2p/attempts/near-payment/reference").map(call => call.body))
     .toEqual([{ reference: nearHash }]);
   expect(calls.filter(call => call.path === "/p2p/trades/deal-1/prepare").map(call => call.body))
@@ -288,7 +297,7 @@ test("a buy offer names the seller's actual stablecoin network and warns about t
   await expect(dialog.getByTestId("otc-accept-offer")).toBeDisabled();
 });
 
-test("the receiving network picker excludes TRON and keeps the verified EVM address", async ({ page }) => {
+test("the receiving network picker excludes TRON and keeps the verified EVM address", async ({ page }, testInfo) => {
   await setup(page, { takerEver: "500", takerUsdt: "500", offerDirection: "buy" });
   const dialog = await openOffer(page, "buy");
   const choices = dialog.getByTestId("otc-buy-destination-network");
@@ -301,6 +310,7 @@ test("the receiving network picker excludes TRON and keeps the verified EVM addr
   const address = dialog.getByTestId("otc-buy-destination-wallet-filled");
   await expect(address).toHaveText(eth);
   await expect(dialog.getByTestId("otc-accept-offer")).toBeEnabled();
+  await page.screenshot({ path: testInfo.outputPath("recipient.png"), animations: "disabled" });
   await choices.nth(1).click();
   await expect(choices.nth(1)).toHaveAttribute("aria-pressed", "true");
   await expect(address).toHaveText(eth);
@@ -367,6 +377,7 @@ async function mockNearWallet(page: Page) {
           wallet: async () => ({
             signAndSendTransaction: async () => {
               window.nearPaymentSignatures += 1;
+              await new Promise(resolve => { window.finishSigning = resolve; });
               return { transaction: { hash: ${JSON.stringify(nearHash)} } };
             },
           }),

@@ -38,7 +38,7 @@
   let deals: P2pDeal[] = [];
   let selectedId = "";
   let busy = false;
-  let walletInteraction = false;
+  export let walletDealId = "";
   let error = "";
   let loadedActor = "";
   let configReady = false;
@@ -370,7 +370,7 @@
 
   async function present() {
     await tick();
-    if (dialog && !dialog.open && !walletInteraction) {
+    if (dialog && !dialog.open && !walletDealId) {
       unlockPageScroll?.();
       unlockPageScroll = lockPageScroll();
       dialog.showModal();
@@ -389,13 +389,13 @@
     const activeToken = session?.token;
     // Wallet SDKs can mount their own prompts beside the native deal dialog.
     // Keep the order visible outside the top layer while the SDK is active.
-    walletInteraction = true;
+    walletDealId = activeDealId;
     activeDialog.close();
     activeDialog.show();
     try {
       return await work();
     } finally {
-      walletInteraction = false;
+      walletDealId = "";
       if (activeDialog.open && activeDialog.isConnected && dialog === activeDialog && selectedId === activeDealId && session?.token === activeToken) {
         activeDialog.close();
         await present();
@@ -553,8 +553,17 @@
   }
 
   export async function openDeal(id: string, paymentSource?: string) {
-    if (walletInteraction) {
-      if (id === selectedId && dialog && !dialog.open) dialog.show();
+    if (walletDealId) {
+      if (id === walletDealId && dialog && !dialog.open && deals.some(item => item.id === id)) {
+        dismissed.delete(id);
+        saveDismissed(session?.actor || "");
+        selectedId = id;
+        await tick();
+        if (walletDealId === id && !dialog.open) {
+          unlockPageScroll = lockPageScroll();
+          dialog.show();
+        }
+      }
       return;
     }
     if (paymentSource) preferredSources[id] = paymentSource;
@@ -570,7 +579,7 @@
   }
 
   export async function openActive() {
-    if (walletInteraction || !session || !config?.p2p_available) return;
+    if (walletDealId || !session || !config?.p2p_available) return;
     autoOpen = true;
     await refresh();
     const active = deals.filter(p2pActive);
