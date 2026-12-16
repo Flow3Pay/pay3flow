@@ -756,7 +756,8 @@ fn error_message(error: AppError) -> String {
         | AppError::Unauthorized(message)
         | AppError::Forbidden(message)
         | AppError::NotImplemented(message)
-        | AppError::Unavailable(message) => message,
+        | AppError::Unavailable(message)
+        | AppError::RateLimited { message, .. } => message,
         AppError::Internal(error) => error.to_string(),
     }
 }

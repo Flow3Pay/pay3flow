@@ -285,6 +285,25 @@ pub async fn record_usage(
     Ok(())
 }
 
+/// Resolve a key id from its public prefix. The usage middleware calls this
+/// only after a handler has already proven the secret, so the prefix alone is
+/// enough to attribute the request.
+pub async fn id_by_prefix(pool: &DbPool, prefix: &str) -> Result<Option<Uuid>, Error> {
+    let client = pool.get().await?;
+    Ok(client
+        .query_opt("SELECT id FROM b2b_api_keys WHERE prefix = $1", &[&prefix])
+        .await?
+        .map(|row| row.get("id")))
+}
+
+/// The lookup prefix of an `sk_` bearer, or `None` for any other credential.
+pub fn secret_prefix(authorization: Option<&str>) -> Option<String> {
+    let token = bearer_token(authorization)?;
+    token
+        .starts_with("sk_")
+        .then(|| token.chars().take(16).collect())
+}
+
 fn encode_hex(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
@@ -344,6 +363,16 @@ mod tests {
         let (start, end) = utc_day_bounds(now);
         assert_eq!(start.to_rfc3339(), "2026-11-11T00:00:00+00:00");
         assert_eq!(end.to_rfc3339(), "2026-11-12T00:00:00+00:00");
+    }
+
+    #[test]
+    fn secret_prefix_only_matches_project_keys() {
+        let issued = issue(KeyEnv::Test).expect("issue");
+        let header = format!("Bearer {}", issued.secret);
+        assert_eq!(secret_prefix(Some(&header)), Some(issued.prefix));
+        assert_eq!(secret_prefix(Some("Bearer eyJhbGciOi.payload.sig")), None);
+        assert_eq!(secret_prefix(Some("Bearer b2b_wallet_abc")), None);
+        assert_eq!(secret_prefix(None), None);
     }
 
     #[test]

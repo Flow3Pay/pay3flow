@@ -404,15 +404,21 @@ fn components() -> Value {
                 "properties": {
                     "name": { "type": "string", "minLength": 2, "maxLength": 64 },
                     "scopes": { "type": "array", "minItems": 1, "uniqueItems": true,
-                        "items": { "type": "string", "enum": ["orders:write", "orders:read"] } }
+                        "items": { "type": "string", "enum": ["orders:write", "orders:read"] } },
+                    "daily_request_limit": { "type": "integer", "format": "int64", "minimum": 0, "maximum": 10000000,
+                        "description": "Requests per UTC day. 0 means no limit and is the default." }
                 }
             },
             "B2BToken": {
-                "type": "object", "required": ["id", "name", "prefix", "env", "scopes", "created_at", "revoked_at"],
+                "type": "object", "required": ["id", "name", "prefix", "env", "status", "scopes", "daily_request_limit", "requests_today", "last_used_at", "created_at", "revoked_at"],
                 "properties": {
                     "id": { "type": "string", "format": "uuid" }, "name": { "type": "string" },
                     "prefix": { "type": "string" }, "env": { "type": "string" },
+                    "status": { "type": "string", "enum": ["active", "revoked"] },
                     "scopes": { "type": "array", "items": { "type": "string" } },
+                    "daily_request_limit": { "type": "integer", "format": "int32", "minimum": 0, "description": "Requests per UTC day; 0 means no limit." },
+                    "requests_today": { "type": "integer", "format": "int64", "minimum": 0, "description": "Requests already charged to the key in the current UTC day." },
+                    "last_used_at": { "type": "string", "format": "date-time", "nullable": true },
                     "created_at": { "type": "string", "format": "date-time" },
                     "revoked_at": { "type": "string", "format": "date-time", "nullable": true }
                 }
@@ -420,6 +426,69 @@ fn components() -> Value {
             "B2BTokenCreated": {
                 "type": "object", "required": ["token", "secret"],
                 "properties": { "token": { "$ref": "#/components/schemas/B2BToken" }, "secret": { "type": "string" } }
+            },
+            "B2BActivityPoint": {
+                "type": "object",
+                "required": ["bucket_start", "requests", "ok", "errors_4xx", "errors_5xx", "latency_avg_ms", "latency_p50_ms", "latency_p95_ms", "partial"],
+                "properties": {
+                    "bucket_start": { "type": "string", "format": "date-time" },
+                    "requests": { "type": "integer", "format": "int64", "minimum": 0 },
+                    "ok": { "type": "integer", "format": "int64", "minimum": 0, "description": "2xx/3xx remainder of the bucket." },
+                    "errors_4xx": { "type": "integer", "format": "int64", "minimum": 0 },
+                    "errors_5xx": { "type": "integer", "format": "int64", "minimum": 0 },
+                    "latency_avg_ms": { "type": "integer", "format": "int64", "nullable": true, "description": "Exact mean; null when the bucket carried no requests." },
+                    "latency_p50_ms": { "type": "integer", "format": "int64", "nullable": true, "description": "Request-weighted median of the hourly buckets; null until the rollup writes percentiles." },
+                    "latency_p95_ms": { "type": "integer", "format": "int64", "nullable": true, "description": "Worst hourly p95 inside the bucket." },
+                    "partial": { "type": "boolean", "description": "The bucket is still being written to." }
+                }
+            },
+            "B2BActivityTotals": {
+                "type": "object",
+                "required": ["requests", "ok", "errors_4xx", "errors_5xx", "latency_avg_ms", "latency_p95_ms"],
+                "properties": {
+                    "requests": { "type": "integer", "format": "int64", "minimum": 0 },
+                    "ok": { "type": "integer", "format": "int64", "minimum": 0 },
+                    "errors_4xx": { "type": "integer", "format": "int64", "minimum": 0 },
+                    "errors_5xx": { "type": "integer", "format": "int64", "minimum": 0 },
+                    "latency_avg_ms": { "type": "integer", "format": "int64", "nullable": true },
+                    "latency_p95_ms": { "type": "integer", "format": "int64", "nullable": true }
+                }
+            },
+            "B2BKeyUsage": {
+                "type": "object",
+                "required": ["id", "name", "prefix", "env", "status", "scopes", "project_id", "project_name", "daily_request_limit", "requests_today", "requests", "errors", "last_used_at"],
+                "properties": {
+                    "id": { "type": "string", "format": "uuid" }, "name": { "type": "string" },
+                    "prefix": { "type": "string" }, "env": { "type": "string" },
+                    "status": { "type": "string", "enum": ["active", "revoked"] },
+                    "scopes": { "type": "array", "items": { "type": "string" } },
+                    "project_id": { "type": "string", "format": "uuid" },
+                    "project_name": { "type": "string" },
+                    "daily_request_limit": { "type": "integer", "format": "int32", "minimum": 0 },
+                    "requests_today": { "type": "integer", "format": "int64", "minimum": 0 },
+                    "requests": { "type": "integer", "format": "int64", "minimum": 0, "description": "Requests inside the selected period." },
+                    "errors": { "type": "integer", "format": "int64", "minimum": 0 },
+                    "last_used_at": { "type": "string", "format": "date-time", "nullable": true }
+                }
+            },
+            "B2BActivity": {
+                "type": "object",
+                "required": ["period", "bucket", "timezone", "env", "project_id", "from", "to", "generated_at", "latest_bucket", "percentiles_pending", "totals", "series", "keys"],
+                "properties": {
+                    "period": { "type": "string", "enum": ["24h", "7d", "30d", "90d", "all"] },
+                    "bucket": { "type": "string", "enum": ["hour", "day"] },
+                    "timezone": { "type": "string", "description": "Bucket and daily-limit reset timezone. Always UTC in this phase." },
+                    "env": { "type": "string", "nullable": true },
+                    "project_id": { "type": "string", "format": "uuid", "nullable": true },
+                    "from": { "type": "string", "format": "date-time" },
+                    "to": { "type": "string", "format": "date-time" },
+                    "generated_at": { "type": "string", "format": "date-time" },
+                    "latest_bucket": { "type": "string", "format": "date-time", "nullable": true, "description": "Newest written usage bucket, for the freshness marker." },
+                    "percentiles_pending": { "type": "boolean", "description": "Traffic exists but no bucket carries latency percentiles yet." },
+                    "totals": { "$ref": "#/components/schemas/B2BActivityTotals" },
+                    "series": { "type": "array", "items": { "$ref": "#/components/schemas/B2BActivityPoint" } },
+                    "keys": { "type": "array", "items": { "$ref": "#/components/schemas/B2BKeyUsage" } }
+                }
             },
     });
     schemas.extend(
@@ -1805,6 +1874,8 @@ const OPERATIONS: &[Operation] = &[
     ("/api/b2b/projects/{project_id}/tokens", "get", "List project tokens", "List metadata for this merchant's project tokens.", "B2B", false, true),
     ("/api/b2b/projects/{project_id}/tokens", "post", "Create a test token", "Create a scoped test token. The full secret appears only in this response.", "B2B", true, true),
     ("/api/b2b/projects/{project_id}/tokens/{token_id}", "delete", "Revoke a token", "Revoke a token in the merchant's project. Requests with the token will fail after revocation.", "B2B", false, true),
+    ("/api/b2b/activity", "get", "API usage activity", "Requests, error classes, latency and per-key daily limit meters across the merchant's projects, aggregated from hourly usage buckets.", "B2B", false, true),
+    ("/api/b2b/projects/{project_id}/activity", "get", "Project API usage activity", "The same usage series and limit meters scoped to one project.", "B2B", false, true),
 ];
 
 fn add_operation(paths: &mut Map<String, Value>, operation: Operation) {
@@ -1841,8 +1912,11 @@ fn add_operation(paths: &mut Map<String, Value>, operation: Operation) {
         ) {
             operation["responses"]["403"] =
                 json!({"description": "The test token lacks the required scope"});
+            operation["responses"]["429"] = json!({
+                "description": "The test token is over its daily request limit. `Retry-After` and the `X-RateLimit-*` headers carry the meter; the counter resets at 00:00 UTC."
+            });
             json!([{ "bearerAuth": [] }, { "b2bTestToken": [] }])
-        } else if path.starts_with("/api/b2b/projects") {
+        } else if path.starts_with("/api/b2b/projects") || path == "/api/b2b/activity" {
             json!([{ "bearerAuth": [] }, { "b2bWalletSession": [] }])
         } else if path == "/api/b2b/session" {
             json!([{ "b2bWalletSession": [] }])
@@ -2015,6 +2089,9 @@ fn response_schema(path: &str, method: &str) -> Value {
         }
         ("/api/b2b/webhooks", "post") => schema_ref("B2BWebhookEndpoint"),
         ("/api/b2b/analytics", "get") => schema_ref("B2BAnalytics"),
+        ("/api/b2b/activity", "get") | ("/api/b2b/projects/{project_id}/activity", "get") => {
+            schema_ref("B2BActivity")
+        }
         ("/api/p2p/route-activity", "get") => json!({
             "type": "object",
             "required": ["source_currency", "target_currency", "hours"],
@@ -2110,6 +2187,22 @@ fn extra_parameters(path: &str, method: &str) -> Vec<Value> {
             "name": "period", "in": "query", "required": false,
             "description": "Time range. Longer ranges use daily, weekly, or monthly buckets.",
             "schema": { "type": "string", "enum": ["1h", "1d", "1w", "1m", "3m", "6m", "1y", "all"], "default": "1w" }
+        }));
+    }
+    if matches!(
+        path,
+        "/api/b2b/activity" | "/api/b2b/projects/{project_id}/activity"
+    ) && method == "get"
+    {
+        parameters.push(json!({
+            "name": "period", "in": "query", "required": false,
+            "description": "Window of the series. `24h` is bucketed per hour, the rest per UTC day.",
+            "schema": { "type": "string", "enum": ["24h", "7d", "30d", "90d", "all"], "default": "7d" }
+        }));
+        parameters.push(json!({
+            "name": "env", "in": "query", "required": false,
+            "description": "Keep one environment only. Omit to report test and live together.",
+            "schema": { "type": "string", "enum": ["test", "live"] }
         }));
     }
     if path == "/api/p2p/discovery" && method == "get" {

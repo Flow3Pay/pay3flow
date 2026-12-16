@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import time
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
@@ -78,12 +79,53 @@ def main():
     api(transfer, 404, bearer=read_only["secret"])
     api(transfer, 404, bearer=stranger)
 
+    activity = "/api/b2b/activity"
+    api(activity, 401)
+    api(f"{activity}?period=1y", 400, bearer=owner)
+    usage, headers = api(activity, 200, bearer=owner)
+    assert "no-store" in headers["Cache-Control"], "activity must not be cached"
+    assert usage["period"] == "7d" and usage["bucket"] == "day" and usage["timezone"] == "UTC"
+    assert len(usage["series"]) == 7 and usage["series"][-1]["partial"], "today is partial"
+    assert {key["name"] for key in usage["keys"]} == {"Integration", "Status reader"}
+    assert secret not in json.dumps(usage), "activity must never carry a secret"
+    hourly, _ = api(f"{activity}?period=24h", 200, bearer=owner)
+    assert hourly["bucket"] == "hour" and len(hourly["series"]) == 24
+    scoped, _ = api(f"{projects}/{a['id']}/activity", 200, bearer=owner)
+    assert [key["name"] for key in scoped["keys"]] == ["Integration"], "activity is project-scoped"
+    api(f"{projects}/{a['id']}/activity", 404, bearer=stranger)
+
+    def counted(name):
+        """Usage is written off the response path, so poll for the counter."""
+        for _ in range(20):
+            snapshot, _ = api(activity, 200, bearer=owner)
+            entry = next(key for key in snapshot["keys"] if key["name"] == name)
+            if entry["requests_today"]:
+                return entry
+            time.sleep(0.25)
+        raise AssertionError(f"{name}: usage was never recorded")
+
+    integration = counted("Integration")
+    assert integration["last_used_at"] and integration["daily_request_limit"] == 0
+
+    api(tokens_b, 400, method="POST", bearer=owner,
+        value={"name": "Negative", "scopes": ["orders:read"], "daily_request_limit": -1})
+    metered, _ = api(tokens_b, 201, method="POST", bearer=owner,
+                     value={"name": "Metered", "scopes": ["orders:read"], "daily_request_limit": 1})
+    assert metered["token"]["daily_request_limit"] == 1 and metered["token"]["requests_today"] == 0
+    transfers = "/api/v1/transfers"
+    api(transfers, 200, bearer=metered["secret"])
+    assert counted("Metered")["requests_today"] >= 1
+    _, limited = api(transfers, 429, bearer=metered["secret"])
+    assert limited["X-RateLimit-Limit"] == "1" and limited["X-RateLimit-Remaining"] == "0"
+    assert int(limited["Retry-After"]) >= 0 and int(limited["X-RateLimit-Reset"]) > 0
+
     revoke = f"{tokens_a}/{issued['token']['id']}"
     api(revoke, 404, method="DELETE", bearer=stranger)
     api(revoke, 204, method="DELETE", bearer=owner)
     api(revoke, 204, method="DELETE", bearer=owner)
     api(transfer, 401, bearer=secret)
-    print("B2B token creation, permissions, project isolation, one-time secret, and revocation passed")
+    print("B2B token creation, permissions, project isolation, one-time secret, usage activity, "
+          "daily limits, and revocation passed")
 
 
 if __name__ == "__main__":

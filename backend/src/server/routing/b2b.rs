@@ -1,12 +1,17 @@
 //! HTTP surface for the B2B crypto routing API and the hosted payment page.
 
-use axum::extract::{Path, Query, State};
+use std::time::Instant;
+
+use axum::extract::{Path, Query, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
+use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Response};
 use axum::Json;
+use chrono::Utc;
 use serde::Deserialize;
 use uuid::Uuid;
 
+use crate::b2b::activity::ActivityQuery;
 use crate::b2b::model::{
     CreateCheckoutRequest, CreateTransferRequest, CreateWebhookRequest, QuoteRequest,
 };
@@ -169,7 +174,56 @@ async fn project_key(
             scope.as_str()
         )));
     }
+    let now = Utc::now();
+    if keys::over_daily_limit(&state.pool, &key, now).await? {
+        return Err(AppError::RateLimited {
+            message: format!(
+                "This token reached its daily limit of {} requests",
+                key.daily_request_limit
+            ),
+            limit: key.daily_request_limit,
+            reset: keys::utc_day_bounds(now).1,
+        });
+    }
     Ok(Some(key))
+}
+
+/// Count every request a project key authenticated, into the hourly buckets the
+/// portal's Activity page reads (§5.2, §5.3.2). The prefix is attributed only
+/// when the handler did not answer `401`, so an unverified secret can never
+/// inflate another key's counters, and the write happens off the response path.
+pub async fn record_key_usage(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let prefix = keys::secret_prefix(
+        request
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok()),
+    );
+    let started = Instant::now();
+    let response = next.run(request).await;
+    let status = response.status();
+    let Some(prefix) = prefix.filter(|_| status != StatusCode::UNAUTHORIZED) else {
+        return response;
+    };
+    let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let pool = state.pool.clone();
+    tokio::spawn(async move {
+        let recorded = match keys::id_by_prefix(&pool, &prefix).await {
+            Ok(Some(key_id)) => {
+                keys::record_usage(&pool, key_id, status.as_u16(), latency_ms, Utc::now()).await
+            }
+            Ok(None) => return,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = recorded {
+            tracing::warn!(error = %error, "api key usage accounting failed");
+        }
+    });
+    response
 }
 
 fn portal_error(error: Error) -> AppError {
@@ -298,6 +352,43 @@ pub async fn create_project_token(
         state
             .b2b
             .create_token(owner, project_id, body)
+            .await
+            .map_err(portal_error)?,
+    ))
+}
+
+/// `GET /api/b2b/activity` — usage series and limit meters across the
+/// merchant's projects (§5.2).
+pub async fn activity(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<ActivityQuery>,
+) -> Result<Response, AppError> {
+    let owner = portal_owner(&state, &headers).await?;
+    Ok(private_json(
+        StatusCode::OK,
+        state
+            .b2b
+            .activity(owner, None, &query)
+            .await
+            .map_err(portal_error)?,
+    ))
+}
+
+/// `GET /api/b2b/projects/:project_id/activity` — the same series scoped to
+/// one project.
+pub async fn project_activity(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(project_id): Path<Uuid>,
+    Query(query): Query<ActivityQuery>,
+) -> Result<Response, AppError> {
+    let owner = portal_owner(&state, &headers).await?;
+    Ok(private_json(
+        StatusCode::OK,
+        state
+            .b2b
+            .activity(owner, Some(project_id), &query)
             .await
             .map_err(portal_error)?,
     ))

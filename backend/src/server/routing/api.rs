@@ -87,6 +87,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/b2b/webhooks", post(b2b::create_webhook))
         .route("/api/b2b/orders", get(b2b::list_orders))
         .route("/api/b2b/analytics", get(b2b::analytics))
+        .route("/api/b2b/activity", get(b2b::activity))
         .route(
             "/api/b2b/session/challenge",
             post(b2b::wallet_challenge).layer(DefaultBodyLimit::max(4096)),
@@ -107,6 +108,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/b2b/projects/:project_id/tokens/:token_id",
             axum::routing::delete(b2b::revoke_project_token),
+        )
+        .route(
+            "/api/b2b/projects/:project_id/activity",
+            get(b2b::project_activity),
         )
         .route("/api/exchange/orders", post(exchange::create_order))
         .route("/api/exchange/orders", get(exchange::list_orders))
@@ -283,6 +288,10 @@ pub fn router(state: AppState) -> Router {
         .layer(middleware::from_fn_with_state(
             state.clone(),
             anonymous::track_request,
+        ))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            b2b::record_key_usage,
         ))
         .layer(middleware::from_fn_with_state(b2b_enabled, b2b_launch_gate))
         .with_state(state)

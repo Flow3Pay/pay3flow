@@ -14,10 +14,34 @@ Status: phase 1 implemented · 2026-11-10 · scope: v1
 Open **B2B → Projects**, select **Connect Ethereum wallet**, and sign the
 displayed message. You can also sign in with an existing Pay3Flow user session
 JWT to access its projects. Choose or create a project. **Create API token**
-lets you name a test token and
+lets you name a test token, set its **requests per day** (`0` means no limit,
+and the form makes you pick it on purpose) and
 choose checkout creation, transfer reads, or both. Copy the full `sk_test_…`
-secret when shown. The dashboard lists its prefix and permissions afterward.
+secret when shown. The keys table then lists prefix, environment, permissions,
+daily limit, requests used today, last use and status.
 Revocation immediately refuses subsequent requests with that token.
+
+### Usage monitoring
+
+**B2B → Activity** reads the hourly `b2b_api_key_usage` buckets, never raw
+request logs: requests stacked by status class, the 4xx/5xx share, latency, and
+a daily-limit meter per key. `GET /api/b2b/activity` serves the whole
+workspace and `GET /api/b2b/projects/{project_id}/activity` one project; both
+take `period` (`24h`, `7d`, `30d`, `90d`, `all`; `24h` is bucketed per hour,
+the rest per UTC day) and an optional `env` filter, and both answer with the
+`B2BActivity` schema. Buckets and the daily reset are UTC. The response
+reports `latest_bucket` so the page can mark stale aggregation and
+`percentiles_pending` while the rollup job has not written `latency_p50_ms` /
+`latency_p95_ms` — until then the series carries the exact average latency per
+bucket. Status classes are counted, not individual status codes.
+
+Every request a project key authenticates is counted into the hourly bucket of
+its key, whatever the response status; a call that fails authentication with
+`401` is not. The write happens off the response path, so a counter can lag a
+request by a moment. When a key passes its daily limit the next call answers
+`429` with `Retry-After`, `X-RateLimit-Limit`, `X-RateLimit-Remaining` and
+`X-RateLimit-Reset`; the counter resets at 00:00 UTC and `0` means no limit.
+Lowering a limit below today's usage blocks further calls until the reset.
 
 Send the token as `Authorization: Bearer sk_test_…`. `orders:write` authorizes
 `POST /api/v1/payments`. `orders:read` authorizes `GET /api/v1/transfers` and
