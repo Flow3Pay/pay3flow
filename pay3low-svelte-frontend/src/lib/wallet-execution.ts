@@ -3,6 +3,7 @@ import type { RouteExecution, RouteExecutionAction } from "$lib/exchange";
 import type { EIP1193Provider } from "viem";
 import type { AppKitNetwork } from "@reown/appkit/networks";
 import { sei } from "viem/chains";
+import { injectedProviderAdapter } from "./injected-provider";
 import { decimalToAtomic, atomicToDecimal, sameWalletAddress } from "./wallet-amount";
 import { TRON_CHAIN_ID, connectTronProvider, ensureTronMainnet, tronProvider, tronAddress, broadcastTron, type TronProvider } from "./tron-wallet";
 import { connectEverscale, restoreEverscale, observeEverscale, isEverscaleAddress, type EverscaleConnection } from "./everscale-wallet";
@@ -56,35 +57,8 @@ const LEGACY_EVM_CONNECTOR_ID = "pay3flow-injected";
 const EVM_CONNECTOR_KEY = "pay3flow.evm-connector";
 
 function injectedWalletTarget() {
-  const provider = (window as Window & { ethereum?: EIP1193Provider & {
-    off?: EIP1193Provider["removeListener"];
-  } }).ethereum;
-  // Returning `undefined` lets wagmi fall back to its own detection instead of
-  // failing configuration when a browser only exposes EIP-6963 wallets.
-  if (!provider) return undefined;
-
-  // Some wallet extensions expose an EIP-1193 proxy whose `removeListener`
-  // getter returns a newly-bound function. That violates the Proxy invariant
-  // for its non-configurable property and makes wagmi's injected connector
-  // throw while inspecting the provider. Give wagmi a plain adapter instead;
-  // keep request/event methods bound to the extension's original provider.
-  return {
-    id: LEGACY_EVM_CONNECTOR_ID,
-    name: "Browser wallet",
-    provider: {
-      request: provider.request.bind(provider),
-      on: provider.on.bind(provider),
-      removeListener: (event, listener) => {
-        // Prefer the equivalent `off` API where available. Do not read the
-        // broken `removeListener` property from the proxied extension object.
-        try {
-          provider.off?.call(provider, event, listener);
-        } catch {
-          // Event subscriptions are scoped to the cached connector lifetime.
-        }
-      },
-    } satisfies EIP1193Provider,
-  };
+  const provider = hasInjectedEvmProvider() ? (window as Window & { ethereum?: unknown }).ethereum : undefined;
+  return injectedProviderAdapter(provider, LEGACY_EVM_CONNECTOR_ID, "Browser wallet");
 }
 
 export interface PreparedWalletAction {
@@ -255,7 +229,7 @@ function hasInjectedEvmProvider(): boolean {
 }
 
 export function usesAppKitEvm(): boolean {
-  if (!env.PUBLIC_REOWN_PROJECT_ID?.trim()) return false;
+  if (!walletConnectEvmAvailable()) return false;
   const mobile = matchMedia("(max-width: 980px)").matches
     && (navigator.maxTouchPoints > 0 || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent));
   return !(mobile && hasInjectedEvmProvider());
@@ -300,7 +274,7 @@ async function appKit() {
   return evmApp;
 }
 
-async function waitForEvmAddress(modal: import("@reown/appkit").AppKit): Promise<Address> {
+async function waitForEvmAddress(modal: import("@reown/appkit").AppKit, walletConnect: boolean): Promise<Address> {
   const existing = modal.getAddress("eip155");
   if (existing?.startsWith("0x")) return existing as Address;
   return new Promise<Address>((resolve, reject) => {
@@ -319,7 +293,8 @@ async function waitForEvmAddress(modal: import("@reown/appkit").AppKit): Promise
       else if (opened && !finished && !modal.getAddress("eip155")) { cleanup(); reject(new Error("Wallet connection was cancelled")); }
     });
     if (finished) { unsubscribeAccount(); unsubscribeState(); return; }
-    void modal.open({ view: "Connect", namespace: "eip155" }).catch(cause => { cleanup(); reject(cause); });
+    const view = walletConnect ? "ConnectingWalletConnectBasic" : "Connect";
+    void modal.open({ view, namespace: "eip155" }).catch(cause => { cleanup(); reject(cause); });
   });
 }
 
@@ -332,12 +307,18 @@ async function injectedApp() {
         import("@reown/appkit/networks"),
       ]);
       const supported = [networks.mainnet, networks.gnosis, networks.arbitrum, networks.base, networks.polygon, networks.avalanche, networks.bsc, networks.optimism, networks.linea, networks.plasma, networks.ink, sei] as const;
-      // `injected()` without an explicit target enables EIP-6963 discovery, so
-      // every installed extension gets its own connector instead of sharing the
-      // aggregated `window.ethereum` proxy (which hangs for some wallets).
+      // Wagmi discovers EIP-6963 announcements separately from this legacy
+      // fallback. Keep the fallback's id stable even if injection arrives late.
       // `shimDisconnect: false` skips the extra `wallet_requestPermissions`
       // round-trip that stalls Rainbow and similar providers.
-      const connector = injected({ target: injectedWalletTarget, shimDisconnect: false });
+      const connector = injected({
+        target: {
+          id: LEGACY_EVM_CONNECTOR_ID,
+          name: "Browser wallet",
+          provider: () => injectedWalletTarget()?.provider,
+        },
+        shimDisconnect: false,
+      });
       const transports = Object.fromEntries(supported.map((chain) => [
         chain.id,
         chain.id === 1
@@ -411,7 +392,7 @@ export async function evmWalletChoices(): Promise<EvmWalletChoice[]> {
   const announced = ordered.filter(connector => connector.id !== LEGACY_EVM_CONNECTOR_ID);
   // The legacy aggregated proxy is only a fallback; hide it when extensions
   // announce themselves so the picker lists real wallets.
-  const visible = announced.length ? announced : ordered;
+  const visible = announced.length ? announced : ordered.filter(() => Boolean(injectedWalletTarget()));
   const injected = visible.map(connector => {
     const id = connector.id ?? "";
     const brand = EVM_WALLET_BRANDING[id];
@@ -422,11 +403,7 @@ export async function evmWalletChoices(): Promise<EvmWalletChoice[]> {
     };
   });
   if (walletConnectEvmAvailable()) {
-    // Without a real injected provider the legacy proxy would only surface a
-    // broken entry, so when WalletConnect is configured it stands alone.
-    // WalletConnect goes last: an installed extension is the direct route.
-    const choices = announced.length || hasInjectedEvmProvider() ? [...injected, { id: WALLETCONNECT_EVM_CONNECTOR_ID, name: "WalletConnect", icon: "/icons/wallets/walletconnect.svg" }] : [{ id: WALLETCONNECT_EVM_CONNECTOR_ID, name: "WalletConnect", icon: "/icons/wallets/walletconnect.svg" }];
-    return choices;
+    injected.push({ id: WALLETCONNECT_EVM_CONNECTOR_ID, name: "WalletConnect", icon: "/icons/wallets/walletconnect.svg" });
   }
   return injected;
 }
@@ -436,11 +413,12 @@ export async function extraExecutionWalletChoices(network: string) {
 }
 
 async function connectInjectedEvm(config: unknown, chainId: number, connectorId?: string): Promise<EvmConnection> {
-  const { connect, getAccount } = await import("@wagmi/core");
-  const account = getAccount(config as Parameters<typeof getAccount>[0]);
-  if (account.isConnected && account.address) {
+  const { connect, getAccount, getConnections, switchConnection } = await import("@wagmi/core");
+  const wagmiConfig = config as Parameters<typeof getAccount>[0];
+  const account = getAccount(wagmiConfig);
+  if (account.isConnected && account.address && (!connectorId || account.connector?.id === connectorId)) {
     if (account.chainId !== chainId) await switchEvmChain(config, chainId);
-    const active = getAccount(config as Parameters<typeof getAccount>[0]);
+    const active = getAccount(wagmiConfig);
     if (!active.address || active.chainId !== chainId) throw new Error("Wallet did not switch to the selected network");
     return { family: "evm", address: active.address, chainId, config };
   }
@@ -451,8 +429,9 @@ async function connectInjectedEvm(config: unknown, chainId: number, connectorId?
   for (const connector of connectors) {
     let timeout: number | undefined;
     try {
-      const connected = await Promise.race([
-        connect(config as Parameters<typeof connect>[0], { connector: connector as Parameters<typeof connect>[1]["connector"] }),
+      const existing = getConnections(wagmiConfig).find(connection => connection.connector === connector);
+      const connected = existing ? await switchConnection(wagmiConfig, { connector: existing.connector }) : await Promise.race([
+        connect(wagmiConfig, { connector: connector as Parameters<typeof connect>[1]["connector"] }),
         new Promise<never>((_, reject) => {
           timeout = window.setTimeout(() => reject(new Error(`${connector.name ?? "Wallet"} did not respond. Check the wallet window and try again.`)), 30_000);
         }),
@@ -460,7 +439,7 @@ async function connectInjectedEvm(config: unknown, chainId: number, connectorId?
       if (!connected.accounts[0]) throw new Error("Injected wallet did not return an account");
       try { localStorage.setItem(EVM_CONNECTOR_KEY, connector.id ?? ""); } catch { /* Storage is optional. */ }
       if (connected.chainId !== chainId) await switchEvmChain(config, chainId);
-      const active = getAccount(config as Parameters<typeof getAccount>[0]);
+      const active = getAccount(wagmiConfig);
       if (!active.address || active.chainId !== chainId) throw new Error("Wallet did not switch to the selected network");
       return { family: "evm", address: active.address, chainId, config };
     } catch (error) {
@@ -478,18 +457,16 @@ async function connectInjectedEvm(config: unknown, chainId: number, connectorId?
 export async function connectEvm(network: string, connectorId?: string): Promise<EvmConnection> {
   const chainId = chainIdForNetwork(network);
   if (!chainId) throw new Error(`Embedded EVM execution is unavailable for ${network}`);
-  if (connectorId === WALLETCONNECT_EVM_CONNECTOR_ID && !walletConnectEvmAvailable()) {
-    throw new Error("WalletConnect is not configured");
-  }
-  // An explicit injected connector (a picked MetaMask/Trust Wallet) must
-  // never be rerouted through the AppKit/WalletConnect modal just because a
-  // Reown project id is configured; only an unpicked connect (mobile
-  // deep-link flow) goes through AppKit when there is no injected provider.
-  if (connectorId === WALLETCONNECT_EVM_CONNECTOR_ID || (!connectorId && usesAppKitEvm())) {
+  const walletConnect = connectorId === WALLETCONNECT_EVM_CONNECTOR_ID;
+  if (walletConnect && !walletConnectEvmAvailable()) throw new Error("WalletConnect is not configured");
+  // Respect an explicitly chosen injected connector even when Reown is configured.
+  if (walletConnect || (!connectorId && usesAppKitEvm())) {
     const { modal, config } = await appKit();
-    await waitForEvmAddress(modal);
+    await waitForEvmAddress(modal, walletConnect);
     const { getAccount } = await import("@wagmi/core");
-    await switchEvmChain(config, chainId);
+    if (getAccount(config as Parameters<typeof getAccount>[0]).chainId !== chainId) {
+      await switchEvmChain(config, chainId);
+    }
     const active = getAccount(config as Parameters<typeof getAccount>[0]);
     if (!active.address || active.chainId !== chainId) throw new Error("Wallet did not switch to the selected network");
     return { family: "evm", address: active.address, chainId, config };

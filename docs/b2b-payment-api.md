@@ -11,9 +11,9 @@ Status: phase 1 implemented · 2026-11-10 · scope: v1
 
 ## Dashboard API tokens
 
-Open **B2B → Projects**, select **Connect Ethereum wallet**, and sign the
-displayed message. You can also sign in with an existing Pay3Flow user session
-JWT to access its projects. Choose or create a project. **Create API token**
+Open **B2B**, choose **Connect wallet**, and sign the displayed message to
+open the dashboard. You can also use an existing Pay3Flow user session JWT
+to access its projects. Under **Projects**, choose or create a project. **Create API token**
 lets you name a test token, set its **requests per day** (`0` means no limit,
 and the form makes you pick it on purpose) and
 choose checkout creation, transfer reads, or both. Copy the full `sk_test_…`
@@ -21,9 +21,13 @@ secret when shown. The keys table then lists prefix, environment, permissions,
 daily limit, requests used today, last use and status.
 Revocation immediately refuses subsequent requests with that token.
 
+The dashboard’s **API docs** section provides an endpoint search, request and
+response schemas, cURL examples, and a downloadable B2B OpenAPI document.
+It reads the deployed backend’s OpenAPI contract to list the available methods.
+
 ### Usage monitoring
 
-**B2B → Activity** reads the hourly `b2b_api_key_usage` buckets, never raw
+**Activity** in the dashboard reads the hourly `b2b_api_key_usage` buckets, never raw
 request logs: requests stacked by status class, the 4xx/5xx share, latency, and
 a daily-limit meter per key. `GET /api/b2b/activity` serves the whole
 workspace and `GET /api/b2b/projects/{project_id}/activity` one project; both
@@ -44,7 +48,8 @@ request by a moment. When a key passes its daily limit the next call answers
 Lowering a limit below today's usage blocks further calls until the reset.
 
 Send the token as `Authorization: Bearer sk_test_…`. `orders:write` authorizes
-`POST /api/v1/payments`. `orders:read` authorizes `GET /api/v1/transfers` and
+`POST /api/v1/payments` and previews for the merchant's test routing pilot.
+`orders:read` authorizes `GET /api/v1/transfers` and
 `GET /api/v1/transfers/{id}` for the project's test checkouts. A test token pins
 the order's environment to `test`. That label does not switch the configured
 quote provider to a sandbox. Project management accepts either a B2B wallet
@@ -52,24 +57,63 @@ session or an existing Pay3Flow user JWT. Other authenticated B2B operations
 retain their user JWT requirements. Token permissions are limited to the
 issuing project. This dashboard issues test tokens only.
 
+### Receiving assets
+
+A test project token with `orders:read` can call `GET /api/v1/receiving-assets`
+for exact token IDs, networks, symbols, decimals, and contracts or mints. Submit
+the token's `asset_id` and an address to `POST /api/v1/receiving-assets/validate`
+to check the destination format. Use a receiving address that can accept funds
+without a separate destination memo or tag.
+
+For exact-output quotes and checkouts, pass the catalogue ID as
+`output.asset_id` alongside `output.asset`, `output.network` and the decimal
+`output.amount`. Pay3Flow pins the token ID and returns it as `output_asset_id`
+on the quote and on the quote attached to a transfer. If the provider declines
+the route before a checkout is created, the checkout endpoint returns HTTP 400
+with `error: "route_unavailable"`. An eligible asset can still lack liquidity
+for a specific input or amount.
+
 ### Wallet sign-in API
 
-1. Send `POST /api/b2b/session/challenge` with `{"address":"0x…"}`. The response
-   contains `id`, `message`, `origin`, and `expires_at`.
+1. Read `GET /api/b2b/session/chains`, then send `POST /api/b2b/session/challenge`
+   with `{"chain":"tron","address":"T…"}` for the selected network. Omitting
+   `chain` selects Ethereum. The response includes the chain, message, origin,
+   expiry and signing parameters. A dashboard proxy can supply its own origin
+   when both it and the API are on loopback. A deployment uses its configured origin.
 2. Verify the origin matches the intended dashboard. Sign the exact message
-   from the response with the Ethereum account using `personal_sign` (EIP-191).
-   The challenge expires in five minutes and can be redeemed once.
+   with the selected wallet. Ethereum uses `personal_sign` (EIP-191), TRON uses
+   `signMessageV2`, and the other networks use the same signing protocols as
+   OTC wallet ownership proofs. Each challenge expires in five minutes and can
+   be redeemed once.
 3. Send `POST /api/b2b/session/proof` with
-   `{"challenge_id":"…","signature":"0x…"}`. Use the returned `token` as a
+   `challenge_id`, `signature`, and the protocol-specific `public_key` or
+   `proof` fields when required. Use the returned `token` as a
    bearer for `/api/b2b/projects` and its token routes. The session expires
    after one hour. Revoke it with `DELETE /api/b2b/session`.
 
-The browser dashboard stores the session in a secure, HttpOnly cookie. The
-signed message authorizes sign-in only. Each Ethereum address gets its own
-workspace. The proof uses EIP-191 signer recovery for externally owned accounts.
+The dashboard creates a secure, HttpOnly session cookie after wallet sign-in.
+The signed message authorizes sign-in only. Each network and address pair owns
+its own workspace. Existing Ethereum wallets open their original projects.
+Ethereum, TRON, Solana, Sui, Aptos and supported standard TON wallets are
+available. NEAR and Everscale are listed when their ownership verification is
+configured. Existing Pay3Flow user JWTs continue to work on the API.
+
+On B2B Projects, choose **Connect wallet** to open the shared Pay3Flow wallet
+picker. It shows the networks this B2B instance can verify. When the browser
+exposes multiple Ethereum, Solana or Sui wallets, choose the wallet you want to
+sign with. Ethereum supports EIP-6963 discovery and legacy browser
+injection. With `PUBLIC_REOWN_PROJECT_ID` configured on the frontend and the
+dashboard origin allowed in Reown, Ethereum also offers WalletConnect for QR
+pairing and mobile wallets. A wallet must be able to sign the ownership message
+for the selected network.
+
 Set `b2b_wallet_origin` in the backend TOML when the dashboard uses a different
-origin from the hosted checkout. For mobile pairing, configure the frontend's
-`PUBLIC_REOWN_PROJECT_ID` and allow the dashboard origin in Reown.
+origin from the hosted checkout.
+
+Running the dashboard locally needs `b2b_enabled = true` in the backend TOML:
+the launch gate otherwise answers 404 for the whole surface, and the dashboard
+reports “B2B is unavailable on this instance.” on the sign-in panel. The
+loopback dashboard origin itself needs no configuration.
 
 ## 1. Model
 
@@ -781,3 +825,95 @@ documented in [`b2b-merchant-portal.md`](b2b-merchant-portal.md). Anonymous
 swaps and checkout remain supported.
 
 
+
+## Testnet checkout in API docs
+
+On a Tidepool-enabled instance, sign in and open **Business → API docs → Test a
+payment**. Choose a project and one of its active test keys with `orders:write`.
+Choose Base Sepolia or Ethereum Sepolia as the source, then enter the amount and
+wallet addresses. The result is a hosted checkout for test USDC to test USDT in
+the other network. The hosted page names both Sepolia networks.
+
+The dashboard calls `POST /api/b2b/projects/{project_id}/tokens/{token_id}/test-checkout`
+with a merchant session and `Idempotency-Key`. The selected key's ID identifies
+the project and capabilities. The server verifies ownership, test mode, status,
+scope and request quota, and records the request under that key. The API token
+secret is shown once when issued and never needs to be pasted to run this test.
+External clients continue to send their bearer test key to `POST /api/v1/payments`.
+
+`GET /api/b2b/testnet` exposes availability to signed-in dashboard sessions.
+`b2b_tidepool_checkout` defaults to false. Enabling it requires the Tidepool
+testnet provider (`https://www.usetidepool.tech`) or a loopback test fixture.
+The dashboard request cannot override the two testnet pairs or their contracts.
+
+## TRON to TON routing pilot
+
+The pilot compares USDT on TRON with the native coin on TON, called GRAM in
+the provider catalogs. It uses the existing Pay3Flow amount, asset and 1Click
+quote types. Direct 1Click and Relay quotes compete on the requested amount.
+Pay3Flow also compares 1Click followed by Relay and Relay followed by 1Click
+through USDC on Base. Both cascade estimates use the same Base USDC contract
+and match provider amounts in atomic units. In an exact-output estimate the
+router quotes the second hop first and adds the configured Base transfer cost
+to its required input. In an exact-input estimate the router subtracts that
+cost before quoting the second hop. An unpriced Base transfer appears in
+`missing_costs`. The sender's TRON transfer fee is separate.
+
+The signed-in pilot merchant opens **Business → Payment links**. The endpoints
+accept the existing B2B wallet session or merchant bearer JWT. An eligible
+project can also preview routes using its `orders:write` test token.
+
+| Endpoint | Behavior |
+| --- | --- |
+| `GET /api/b2b/routes` | Read the merchant's pilot environment. |
+| `POST /api/b2b/routes/preview` | Return the ranked indicative routes using the quote request. HTTP 202 indicates a pending snapshot. |
+| `POST /api/b2b/routes/checkout` | Create the best freshly quoted direct checkout using the checkout request and a required `Idempotency-Key`. |
+| `POST /api/v1/payments` | Create the same routed checkout through the standard B2B payment API. Accepts a merchant JWT or a test project token with `orders:write`. |
+| `POST /api/v1/quotes`, then `POST /api/v1/transfers` | Request a routed quote and accept it separately with a merchant JWT. |
+
+Snapshots are keyed by trade side and canonical atomic amount within the
+configured merchant, environment, corridor and fee policy. They expire after
+five seconds or at the earliest provider expiry. A cold read starts a bounded
+background refresh and returns immediately. The checkout requests fresh quotes
+with the real recipient and refund address and keeps the selected provider.
+Relay checkout requires a strict, single-use exact-output deposit quote with
+a provider deadline. Cascade estimates never return payment instructions.
+
+For issued Relay deposits, the worker looks up the deposit address in
+`/requests/v3`, including regenerated request IDs. It matches the recipient,
+refund address and originating deposit and verifies the native TON payout
+through the configured TON indexer before reporting payment. A failed Relay
+fill remains processing while Relay can retry or refund. A refund requires
+matching USDT refund evidence. The 1Click pilot also checks TON payout evidence.
+Both B2B APIs use the pilot when the merchant, environment and corridor match.
+Other B2B routes use 1Click. Test project tokens can only use the test pilot.
+
+The quote exposes the requested `app_fee_bps` and the transfer exposes
+`confirmed_platform_fee` once an actual credit is attributable. Relay accrual
+uses the actual USDC credit to the configured wallet. For 1Click, credits are
+counted only from successful Verifier transfer events matching the reported
+intent, input asset and quoted fee recipient. An absent, batched or otherwise
+unattributable credit stays unconfirmed. Refunded orders add no pilot revenue.
+
+### Pilot configuration and verification
+
+- `b2b_route_pilot_merchant` is one internal B2B merchant UUID. Unset disables
+  the pilot. `b2b_route_pilot_env` is `live` by default. The fixture environment
+  `test` requires loopback quote providers and a loopback TON proof API.
+- `b2b_route_execution` defaults to false. Enable it after checking the chosen
+  provider's exact tokens, shipping instructions, settlement, refund and fee
+  evidence. `b2b_relay_execution` is a separate Relay-specific gate. Disabling
+  issuance blocks new executable quotes for the pilot corridor through all
+  B2B entry points. Settlement lookups continue for previously issued orders.
+- `B2B_RELAY_API_KEY` enables Relay quotes and status. Configure the EVM accrual
+  wallet with `B2B_RELAY_FEE_RECIPIENT` and the 1Click accrual recipient with
+  `B2B_FEE_RECIPIENT`. Both respect the existing B2B margin policy and cap.
+- `b2b_base_gas_usdc` is the optional conservative estimate for the additional
+  Base transfer, in Base USDC. `b2b_ton_proof_url` selects the TON indexer and
+  `B2B_TON_PROOF_API_KEY` is optional. 1Click fee verification uses the FastNEAR
+  transaction index by default. Override with `b2b_near_fee_index_url` and
+  optionally `B2B_NEAR_FEE_INDEX_API_KEY`.
+- Run `python3 backend/tests/b2b-route-pilot.py --backend <built backend>`.
+  The harness starts a temporary PostgreSQL instance and loopback providers,
+  checks tenant isolation, FastQuote latency, ranking, concurrent retries,
+  restart recovery, TON payout evidence, actual fee accrual and refunds.

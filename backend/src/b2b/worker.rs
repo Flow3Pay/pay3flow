@@ -11,6 +11,12 @@ use super::*;
 /// locks and does not need this lock.
 const WORKER_LOCK: i64 = 0x4232_424C_4F43_4B31;
 
+struct VerifiedFee {
+    asset: &'static str,
+    recipient: String,
+    amount: String,
+}
+
 impl Service {
     pub fn start(self) {
         if !self.is_enabled() {
@@ -57,11 +63,21 @@ impl Service {
 
     async fn poll_orders(&self) -> Result<()> {
         for order in self.accepted_orders().await? {
+            if order.provider == relay::PROVIDER {
+                if let Err(error) = self.poll_relay(&order).await {
+                    tracing::warn!(order_id = %order.order_id, %error, "B2B Relay poll failed");
+                }
+                continue;
+            }
+            if order.provider != "near-intents" {
+                tracing::warn!(order_id = %order.order_id, provider = %order.provider, "unknown B2B provider");
+                continue;
+            }
             let status = self
                 .near
                 .status_with_memo(&order.deposit_address, order.deposit_memo.as_deref())
                 .await;
-            let status = match status {
+            let mut status = match status {
                 Ok(status) => status,
                 Err(error) => {
                     tracing::warn!(
@@ -73,9 +89,172 @@ impl Service {
                 }
             };
             let mapped = map_provider_status(&status.status, &status.raw, &order.input_amount);
-            if let Some(next) = next_order_status(&order.status, mapped) {
-                self.apply_status(&order, next, &status.raw).await?;
+            let pilot = order
+                .settlement_quote
+                .as_ref()
+                .filter(|_| order.routing_pilot);
+            if matches!(mapped, Some("paid" | "overpaid"))
+                && order.settlement_quote.as_ref().is_some_and(|quote| {
+                    if order.routing_pilot {
+                        pilot_amount(quote, &status.raw, &order.deposit_address).is_none()
+                    } else {
+                        !confirms_settlement(quote, &status.raw, &order.deposit_address)
+                    }
+                })
+            {
+                tracing::warn!(order_id = %order.order_id, "Pay3Flow status did not confirm the requested settlement");
+                continue;
             }
+            if let Some(quote) = pilot.filter(|_| matches!(mapped, Some("paid" | "overpaid"))) {
+                let Some(recipient) = status
+                    .raw
+                    .pointer("/quoteResponse/quoteRequest/recipient")
+                    .and_then(Value::as_str)
+                else {
+                    continue;
+                };
+                let Some(amount) = pilot_amount(quote, &status.raw, &order.deposit_address) else {
+                    continue;
+                };
+                let hashes = tx_hashes(&status.raw["swapDetails"], "destinationChainTxHashes");
+                match self
+                    .confirm_ton_payout(hashes.iter().map(String::as_str), recipient, &amount)
+                    .await
+                {
+                    Ok(Some(hash)) => {
+                        status.raw["swapDetails"]["destinationChainTxHashes"] = json!([hash]);
+                        status.raw["swapDetails"]["amountOutFormatted"] = json!(amount);
+                    }
+                    Ok(None) => continue,
+                    Err(error) => {
+                        tracing::warn!(order_id = %order.order_id, %error, "B2B TON proof unavailable");
+                        continue;
+                    }
+                }
+            }
+            if matches!(order.status.as_str(), "paid" | "overpaid")
+                && !matches!(mapped, Some("paid" | "overpaid"))
+            {
+                tracing::warn!(order_id = %order.order_id, "1Click status changed after payout");
+                continue;
+            }
+            let mut verified_fee = None;
+            if let Some((reader, quote)) =
+                self.near_fees.as_ref().zip(pilot).filter(|_| {
+                    order.captured_bps > 0 && matches!(mapped, Some("paid" | "overpaid"))
+                })
+            {
+                match reader.read(&status.raw, quote).await {
+                    Ok(Some((recipient, amount))) => {
+                        verified_fee = Some(VerifiedFee {
+                            asset: "USDT",
+                            recipient,
+                            amount,
+                        });
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        tracing::warn!(order_id = %order.order_id, %error, "1Click fee evidence is unavailable")
+                    }
+                }
+            }
+            if let Some(next) = next_order_status(&order.status, mapped) {
+                self.apply_status(&order, next, &status.raw, verified_fee.as_ref())
+                    .await?;
+            } else if let Some(fee) = verified_fee {
+                let mut client = self.client().await?;
+                let tx = client.transaction().await?;
+                self.record_verified_fee(&tx, &order, &fee).await?;
+                tx.commit().await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn confirm_ton_payout<'a>(
+        &self,
+        hashes: impl Iterator<Item = &'a str>,
+        recipient: &str,
+        amount: &str,
+    ) -> Result<Option<String>> {
+        let proof = self
+            .ton_proof
+            .as_ref()
+            .ok_or_else(|| Error::Unavailable("TON proof is unavailable".into()))?;
+        for hash in hashes.take(5) {
+            if let Some(confirmed) = proof.payout(hash, recipient, amount).await? {
+                return Ok(Some(confirmed));
+            }
+        }
+        Ok(None)
+    }
+
+    async fn poll_relay(&self, order: &AcceptedOrder) -> Result<()> {
+        let relay = self
+            .relay
+            .as_ref()
+            .ok_or_else(|| Error::Unavailable("Relay is not configured".into()))?;
+        let quote = order
+            .settlement_quote
+            .as_ref()
+            .ok_or_else(|| Error::Unavailable("Relay quote is missing".into()))?;
+        let rows = relay.requests(&order.deposit_address).await?;
+        let Some(row) = relay::linked_request(&rows, &order.deposit_address, quote) else {
+            return Ok(());
+        };
+        let mut details = json!({"originChainTxHashes": [row["depositAddress"]["depositTxHash"]]});
+        let status = match row["status"].as_str() {
+            Some("success") => {
+                let recipient = quote["recipient"]
+                    .as_str()
+                    .ok_or_else(|| Error::Unavailable("Relay recipient is missing".into()))?;
+                let received = self
+                    .confirm_ton_payout(
+                        relay::successful_tx_hashes(row, relay::TON),
+                        recipient,
+                        &order.output_amount,
+                    )
+                    .await?;
+                let Some(received) = received else {
+                    return Ok(());
+                };
+                details["destinationChainTxHashes"] = json!([received]);
+                details["amountOutFormatted"] = json!(order.output_amount);
+                "paid"
+            }
+            Some("refund") => {
+                let Some((hash, amount)) = relay::confirmed_refund(row, quote) else {
+                    tracing::warn!(order_id = %order.order_id, "Relay refund lacks transaction evidence");
+                    return Ok(());
+                };
+                details["refundTxHash"] = json!(hash);
+                details["refundedAmountFormatted"] = json!(amount);
+                "refunded"
+            }
+            // Relay's failure can still be followed by a payout or a refund.
+            Some("failure" | "depositing" | "pending" | "submitted") => "processing",
+            _ => return Ok(()),
+        };
+        if matches!(order.status.as_str(), "paid" | "overpaid") && status != "paid" {
+            tracing::warn!(order_id = %order.order_id, %status, "Relay status changed after payout");
+            return Ok(());
+        }
+        let fee = (status == "paid")
+            .then(|| relay::collected_fee(row, quote))
+            .flatten()
+            .map(|(recipient, amount)| VerifiedFee {
+                asset: "USDC",
+                recipient,
+                amount,
+            });
+        let raw = json!({"swapDetails": details});
+        if status != order.status {
+            self.apply_status(order, status, &raw, fee.as_ref()).await?;
+        } else if let Some(fee) = fee {
+            let mut client = self.client().await?;
+            let tx = client.transaction().await?;
+            self.record_verified_fee(&tx, order, &fee).await?;
+            tx.commit().await?;
         }
         Ok(())
     }
@@ -85,6 +264,7 @@ impl Service {
         order: &AcceptedOrder,
         new_status: &str,
         provider_raw: &Value,
+        verified_fee: Option<&VerifiedFee>,
     ) -> Result<()> {
         let mut client = self.client().await?;
         let tx = client.transaction().await?;
@@ -102,8 +282,13 @@ impl Service {
         }
         self.record_attempts(&tx, order, provider_raw, new_status)
             .await?;
+        let pilot = order.routing_pilot;
         if matches!(new_status, "paid" | "overpaid") {
-            self.record_fee(&tx, order).await?;
+            if let Some(fee) = verified_fee {
+                self.record_verified_fee(&tx, order, fee).await?;
+            } else if !pilot && order.provider == "near-intents" {
+                self.record_fee(&tx, order).await?;
+            }
         }
         let body = self
             .transfer_body(&tx, order.merchant_id, order.order_id)
@@ -115,6 +300,21 @@ impl Service {
             status = new_status,
             "b2b order status changed"
         );
+        Ok(())
+    }
+
+    async fn record_verified_fee(
+        &self,
+        tx: &tokio_postgres::Transaction<'_>,
+        order: &AcceptedOrder,
+        fee: &VerifiedFee,
+    ) -> Result<()> {
+        tx.execute(
+            "INSERT INTO b2b_fee_ledger (merchant_id, order_id, asset, amount, captured_bps, recipient)
+             SELECT $1, $2, $3, $4, $5, $6
+             WHERE NOT EXISTS (SELECT 1 FROM b2b_fee_ledger WHERE order_id = $2)",
+            &[&order.merchant_id, &order.order_id, &fee.asset, &fee.amount, &order.captured_bps, &fee.recipient],
+        ).await?;
         Ok(())
     }
 
@@ -192,23 +392,35 @@ ON CONFLICT (chain, tx_hash, kind) DO NOTHING
             .and_then(Value::as_str)
             .unwrap_or(&order.output_amount);
         for hash in tx_hashes(&details, "destinationChainTxHashes") {
-            tx.execute(
-                r#"
+            let inserted = tx
+                .execute(
+                    r#"
 INSERT INTO b2b_attempts
     (order_id, quote_id, kind, chain, tx_hash, amount, status)
 VALUES ($1, $2, 'delivery', $3, $4, $5, $6)
 ON CONFLICT (chain, tx_hash, kind) DO NOTHING
 "#,
-                &[
-                    &order.order_id,
-                    &order.quote_id,
-                    &order.output_network,
-                    &hash,
-                    &delivery_amount,
-                    &status,
-                ],
-            )
-            .await?;
+                    &[
+                        &order.order_id,
+                        &order.quote_id,
+                        &order.output_network,
+                        &hash,
+                        &delivery_amount,
+                        &status,
+                    ],
+                )
+                .await?;
+            if order.routing_pilot && inserted == 0 {
+                let saved = tx.query_one(
+                    "SELECT order_id FROM b2b_attempts WHERE chain = $1 AND tx_hash = $2 AND kind = 'delivery'",
+                    &[&order.output_network, &hash],
+                ).await?;
+                if saved.get::<_, Uuid>(0) != order.order_id {
+                    return Err(Error::Conflict(
+                        "TON payout is already attributed to another checkout".into(),
+                    ));
+                }
+            }
         }
         if let Some(hash) = details
             .get("refundTxHash")
@@ -239,6 +451,64 @@ ON CONFLICT (chain, tx_hash, kind) DO NOTHING
         }
         Ok(())
     }
+}
+
+fn pilot_amount(quote: &Value, status: &Value, deposit: &str) -> Option<String> {
+    let request = &quote["quoteRequest"];
+    let observed = &status["quoteResponse"];
+    if observed["quote"]["depositAddress"] != deposit
+        || ![
+            "originAsset",
+            "destinationAsset",
+            "recipient",
+            "refundTo",
+            "swapType",
+        ]
+        .iter()
+        .all(|field| {
+            request[field]
+                .as_str()
+                .is_some_and(|value| observed["quoteRequest"][field] == value)
+        })
+    {
+        return None;
+    }
+    let actual = status["swapDetails"]["amountOut"]
+        .as_str()?
+        .parse::<u128>()
+        .ok()?;
+    let fixed = match request["swapType"].as_str()? {
+        "EXACT_OUTPUT" => actual == quote["quote"]["amountOut"].as_str()?.parse::<u128>().ok()?,
+        "EXACT_INPUT" => {
+            actual
+                >= quote["quote"]["minAmountOut"]
+                    .as_str()?
+                    .parse::<u128>()
+                    .ok()?
+        }
+        _ => false,
+    };
+    if fixed && actual > 0 {
+        crate::route_engine::atomic_to_decimal(&actual.to_string(), 9).ok()
+    } else {
+        None
+    }
+}
+
+fn confirms_settlement(quote: &Value, status: &Value, deposit: &str) -> bool {
+    let request = &quote["quoteRequest"];
+    let reported_quote = &status["quoteResponse"];
+    let same_field = |field: &str| {
+        request[field]
+            .as_str()
+            .is_some_and(|value| reported_quote["quoteRequest"][field] == value)
+    };
+    same_field("destinationAsset")
+        && same_field("recipient")
+        && reported_quote["quote"]["depositAddress"] == deposit
+        && quote["quote"]["amountOut"]
+            .as_str()
+            .is_some_and(|amount| status["swapDetails"]["amountOut"] == amount)
 }
 
 // A quote deadline cannot prove whether a deposit is still in flight. Keep
@@ -300,6 +570,19 @@ fn map_provider_status(provider: &str, raw: &Value, input_amount: &str) -> Optio
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn pinned_settlement_requires_the_confirmed_token_recipient_and_atomic_amount() {
+        let quote = json!({"quoteRequest":{"destinationAsset":"near-native","recipient":"receiver.near"},
+            "quote":{"depositAddress":"fixture-deposit","amountOut":"123456789012345678901234"}});
+        let mut status = json!({"quoteResponse":quote.clone(),"swapDetails":{"amountOut":"123456789012345678901234"}});
+        assert!(confirms_settlement(&quote, &status, "fixture-deposit"));
+        status["swapDetails"]["amountOut"] = json!("123456789012345678901233");
+        assert!(!confirms_settlement(&quote, &status, "fixture-deposit"));
+        status["swapDetails"]["amountOut"] = json!("123456789012345678901234");
+        status["quoteResponse"]["quoteRequest"]["destinationAsset"] = json!("near-wrapped");
+        assert!(!confirms_settlement(&quote, &status, "fixture-deposit"));
+    }
     #[test]
     fn release_regression_pending_deposits_remain_observable_after_quote_expiry() {
         assert_eq!(

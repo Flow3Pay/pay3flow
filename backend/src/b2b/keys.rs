@@ -172,6 +172,31 @@ pub async fn authenticate(pool: &DbPool, bearer: &str) -> Result<AuthenticatedKe
     {
         return Err(Error::Unauthorized("unknown or revoked API key".into()));
     }
+    authenticated_key(&row)
+}
+
+/// A merchant session can select its own active test key for a dashboard checkout.
+/// The bearer secret still authenticates external API calls and is never read here.
+pub(crate) async fn dashboard_test_key(
+    pool: &DbPool,
+    merchant: Uuid,
+    project: Uuid,
+    token: Uuid,
+) -> Result<AuthenticatedKey, Error> {
+    let client = pool.get().await?;
+    let row = client.query_opt(
+        "SELECT k.id, k.project_id, p.merchant_id, k.env, k.scopes, k.daily_request_limit, k.prefix \
+         FROM b2b_api_keys k JOIN b2b_projects p ON p.id = k.project_id \
+         JOIN b2b_merchants m ON m.id = p.merchant_id \
+         WHERE k.id = $1 AND p.id = $2 AND p.merchant_id = $3 \
+         AND k.env = 'test' AND k.status = 'active' AND p.status = 'active' \
+         AND m.status IN ('active', 'draft')",
+        &[&token, &project, &merchant],
+    ).await?.ok_or(Error::NotFound)?;
+    authenticated_key(&row)
+}
+
+fn authenticated_key(row: &tokio_postgres::Row) -> Result<AuthenticatedKey, Error> {
     let env = KeyEnv::parse(row.get::<_, String>("env").as_str())
         .ok_or_else(|| Error::Internal(anyhow::anyhow!("invalid key env in database")))?;
     let scopes = parse_scopes(row.get::<_, Vec<String>>("scopes"))?;

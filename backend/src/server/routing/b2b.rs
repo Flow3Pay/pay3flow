@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use axum::extract::{Path, Query, Request, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Response};
 use axum::Json;
@@ -15,7 +15,8 @@ use crate::b2b::activity::ActivityQuery;
 use crate::b2b::model::{
     CreateCheckoutRequest, CreateTransferRequest, CreateWebhookRequest, QuoteRequest,
 };
-use crate::b2b::{keys, portal, wallet_login, Error};
+use crate::b2b::receiving::{ReceivingAsset, ValidateAddress};
+use crate::b2b::{keys, portal, testnet, wallet_login, Error};
 use crate::core::error::AppError;
 use crate::core::state::AppState;
 
@@ -31,9 +32,36 @@ impl From<Error> for AppError {
             Error::NotFound => AppError::NotFound("transfer not found".into()),
             Error::Conflict(message) => AppError::Conflict(message),
             Error::Unavailable(message) => AppError::Unavailable(message),
+            Error::RouteUnavailable => AppError::BadRequest("route_unavailable".into()),
             Error::Internal(error) => AppError::Internal(error),
         }
     }
+}
+
+pub async fn receiving_assets(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<ReceivingAsset>>, AppError> {
+    project_key(&state, &headers, keys::Scope::OrdersRead)
+        .await?
+        .ok_or_else(|| AppError::Unauthorized("Pay3Flow project token is required".into()))?;
+    Ok(Json(state.b2b.receiving_assets().await?))
+}
+
+pub async fn validate_receiving_address(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<ValidateAddress>,
+) -> Result<Json<ReceivingAsset>, AppError> {
+    project_key(&state, &headers, keys::Scope::OrdersRead)
+        .await?
+        .ok_or_else(|| AppError::Unauthorized("Pay3Flow project token is required".into()))?;
+    Ok(Json(
+        state
+            .b2b
+            .validate_receiving_address(&body.asset_id, &body.address)
+            .await?,
+    ))
 }
 
 fn idempotency_key(headers: &HeaderMap) -> Option<String> {
@@ -168,6 +196,15 @@ async fn project_key(
         return Ok(None);
     };
     let key = keys::authenticate(&state.pool, secret).await?;
+    check_project_key(state, &key, scope).await?;
+    Ok(Some(key))
+}
+
+async fn check_project_key(
+    state: &AppState,
+    key: &keys::AuthenticatedKey,
+    scope: keys::Scope,
+) -> Result<(), AppError> {
     if key.env != keys::KeyEnv::Test || !key.allows(scope) {
         return Err(AppError::Forbidden(format!(
             "This operation requires a test token with {}",
@@ -175,7 +212,7 @@ async fn project_key(
         )));
     }
     let now = Utc::now();
-    if keys::over_daily_limit(&state.pool, &key, now).await? {
+    if keys::over_daily_limit(&state.pool, key, now).await? {
         return Err(AppError::RateLimited {
             message: format!(
                 "This token reached its daily limit of {} requests",
@@ -185,7 +222,7 @@ async fn project_key(
             reset: keys::utc_day_bounds(now).1,
         });
     }
-    Ok(Some(key))
+    Ok(())
 }
 
 /// Count every request a project key authenticated, into the hourly buckets the
@@ -242,6 +279,60 @@ fn private_json(status: StatusCode, value: impl serde::Serialize) -> Response {
         .into_response()
 }
 
+pub async fn route_pilot(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    let owner = portal_owner(&state, &headers).await?;
+    let env = state
+        .b2b
+        .pilot_environment(owner.id)
+        .map_err(|_| AppError::NotFound("Route pilot is not available".into()))?;
+    Ok(private_json(
+        StatusCode::OK,
+        serde_json::json!({ "env": env }),
+    ))
+}
+
+pub async fn preview_routes(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(mut body): Json<QuoteRequest>,
+) -> Result<Response, AppError> {
+    let merchant = match project_key(&state, &headers, keys::Scope::OrdersWrite).await? {
+        Some(key) => {
+            if state.b2b.pilot_environment(key.merchant_id).ok() != Some(key.env.as_str()) {
+                return Err(AppError::NotFound("Route pilot is not available".into()));
+            }
+            key.merchant_id
+        }
+        None => portal_owner(&state, &headers).await?.id,
+    };
+    state.b2b.bind_pilot_environment(merchant, &mut body)?;
+    let preview = state.b2b.preview_routes(merchant, &body)?;
+    let status = if preview.pending {
+        StatusCode::ACCEPTED
+    } else {
+        StatusCode::OK
+    };
+    Ok(private_json(status, preview))
+}
+
+pub async fn create_route_checkout(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<CreateCheckoutRequest>,
+) -> Result<Response, AppError> {
+    let owner = portal_owner(&state, &headers).await?;
+    let key = idempotency_key(&headers)
+        .ok_or_else(|| AppError::BadRequest("Idempotency-Key header is required".into()))?;
+    let checkout = state
+        .b2b
+        .create_pilot_checkout(owner.id, &body, &key)
+        .await?;
+    Ok(private_json(StatusCode::OK, checkout))
+}
+
 fn wallet_bearer(headers: &HeaderMap) -> Option<&str> {
     headers
         .get(header::AUTHORIZATION)
@@ -273,18 +364,22 @@ pub async fn wallet_challenge(
 ) -> Result<Response, AppError> {
     Ok(private_json(
         StatusCode::OK,
-        state.b2b.wallet_challenge(body).await?,
+        state.b2b.wallet_challenge(&state.otc, body).await?,
     ))
 }
 
-pub async fn wallet_proof(
+pub(crate) async fn wallet_proof(
     State(state): State<AppState>,
     Json(body): Json<wallet_login::WalletProof>,
 ) -> Result<Response, AppError> {
     Ok(private_json(
         StatusCode::OK,
-        state.b2b.wallet_proof(body).await?,
+        state.b2b.wallet_proof(&state.otc, body).await?,
     ))
+}
+
+pub async fn wallet_chains(State(state): State<AppState>) -> Response {
+    private_json(StatusCode::OK, wallet_login::wallet_chains(&state.otc))
 }
 
 pub async fn revoke_wallet_session(
@@ -338,6 +433,64 @@ pub async fn project_tokens(
             .await
             .map_err(portal_error)?,
     ))
+}
+
+pub async fn testnet_capability(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    state.b2b.require_tidepool_checkout()?;
+    portal_owner(&state, &headers).await?;
+    Ok(private_json(
+        StatusCode::OK,
+        serde_json::json!({"available": true}),
+    ))
+}
+
+pub async fn create_testnet_checkout(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((project_id, token_id)): Path<(Uuid, Uuid)>,
+    Json(body): Json<testnet::TestCheckout>,
+) -> Result<Response, AppError> {
+    state.b2b.require_tidepool_checkout()?;
+    let owner = portal_owner(&state, &headers).await?;
+    let key = keys::dashboard_test_key(&state.pool, owner.id, project_id, token_id).await?;
+    let started = Instant::now();
+    let result: Result<_, AppError> = async {
+        check_project_key(&state, &key, keys::Scope::OrdersWrite).await?;
+        let idempotency = idempotency_key(&headers)
+            .filter(|value| value.len() <= 128)
+            .ok_or_else(|| {
+                AppError::BadRequest("Idempotency-Key header is required (max 128 chars)".into())
+            })?;
+        Ok(state
+            .b2b
+            .create_key_checkout(&key, &body.checkout()?, Some(&idempotency))
+            .await?)
+    }
+    .await;
+    let mut status = match result {
+        Ok(checkout) => private_json(StatusCode::OK, checkout),
+        Err(error) => error.into_response(),
+    };
+    status.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
+    let latency = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    if let Err(error) = keys::record_usage(
+        &state.pool,
+        key.id,
+        status.status().as_u16(),
+        latency,
+        Utc::now(),
+    )
+    .await
+    {
+        tracing::warn!(%error, "dashboard test checkout usage accounting failed");
+    }
+    Ok(status)
 }
 
 pub async fn create_project_token(

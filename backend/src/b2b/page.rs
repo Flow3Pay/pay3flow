@@ -21,6 +21,35 @@ pub fn render(token: &str, view: &CheckoutStatusView, qr_svg: &str) -> String {
         .unwrap_or_default();
     let token_json = serde_json::to_string(token).unwrap_or_else(|_| "\"\"".into());
     let expires = quote.expires_at.to_rfc3339();
+    let pilot = quote.pilot_environment.as_deref();
+    let tidepool = super::testnet::is_tidepool_checkout(quote.output_asset_id.as_deref());
+    let network_name = |network: &str| match (tidepool, network) {
+        (true, "base") => "Base Sepolia".to_owned(),
+        (true, "ethereum") => "Ethereum Sepolia".to_owned(),
+        _ => escape(network),
+    };
+    let fee = if pilot.is_some() {
+        if quote.app_fee_bps > 0 {
+            format!(
+                "The quote includes a {} bps Pay3Flow fee.",
+                quote.app_fee_bps
+            )
+        } else {
+            "0% Pay3Flow fee.".into()
+        }
+    } else {
+        "0% Pay3Flow fee; the rate includes liquidity margin.".into()
+    };
+    let payment_mode = match pilot {
+        Some("test") => {
+            "<p class=\"warning\">Simulated checkout. Do not send funds to this address.</p>"
+        }
+        Some("live") => "<p class=\"muted\">Mainnet payment</p>",
+        _ if tidepool => {
+            "<p class=\"warning\">Testnet payment. Use Tidepool test tokens on Sepolia.</p>"
+        }
+        _ => "",
+    };
     format!(
         r#"<!doctype html>
 <html lang="en">
@@ -57,7 +86,8 @@ button.primary {{ width:100%; background:var(--fg); color:var(--bg); border-colo
   <h1>Pay {input_amount} {input_asset}</h1>
   <span class="net">{input_network} network</span>
   <div class="amount">Recipient gets <strong>{output_amount} {output_asset}</strong> on {output_network}</div>
-  <div class="rate">1 {input_asset} ≈ {rate} {output_asset} &middot; 0% Pay3Flow fee; the rate includes liquidity margin.</div>
+  {payment_mode}
+  <div class="rate">1 {input_asset} ≈ {rate} {output_asset} &middot; {fee}</div>
   <div class="qr">{qr_svg}</div>
   <div class="addr">
     <code id="deposit">{deposit_address}</code>
@@ -105,11 +135,17 @@ refresh();
 </html>"#,
         input_amount = escape(&quote.input_amount),
         input_asset = escape(&quote.input_asset),
-        input_network = escape(&quote.input_network),
+        input_network = network_name(&quote.input_network),
         output_amount = escape(&quote.output_amount),
-        output_asset = escape(&quote.output_asset),
-        output_network = escape(&quote.output_network),
+        output_asset = escape(if pilot.is_some() {
+            "TON"
+        } else {
+            &quote.output_asset
+        }),
+        output_network = network_name(&quote.output_network),
         rate = escape(&rate),
+        fee = escape(&fee),
+        payment_mode = payment_mode,
         qr_svg = qr_svg,
         deposit_address = escape(&quote.deposit_address),
         status_label = escape(status_label(&view.status)),

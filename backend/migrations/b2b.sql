@@ -64,6 +64,8 @@ CREATE TABLE IF NOT EXISTS b2b_quotes (
 
 CREATE INDEX IF NOT EXISTS b2b_quotes_order_idx ON b2b_quotes (order_id, created_at DESC);
 
+ALTER TABLE b2b_quotes ADD COLUMN IF NOT EXISTS routing_pilot BOOLEAN NOT NULL DEFAULT FALSE;
+
 CREATE TABLE IF NOT EXISTS b2b_attempts (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     order_id UUID NOT NULL REFERENCES b2b_orders(id),

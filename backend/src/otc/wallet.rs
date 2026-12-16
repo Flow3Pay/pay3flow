@@ -65,7 +65,7 @@ pub(crate) fn custody_wallet(network: &str, value: &str) -> Result<(String, Stri
     Ok((network, address))
 }
 
-pub(super) fn proof_wallet(network: &str, value: &str) -> Result<(String, String)> {
+pub(crate) fn proof_wallet(network: &str, value: &str) -> Result<(String, String)> {
     if network == "everscale" {
         return Ok((
             network.to_string(),
@@ -221,7 +221,7 @@ fn tron_address_from_signature(message: &[u8], signature: &[u8]) -> Result<Strin
     Ok(bs58::encode(payload).into_string())
 }
 
-fn origin_host(origin: &str) -> Result<String> {
+pub(crate) fn origin_host(origin: &str) -> Result<String> {
     let origin = origin.trim().trim_end_matches('/');
     let authority = origin
         .strip_prefix("https://")
@@ -434,6 +434,18 @@ impl Service {
         message: &str,
         request: &ProofRequest,
     ) -> Result<()> {
+        self.verify_wallet_signature_at_origin(chain, address, message, request, &self.cfg.origin)
+            .await
+    }
+
+    pub(crate) async fn verify_wallet_signature_at_origin(
+        &self,
+        chain: &str,
+        address: &str,
+        message: &str,
+        request: &ProofRequest,
+        origin: &str,
+    ) -> Result<()> {
         if let Some(chain_id) = super::config::evm_chain_id(chain) {
             if request.proof.is_some() {
                 return Err(Error::Unauthorized);
@@ -573,7 +585,7 @@ impl Service {
             };
             let nonce = STANDARD.decode(nonce).map_err(|_| Error::Unauthorized)?;
             let expected_nonce = Sha256::digest(request.challenge_id.as_bytes());
-            let expected_recipient = origin_host(&self.cfg.origin)?;
+            let expected_recipient = origin_host(origin)?;
             if account_id != address
                 || recipient != &expected_recipient
                 || nonce.as_slice() != expected_nonce.as_slice()
@@ -613,7 +625,7 @@ impl Service {
             };
             let canonical_signed_address =
                 super::chain::ton::canonical_address(signed_address).ok_or(Error::Unauthorized)?;
-            let expected_domain = origin_host(&self.cfg.origin)?;
+            let expected_domain = origin_host(origin)?;
             let now = Utc::now().timestamp().max(0) as u64;
             if canonical_signed_address != address
                 || network != "-239"
@@ -643,7 +655,7 @@ impl Service {
         }
         Ok(())
     }
-    fn wallet_proof_chain_available(&self, chain: &str) -> bool {
+    pub(crate) fn wallet_proof_chain_available(&self, chain: &str) -> bool {
         match chain {
             "ethereum" | "everscale" => self.wallet_login_chain_available(chain),
             "near" => self.cfg.p2p_chain_endpoints("near").is_some(),

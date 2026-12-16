@@ -1,10 +1,8 @@
 import { json } from "@sveltejs/kit";
-import { businessApi, businessCookie, businessCookiePath, isWalletSession, projectsPath, setBusinessSession, walletSessionPath } from "$lib/server/business";
+import { isPortalResource, isWalletAction, portalQuery, walletChallengeBody } from "$lib/business/portal-routes";
+import { businessApi, businessCookie, businessCookiePath, businessPath, isWalletSession, setBusinessSession, walletSessionPath } from "$lib/server/business";
 import type { RequestHandler } from "./$types";
 
-const uuid = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
-const collection = new RegExp(`^${uuid}/tokens$`, "i");
-const member = new RegExp(`^${uuid}/tokens/${uuid}$`, "i");
 const privateHeaders = { "Cache-Control": "private, no-store" };
 
 function refused(status: number, message: string) {
@@ -14,8 +12,8 @@ function refused(status: number, message: string) {
 const handle: RequestHandler = async ({ request, url, params, cookies }) => {
   const path = params.resource;
   const method = request.method;
-  const walletAction = method === "POST" && (path === "wallet/challenge" || path === "wallet/proof");
-  if (!walletAction && (method === "DELETE" ? !member.test(path) : path && !collection.test(path))) {
+  const walletAction = isWalletAction(method, path);
+  if (!walletAction && !isPortalResource(method, path)) {
     return refused(404, "Project or token not found.");
   }
   if (method !== "GET") {
@@ -36,9 +34,23 @@ const handle: RequestHandler = async ({ request, url, params, cookies }) => {
     if (new TextEncoder().encode(body).length > 4096) return refused(413, "Request is too large.");
     options.headers = { "Content-Type": "application/json" };
     options.body = body;
+    if (path === "routes/checkout" || path.endsWith("/test-checkout")) {
+      const key = request.headers.get("Idempotency-Key");
+      if (!key || !/^[a-zA-Z0-9._-]{1,128}$/.test(key)) return refused(400, "A valid Idempotency-Key is required.");
+      options.headers["Idempotency-Key"] = key;
+      options.signal = AbortSignal.timeout(20000);
+    }
+    if (path === "wallet/challenge") {
+      const signedFor = walletChallengeBody(body, url.origin);
+      if (!signedFor) return refused(400, "Send a JSON request.");
+      options.body = signedFor;
+    }
   }
   if (walletAction) {
     const response = await businessApi(`${walletSessionPath}/${path.slice("wallet/".length)}`, undefined, options);
+    // The launch gate hides the whole B2B surface, so a 404 here is the
+    // instance, not the request.
+    if (response.status === 404) return refused(404, "B2B is unavailable on this instance.");
     if (path === "wallet/proof" && response.ok) {
       const { token } = await response.json().catch(() => ({}));
       if (!isWalletSession(token)) return refused(502, "Pay3Flow could not start a wallet session.");
@@ -50,7 +62,9 @@ const handle: RequestHandler = async ({ request, url, params, cookies }) => {
       headers: { ...privateHeaders, "Content-Type": response.headers.get("Content-Type") ?? "application/json" },
     });
   }
-  const response = await businessApi(path ? `${projectsPath}/${path}` : projectsPath, session, options);
+  // Only the activity routes read a query string: period and environment.
+  const query = method === "GET" ? portalQuery(url.searchParams) : "";
+  const response = await businessApi(`${businessPath}/${path}${query}`, session, options);
   if (response.status === 401) {
     cookies.delete(businessCookie, { path: businessCookiePath });
     return refused(401, "Your session expired. Reload the page to sign in again.");

@@ -16,8 +16,11 @@ pub enum RouteClass {
     /// this scope (and the matching environment once enforcement lands).
     Protected(Scope),
     /// `/api/b2b/*` and `/api/v1/*` during the deprecation window: a project
-    /// key or the legacy user Bearer JWT is accepted.
+    /// key or a merchant session is accepted. Merchant sessions use a user JWT
+    /// or, where supported, a B2B wallet session.
     LegacyUserOrKey(Scope),
+    /// Merchant owner JWT or B2B wallet session, with an explicit pilot allowlist.
+    MerchantSession,
     /// Staff tooling keeps its own auth and must never accept merchant keys.
     Staff,
     /// Browser-called site routes that stay keyless until the SvelteKit
@@ -231,6 +234,41 @@ pub const ROUTES: &[RouteSpec] = &[
         method: "POST",
         path: "/api/v1/payments",
         class: RouteClass::LegacyUserOrKey(Scope::OrdersWrite),
+    },
+    RouteSpec {
+        method: "GET",
+        path: "/api/b2b/testnet",
+        class: RouteClass::MerchantSession,
+    },
+    RouteSpec {
+        method: "POST",
+        path: "/api/b2b/projects/:project_id/tokens/:token_id/test-checkout",
+        class: RouteClass::MerchantSession,
+    },
+    RouteSpec {
+        method: "GET",
+        path: "/api/b2b/routes",
+        class: RouteClass::MerchantSession,
+    },
+    RouteSpec {
+        method: "POST",
+        path: "/api/b2b/routes/preview",
+        class: RouteClass::LegacyUserOrKey(Scope::OrdersWrite),
+    },
+    RouteSpec {
+        method: "POST",
+        path: "/api/b2b/routes/checkout",
+        class: RouteClass::MerchantSession,
+    },
+    RouteSpec {
+        method: "GET",
+        path: "/api/v1/receiving-assets",
+        class: RouteClass::Protected(Scope::OrdersRead),
+    },
+    RouteSpec {
+        method: "POST",
+        path: "/api/v1/receiving-assets/validate",
+        class: RouteClass::Protected(Scope::OrdersRead),
     },
     RouteSpec {
         method: "POST",

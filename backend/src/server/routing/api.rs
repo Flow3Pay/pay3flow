@@ -81,6 +81,21 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/transfers/:id", get(b2b::get_transfer))
         .route("/api/v1/transfers/:id/cancel", post(b2b::cancel_transfer))
         .route("/api/v1/payments", post(b2b::create_checkout))
+        .route("/api/b2b/routes", get(b2b::route_pilot))
+        .route("/api/b2b/testnet", get(b2b::testnet_capability))
+        .route(
+            "/api/b2b/routes/preview",
+            post(b2b::preview_routes).layer(DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            "/api/b2b/routes/checkout",
+            post(b2b::create_route_checkout).layer(DefaultBodyLimit::max(4096)),
+        )
+        .route("/api/v1/receiving-assets", get(b2b::receiving_assets))
+        .route(
+            "/api/v1/receiving-assets/validate",
+            post(b2b::validate_receiving_address),
+        )
         .route("/pay/:token", get(b2b::checkout_page))
         .route("/pay/:token/status", get(b2b::checkout_status))
         .route("/pay/:token/quote", post(b2b::checkout_requote))
@@ -88,6 +103,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/b2b/orders", get(b2b::list_orders))
         .route("/api/b2b/analytics", get(b2b::analytics))
         .route("/api/b2b/activity", get(b2b::activity))
+        .route("/api/b2b/session/chains", get(b2b::wallet_chains))
         .route(
             "/api/b2b/session/challenge",
             post(b2b::wallet_challenge).layer(DefaultBodyLimit::max(4096)),
@@ -108,6 +124,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/b2b/projects/:project_id/tokens/:token_id",
             axum::routing::delete(b2b::revoke_project_token),
+        )
+        .route(
+            "/api/b2b/projects/:project_id/tokens/:token_id/test-checkout",
+            post(b2b::create_testnet_checkout).layer(DefaultBodyLimit::max(4096)),
         )
         .route(
             "/api/b2b/projects/:project_id/activity",

@@ -73,6 +73,7 @@ pub struct Config {
     pub wallet_execution_enabled: bool,
     /// Enables the separately gated, unfinished merchant payment API.
     pub b2b_enabled: bool,
+    pub b2b_tidepool_checkout: bool,
     /// B2B margin embedded in the quoted rate, in basis points. Capped below so
     /// a bad route can never be sold at a large markup.
     pub b2b_margin_bps: u32,
@@ -82,6 +83,18 @@ pub struct Config {
     /// NEAR Intents account that receives the platform's `appFees`.
     pub b2b_fee_recipient: Option<String>,
     pub b2b_wallet_origin: Option<String>,
+    pub b2b_route_pilot_merchant: Option<uuid::Uuid>,
+    pub b2b_route_pilot_env: String,
+    pub b2b_route_execution: bool,
+    pub b2b_relay_url: String,
+    pub relay_api_key: Option<String>,
+    pub b2b_relay_execution: bool,
+    pub b2b_relay_fee_recipient: Option<String>,
+    pub b2b_base_gas_usdc: Option<String>,
+    pub b2b_ton_proof_url: String,
+    pub b2b_ton_proof_key: Option<String>,
+    pub b2b_near_fee_index_url: Option<String>,
+    pub b2b_near_fee_index_key: Option<String>,
 }
 
 /// The checked-in TOML surface deliberately contains no credentials. Unknown
@@ -130,10 +143,19 @@ struct FileConfig {
     symbiosis_execution_contracts: Vec<String>,
     wallet_execution_enabled: bool,
     b2b_enabled: bool,
+    b2b_tidepool_checkout: bool,
     b2b_margin_bps: u32,
     b2b_margin_cap_bps: u32,
     b2b_quote_ttl_secs: u64,
     b2b_wallet_origin: Option<String>,
+    b2b_route_pilot_merchant: Option<uuid::Uuid>,
+    b2b_route_pilot_env: String,
+    b2b_route_execution: bool,
+    b2b_relay_url: String,
+    b2b_relay_execution: bool,
+    b2b_base_gas_usdc: Option<String>,
+    b2b_ton_proof_url: String,
+    b2b_near_fee_index_url: Option<String>,
 }
 
 impl Default for FileConfig {
@@ -182,10 +204,19 @@ impl Default for FileConfig {
             // default there; local config.toml keeps it explicitly disabled.
             wallet_execution_enabled: true,
             b2b_enabled: false,
+            b2b_tidepool_checkout: false,
             b2b_margin_bps: 50,
             b2b_margin_cap_bps: 70,
             b2b_quote_ttl_secs: 900,
             b2b_wallet_origin: None,
+            b2b_route_pilot_merchant: None,
+            b2b_route_pilot_env: "live".into(),
+            b2b_route_execution: false,
+            b2b_relay_url: "https://api.relay.link".into(),
+            b2b_relay_execution: false,
+            b2b_base_gas_usdc: None,
+            b2b_ton_proof_url: "https://toncenter.com".into(),
+            b2b_near_fee_index_url: None,
         }
     }
 }
@@ -248,11 +279,24 @@ impl Config {
             symbiosis_execution_contracts: file.symbiosis_execution_contracts,
             wallet_execution_enabled: file.wallet_execution_enabled,
             b2b_enabled: file.b2b_enabled,
+            b2b_tidepool_checkout: file.b2b_tidepool_checkout,
             b2b_margin_bps: file.b2b_margin_bps,
             b2b_margin_cap_bps: file.b2b_margin_cap_bps,
             b2b_quote_ttl_secs: file.b2b_quote_ttl_secs,
             b2b_fee_recipient: optional_secret_env("B2B_FEE_RECIPIENT"),
             b2b_wallet_origin: file.b2b_wallet_origin,
+            b2b_route_pilot_merchant: file.b2b_route_pilot_merchant,
+            b2b_route_pilot_env: file.b2b_route_pilot_env,
+            b2b_route_execution: file.b2b_route_execution,
+            b2b_relay_url: file.b2b_relay_url,
+            relay_api_key: optional_secret_env("B2B_RELAY_API_KEY"),
+            b2b_relay_execution: file.b2b_relay_execution,
+            b2b_relay_fee_recipient: optional_secret_env("B2B_RELAY_FEE_RECIPIENT"),
+            b2b_base_gas_usdc: file.b2b_base_gas_usdc,
+            b2b_ton_proof_url: file.b2b_ton_proof_url,
+            b2b_ton_proof_key: optional_secret_env("B2B_TON_PROOF_API_KEY"),
+            b2b_near_fee_index_url: file.b2b_near_fee_index_url,
+            b2b_near_fee_index_key: optional_secret_env("B2B_NEAR_FEE_INDEX_API_KEY"),
         })
     }
 

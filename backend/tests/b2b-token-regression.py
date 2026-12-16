@@ -62,6 +62,17 @@ def main():
     api(tokens_a, 401, method="POST", bearer=secret, value={**request, "name": "Escalation"})
     read_only, _ = api(tokens_b, 201, method="POST", bearer=owner,
                        value={"name": "Status reader", "scopes": ["orders:read"]})
+    catalogue = "/api/v1/receiving-assets"
+    api(catalogue, 401)
+    api(catalogue, 401, bearer=owner)
+    assets, _ = api(catalogue, 200, bearer=read_only["secret"])
+    tron_usdt = next(asset for asset in assets
+                     if (asset["network"], asset["symbol"], asset["decimals"]) == ("tron", "USDT", 6))
+    destination = {"asset_id": tron_usdt["asset_id"], "address": "TBXSw8fM4jpQkGc6zZjsVABFpVN7UvXPdV"}
+    checked, _ = api(catalogue + "/validate", 200, method="POST", bearer=secret, value=destination)
+    assert checked == tron_usdt
+    api(catalogue + "/validate", 400, method="POST", bearer=secret,
+        value={**destination, "address": "receiver.near"})
 
     payments = "/api/v1/payments"
     checkout = {"input": {"asset": "TRX", "network": "tron"},
@@ -78,6 +89,10 @@ def main():
     assert status["env"] == "test" and status["kind"] == "checkout"
     api(transfer, 404, bearer=read_only["secret"])
     api(transfer, 404, bearer=stranger)
+    pinned = {**checkout, "output": {**checkout["output"], "asset_id": tron_usdt["asset_id"]}}
+    exact, _ = api(payments, 200, method="POST", bearer=secret, value=pinned, key="pinned-asset")
+    assert exact["quote"]["output_asset_id"] == tron_usdt["asset_id"]
+    api(payments, 409, method="POST", bearer=secret, value=checkout, key="pinned-asset")
 
     activity = "/api/b2b/activity"
     api(activity, 401)

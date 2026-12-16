@@ -18,6 +18,9 @@ CREATE TABLE IF NOT EXISTS b2b_wallet_challenges (
 CREATE INDEX IF NOT EXISTS b2b_wallet_challenge_address_idx ON b2b_wallet_challenges(address);
 CREATE INDEX IF NOT EXISTS b2b_wallet_challenge_expiry_idx ON b2b_wallet_challenges(expires_at);
 
+ALTER TABLE b2b_wallet_challenges ADD COLUMN IF NOT EXISTS chain TEXT NOT NULL DEFAULT 'ethereum';
+ALTER TABLE b2b_wallet_challenges ADD COLUMN IF NOT EXISTS sign_in_origin TEXT;
+
 CREATE TABLE IF NOT EXISTS b2b_wallet_sessions (
     token_hash BYTEA PRIMARY KEY,
     merchant_id UUID NOT NULL REFERENCES b2b_merchants(id),

@@ -8,10 +8,10 @@ Status: plan · 2026-11-11 · extends [`b2b-payment-api.md`](b2b-payment-api.md)
 UI designs: registration page received (Figma); “Для бизнеса” and other portal
 pages pending
 
-The private preview implements **B2B → Projects** with Ethereum wallet
-sign-in and scoped test API tokens. A signed Ethereum address owns its
-workspace and returning with that address opens the same projects. Existing
-Pay3Flow user sessions continue to open their own projects. See the
+The private preview implements **B2B → Projects** with wallet sign-in and
+scoped test API tokens. Each verified network and address pair owns its B2B
+workspace. Returning with the same wallet opens the same projects. Existing
+Pay3Flow user sessions continue to work through the API. See the
 [wallet sign-in and token API](b2b-payment-api.md#dashboard-api-tokens).
 
 Parent plan: [`b2b-payment-api.md`](b2b-payment-api.md) — this document inherits
@@ -580,6 +580,14 @@ Charts:
 7. **Лимиты** — today's request count against the daily limit for every active
    key (meters, not a chart).
 
+`/business/activity` ships the request, error, latency and limit-meter views
+from `b2b_api_key_usage`; volume, project cashbox and order charts (4, 5, 6)
+wait for the order/fee aggregation of §5.1.3. The error view reports the 4xx
+and 5xx classes and their share: the usage buckets count classes, so the
+"most frequent codes" table needs a schema addition and is not in this pass.
+Latency shows the exact average per bucket and switches to p50/p95 once the
+rollup writes them, which the page states instead of drawing an empty chart.
+
 Rules:
 
 - a request is an authenticated call made with a key of a project; anonymous
@@ -600,10 +608,12 @@ Rules:
 ### 5.3 “Projects” — the folder for API keys
 
 The current dashboard at `/business/projects` implements merchant sign-in with
-an existing session JWT, project creation, and test token creation and
-revocation. The token scopes cover hosted checkout creation and project
-transfer reads. The remaining project tabs and production credentials below
-describe the planned portal.
+a wallet or an existing session JWT, project creation, and test token creation
+and revocation. Keys are listed as a table with prefix, environment,
+permissions, daily request limit, requests used today, last use and status, and
+the create form sets the daily limit. The token scopes cover hosted checkout
+creation and project transfer reads. Key rotation, editing, the project tabs
+and production credentials below describe the planned portal.
 
 A **project** is the merchant's folder for keys: one product or token, its
 keys, its traffic and its revenue. Every API key belongs to exactly one project,
@@ -1253,12 +1263,14 @@ already contains; recording a step here is not a substitute for the code.
 | §10 step | State | Evidence |
 | --- | --- | --- |
 | 1. Phase 1.1 API keys, project-scoped | Schema done | `migrations/b2b_api_keys.sql` creates `b2b_projects`, `b2b_api_keys`, `b2b_api_key_usage` and adds `project_id` / `api_key_id` on orders and the fee ledger; `db::apply_schema` runs it after `b2b.sql`. Issue/rotate/revoke APIs and key middleware are still later steps. |
-| 2. Business API key middleware | In progress | `b2b::keys` mints/looks up keys; `b2b::key_coverage` is a hand-maintained inventory of known routes, without router-completeness enforcement (allowlist, legacy `/api/v1`+`/api/b2b`, staff, dated TemporarySite exceptions for browser-called exchange/P2P until the first-party proxy). Router-wide enforcement, OpenAPI security and the SvelteKit proxy are still open. |
+| 2. Business API key middleware | In progress | `b2b::keys` mints/looks up keys; `b2b::key_coverage` is a hand-maintained inventory of known routes, without router-completeness enforcement (allowlist, legacy `/api/v1`+`/api/b2b`, staff, dated TemporarySite exceptions for browser-called exchange/P2P until the first-party proxy). `routing::b2b::record_key_usage` counts every key-authenticated request into `b2b_api_key_usage`, and `project_key` answers `429` with the `X-RateLimit-*` headers past the key's daily limit (§5.3.2) on the routes that accept project keys. Router-wide enforcement, OpenAPI security and the SvelteKit proxy are still open. |
 | 3. `auth_oauth.sql`, real codes and mail adapter | Not started | no `auth_oauth.sql`; `users` has no `email_verified_at`; `service/user/mail.rs` still returns `code == "1234"`; `register::send_auth_code` only logs. |
 | 4. `/api/auth/code` and `/api/auth/authenticate` | Not started | `server/routing/api.rs` registers only `/api/auth/register`, `/api/auth/login` and `/api/auth/me`. |
 | 5. GitHub OAuth2 and Telegram OIDC | Not started | `POST /api/auth/oauth/{provider}` returns `501`; `service/user/oauth.rs` always errors. |
 | 6. `/register` page | Draft, uncommitted | `src/routes/register/+page.svelte` and `src/lib/auth-session.ts` are untracked; no route links to `/register` yet. |
-| 7–14. Portal, projects/keys UI, Activity, orders, settings | Not started | there is no `src/routes/business/` directory in the frontend, and no route outside the allowlist checks a key. |
+| 9. `/business/projects` keys UI | Partly done | `src/routes/business/projects` lists projects, creates and revokes project-scoped test keys and shows the keys table with daily limit, usage today, last use and status; `portal::CreateToken` takes `daily_request_limit`. Rotation, key editing, live keys, the extended scope catalogue and the project tabs are open. |
+| 10. `/business/activity` | Partly done | `b2b::activity` aggregates `b2b_api_key_usage` behind `GET /api/b2b/activity` and `GET /api/b2b/projects/:id/activity`; `src/routes/business/activity` draws requests by status class, latency, the error classes and per-key limit meters under the sidebar shell of §5.1.1. The hourly rollup job (percentiles), volume/cashbox/order charts, CSV export and the custom range are open. |
+| 7, 8, 11–14. Portal shell, onboarding, orders, settings | Not started | the sidebar shell exists only under `/business`; there is no onboarding, orders, balances or settings page, and no route outside the allowlist checks a key. |
 
 The projects, Activity and API-key-coverage steps were added to §10 on
 2026-11-11; the numbers in this table follow the current §10.

@@ -22,7 +22,7 @@ use crate::route_engine::{
     atomic_to_decimal, canonical_network_id, decimal_to_atomic, ensure_success, first_string,
     parse_near_quote_with_decimals, parse_network_addresses, truncate_decimal, Amount, Asset,
     NearQuote, NearQuoteRequest, NearSwapStatus, NearToken, PublicRouteProvider, PublicRouteQuote,
-    QuoteProvider, QuoteUnavailable, DEFAULT_INTENTS_URL, DEFAULT_QUOTE_TTL,
+    NearQuoteHttpError, QuoteProvider, QuoteUnavailable, DEFAULT_INTENTS_URL, DEFAULT_QUOTE_TTL,
     DEFAULT_QUOTE_WAITING_TIME_MS, DEFAULT_SLIPPAGE_BPS,
 };
 
@@ -524,7 +524,7 @@ impl NearIntentsProvider {
                 }
             }
             let detail = body.chars().take(500).collect::<String>();
-            bail!("request NEAR Intents quote failed with HTTP {status}: {detail}");
+            return Err(NearQuoteHttpError { status, detail }.into());
         }
         let raw = response
             .json::<Value>()

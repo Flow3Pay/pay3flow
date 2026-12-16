@@ -167,16 +167,21 @@ test("about page moves the overview off swap and preserves the shared header and
 });
 
 test("B2B navigation opens the merchant Projects dashboard", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("pay3flow-locale", "en"));
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/about");
   const b2b = page.getByRole("link", { name: "B2B", exact: true });
   await b2b.click();
   await expect(page).toHaveURL(/\/business\/projects$/);
-  await expect(page.getByRole("heading", { level: 1, name: "Projects" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Sign in to B2B Projects" })).toBeVisible();
   await expect(b2b).toHaveAttribute("aria-current", "page");
-  await expect(page.getByRole("button", { name: "Connect Ethereum wallet" })).toBeEnabled();
-  await page.getByText("Use an existing Pay3Flow session").click();
-  await expect(page.getByLabel("Pay3Flow session token")).toBeVisible();
+  const connect = page.getByRole("region", { name: "Sign in to B2B Projects" })
+    .getByRole("button", { name: "Connect wallet", exact: true });
+  await expect(connect).toBeEnabled();
+  await connect.click();
+  await expect(page.getByRole("dialog", { name: "Wallet connections" })
+    .getByRole("button", { name: "Connect TRON wallet", exact: true })).toBeVisible();
+  await expect(page.getByText("Use an existing Pay3Flow session")).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 

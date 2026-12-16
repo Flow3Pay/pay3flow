@@ -4,7 +4,7 @@ import { connectForNetwork, disconnectWallet, observeWallet, restoreWallet, wall
 
 export const wallets = writable<Partial<Record<WalletFamily, ConnectedWallet>>>({});
 const subscriptions = new Map<WalletFamily, () => void>();
-const pending = new Map<WalletFamily, Promise<ConnectedWallet>>();
+const pending = new Map<WalletFamily, { network: string; connectorId?: string; promise: Promise<ConnectedWallet> }>();
 const generations = new Map<WalletFamily, number>();
 const STORAGE_KEY = "pay3flow.wallet-families";
 const CONNECT_TIMEOUT_MS = 90_000;
@@ -51,7 +51,10 @@ export async function connectWallet(network: string, connectorId?: string): Prom
   const family = walletFamily(network);
   if (!family) throw new Error(`Wallet connection is unavailable for ${network}`);
   const inProgress = pending.get(family);
-  if (inProgress) return inProgress;
+  if (inProgress) {
+    if (inProgress.network === network && (!connectorId || inProgress.connectorId === connectorId)) return inProgress.promise;
+    throw new Error("Another wallet connection is in progress. Finish it and try again.");
+  }
   const generation = (generations.get(family) ?? 0) + 1;
   generations.set(family, generation);
   const promise = (async () => {
@@ -60,7 +63,7 @@ export async function connectWallet(network: string, connectorId?: string): Prom
     await retain(wallet, generation);
     return wallet;
   })();
-  pending.set(family, promise);
+  pending.set(family, { network, connectorId, promise });
   try { return await promise; } finally { pending.delete(family); }
 }
 

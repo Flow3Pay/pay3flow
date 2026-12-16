@@ -3,7 +3,7 @@ import { env } from "$env/dynamic/private";
 import { error, type Cookies } from "@sveltejs/kit";
 
 export const businessCookie = "pay3flow_business_session";
-export const projectsPath = "/api/b2b/projects";
+export const businessPath = "/api/b2b";
 export const walletSessionPath = "/api/b2b/session";
 export const businessCookiePath = "/business";
 export const isWalletSession = (token: unknown): token is string =>
@@ -26,7 +26,7 @@ export async function businessApi(path: string, session?: string, options: Reque
   headers.set("Accept", "application/json");
   try {
     return await fetch(new URL(path, base), {
-      ...options, headers, redirect: "error", signal: AbortSignal.timeout(8000),
+      ...options, headers, redirect: "error", signal: options.signal ?? AbortSignal.timeout(8000),
     });
   } catch {
     error(503, "The Pay3Flow B2B service is temporarily unavailable");
