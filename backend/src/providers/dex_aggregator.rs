@@ -441,6 +441,15 @@ impl DexAggregatorRouteProvider {
 
 #[async_trait]
 impl PublicRouteProvider for DexAggregatorRouteProvider {
+    // Bridge fees depend on the exact amount and cannot be scaled linearly.
+    fn allows_coefficient_quotes(&self) -> bool {
+        self.kind != DexKind::Relay
+    }
+
+    fn supports_background_coefficient(&self) -> bool {
+        self.kind != DexKind::Relay
+    }
+
     fn name(&self) -> &str {
         self.name
     }
@@ -653,6 +662,8 @@ fn relay_cross_chain_output() {
             .unwrap(),
         6
     );
+    assert!(!relay.allows_coefficient_quotes());
+    assert!(!relay.supports_background_coefficient());
     assert!(relay.supports_pair(
         &Asset::new("ETH", Some("ethereum")).unwrap(),
         &Asset::new("ARB", Some("arbitrum-one")).unwrap()
