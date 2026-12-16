@@ -88,7 +88,7 @@ impl DiscoveryQuery {
         self.sources = super::normalize_sources(self.sources.take())?;
         MarketSelection::from_query(self.methods.as_deref(), self.exchange_mode)
             .map_err(anyhow::Error::msg)?;
-        self.limit = Some(self.limit.unwrap_or(40).clamp(1, 100));
+        self.limit = Some(self.limit.unwrap_or(50).clamp(1, 100));
         if self.max_actions.is_some_and(|n| !(2..=8).contains(&n)) {
             bail!("max_actions must be between 2 and 8");
         }
@@ -1241,7 +1241,7 @@ pub async fn run(
                         }
                     }
                     sort_results(&mut response.routes,query.mode); response.routes_found=response.routes.len();
-                    if let Some(tx)=&updates { let mut visible=response.clone(); visible.routes.truncate(query.limit.unwrap_or(40)); if tx.send(visible).await.is_err() { bail!("search cancelled"); } }
+                    if let Some(tx)=&updates { let mut visible=response.clone(); visible.routes.truncate(query.limit.unwrap_or(50)); if tx.send(visible).await.is_err() { bail!("search cancelled"); } }
                 }
             },
             snapshot=snapshots.recv(), if snapshots_open => {
@@ -1250,7 +1250,7 @@ pub async fn run(
                     partial.insert(index);
                     response.coverage.combinations_partial=partial.len();
                     absorb_snapshot(&mut response,&mut partitions,index,snapshot,&banks,&query,&job,source_method,target_method,&provider_assets,&state.p2p,&prices);
-                    if let Some(tx)=&updates { let mut visible=response.clone(); visible.routes.truncate(query.limit.unwrap_or(40)); if tx.send(visible).await.is_err() { bail!("search cancelled"); } }
+                    if let Some(tx)=&updates { let mut visible=response.clone(); visible.routes.truncate(query.limit.unwrap_or(50)); if tx.send(visible).await.is_err() { bail!("search cancelled"); } }
                 } else { snapshots_open=false; }
             },
             item=jobs.next() => {
@@ -1265,7 +1265,7 @@ pub async fn run(
                 }
                 response.coverage.combinations_partial=partial.len();
                 sort_results(&mut response.routes,query.mode); response.routes_found=response.routes.len();
-                if let Some(tx)=&updates { let mut visible=response.clone(); visible.routes.truncate(query.limit.unwrap_or(40)); if tx.send(visible).await.is_err() { bail!("search cancelled"); } }
+                if let Some(tx)=&updates { let mut visible=response.clone(); visible.routes.truncate(query.limit.unwrap_or(50)); if tx.send(visible).await.is_err() { bail!("search cancelled"); } }
             }
         }
     }
@@ -1305,7 +1305,7 @@ pub async fn run(
         }
     }
     sort_results(&mut response.routes, query.mode);
-    response.routes.truncate(query.limit.unwrap_or(40));
+    response.routes.truncate(query.limit.unwrap_or(50));
     tracing::info!(search_id=%response.search_id, mode=?query.mode, completed=response.coverage.batch_completed, total, routes=response.routes_found, "p2p.discovery.completed");
     Ok(response)
 }

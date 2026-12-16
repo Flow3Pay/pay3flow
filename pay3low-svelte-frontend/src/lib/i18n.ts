@@ -1224,11 +1224,11 @@ export function formatRouteCount(count: number, language: Locale) {
     const last = absolute % 10;
     const one = last === 1 && lastTwo !== 11;
     const few = last >= 2 && last <= 4 && !(lastTwo >= 12 && lastTwo <= 14);
-    const noun = one ? "маршрут" : few ? "маршрута" : "маршрутов";
+    const noun = one ? "лучший маршрут" : few ? "лучших маршрута" : "лучших маршрутов";
     return `${count} ${noun} ${one ? "найден" : "найдено"}`;
   }
-  if (language === "hy") return `${count} ուղղություն է գտնվել`;
-  return `${count} ${count === 1 ? "route" : "routes"} found`;
+  if (language === "hy") return `${count} լավագույն ուղղություն է գտնվել`;
+  return `${count} top ${count === 1 ? "route" : "routes"} found`;
 }
 
 /**

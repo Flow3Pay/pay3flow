@@ -36,8 +36,7 @@ near_intents_refresh_secs = 300
 
 route_max_depth = 4
 route_source_fiats = ["AMD", "RUB"]
-route_p2p_assets = ["USDT", "USDC", "XRP"]
-route_intent_assets = ["USDT@tron", "USDT@avalanche-c", "USDT@solana", "USDC@solana", "XRP@xrpl", "WETH@base", "USDC@base", "USDT@base"]
+# route_p2p_assets and route_intent_assets default to backend/Tokenfile.
 route_withdrawals = []
 
 # Optional CoW Protocol and public DEX quote adapters. Each CoW endpoint is

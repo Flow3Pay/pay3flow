@@ -59,7 +59,7 @@ pub(in crate::p2p) enum ProviderMarket {
 
 pub(in crate::p2p) fn provider_market(provider: &str) -> ProviderMarket {
     match provider {
-        "cow-swap" | "symbiosis" | "near-intents" | "0x" => ProviderMarket::Swap,
+        "cow-swap" | "symbiosis" | "near-intents" | "relay" | "0x" => ProviderMarket::Swap,
         _ => ProviderMarket::Exchanger,
     }
 }

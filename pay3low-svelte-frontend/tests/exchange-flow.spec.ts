@@ -1607,25 +1607,25 @@ test("public P2P route search → open step-by-step instructions", async ({ page
   });
   await amountInput.fill("100000");
   await page.getByTestId("start-search").click();
-  await expect(page.getByTestId("complete-route")).toHaveCount(101);
+  await expect(page.getByTestId("complete-route")).toHaveCount(50);
   await expect(page.getByTestId("start-search")).toHaveText("Go ↗");
   await expect(page.getByTestId("start-search")).toHaveAttribute("aria-label", "Open route instructions");
   await expect(page.getByTestId("open-swap-guide")).toHaveCount(0);
-  await expect(page.getByText("101 routes found")).toBeVisible();
+  await expect(page.getByText("50 top routes found")).toBeVisible();
   const routeCounter = page.locator(".resultSummary small[aria-live='polite']");
   const toggleLanguage = async () => {
     const current = await page.locator("html").getAttribute("lang") as "en" | "ru" | "hy";
     await selectLanguage(page, ({ en: "ru", ru: "hy", hy: "en" } as const)[current]);
   };
   await toggleLanguage();
-  await expect(routeCounter).toHaveText("101 маршрут найден");
+  await expect(routeCounter).toHaveText("50 лучших маршрутов найдено");
   await toggleLanguage();
   await toggleLanguage();
-  await expect(routeCounter).toHaveText("101 routes found");
+  await expect(routeCounter).toHaveText("50 top routes found");
   const routeRenderSamples = await page.evaluate(() =>
     (window as Window & { __routeRenderSamples?: Array<{ count: number; at: number }> }).__routeRenderSamples ?? [],
   );
-  expect(routeRenderSamples.map((sample) => sample.count)).toEqual([100, 101]);
+  expect(routeRenderSamples.at(-1)?.count).toBe(50);
   expect(routeRenderSamples[1].at - routeRenderSamples[0].at).toBeGreaterThanOrEqual(5);
   await expect(page.getByTestId("complete-route").first()).not.toContainText("Used");
   await expect(page.getByTestId("complete-route").first()).toContainText("20350 RUB");
@@ -2132,7 +2132,7 @@ test("search venues only show providers with matching routes", async ({ page }) 
   await expect(page.getByTestId("start-search")).toBeEnabled();
   await expect(page.getByTestId("complete-route").first()).toHaveClass(/selected/);
   const foundVenues = page.getByTestId("found-venue");
-  await expect(panelTop.locator(".resultSummary .routeCountText")).toHaveText("1 route found");
+  await expect(panelTop.locator(".resultSummary .routeCountText")).toHaveText("1 top route found");
   await expect(foundVenues).toHaveCount(0);
   await expect(refreshButton).toBeDisabled();
   await expect(refreshButton.locator("img")).not.toHaveClass(/refreshSpin/);
@@ -2141,7 +2141,7 @@ test("search venues only show providers with matching routes", async ({ page }) 
   await expect(page.getByTestId("complete-route")).toHaveCount(2);
   await expect(page.getByTestId("complete-route").first()).toContainText("20420 RUB");
   await expect(page.getByTestId("complete-route").first()).toHaveClass(/selected/);
-  await expect(panelTop.locator(".resultSummary .routeCountText")).toHaveText("2 routes found");
+  await expect(panelTop.locator(".resultSummary .routeCountText")).toHaveText("2 top routes found");
   await page.getByTestId("route-count-button").click();
   const venueDialog = page.getByRole("dialog", { name: "Venues in these routes" });
   await expect(venueDialog).toBeVisible();
@@ -2255,8 +2255,8 @@ test("reordered progressive snapshots do not restart card rendering at 100", asy
   await expect.poll(() => Boolean(sendFirstSnapshot)).toBe(true);
 
   sendFirstSnapshot?.();
-  await expect(page.getByTestId("complete-route")).toHaveCount(101);
-  await expect(page.getByText("250 routes found")).toBeVisible();
+  await expect(page.getByTestId("complete-route")).toHaveCount(50);
+  await expect(page.getByText("50 top routes found")).toBeVisible();
   await page.evaluate(() => {
     const browserWindow = window as Window & { __routeCountSamples?: number[] };
     browserWindow.__routeCountSamples = [];
@@ -2266,13 +2266,13 @@ test("reordered progressive snapshots do not restart card rendering at 100", asy
   });
 
   sendReorderedSnapshot?.();
-  await expect(page.getByTestId("complete-route")).toHaveCount(201);
-  await expect(page.getByText("250 routes found")).toBeVisible();
+  await expect(page.getByTestId("complete-route")).toHaveCount(50);
+  await expect(page.getByText("50 top routes found")).toBeVisible();
   const counts = await page.evaluate(() =>
     (window as Window & { __routeCountSamples?: number[] }).__routeCountSamples ?? [],
   );
   expect(counts.length).toBeGreaterThan(0);
-  expect(Math.min(...counts)).toBeGreaterThanOrEqual(101);
+  expect(Math.min(...counts)).toBeGreaterThanOrEqual(50);
 
   finishSearch?.();
 });
@@ -3780,7 +3780,7 @@ test("route scrollbar follows ranking depth and overview includes bank routes", 
   await page.getByLabel("Amount to send").fill("1000");
   await expect(page.getByTestId("complete-route").first()).toBeVisible();
   const group = page.getByTestId("route-groups");
-  await expect(page.getByTestId("complete-route")).toHaveCount(101);
+  await expect(page.getByTestId("complete-route")).toHaveCount(50);
   await page.evaluate(() => document.fonts.ready);
   await expect(group).toHaveCSS("scrollbar-color", /rgb\(181, 245, 0\)/);
   for (const [fraction, color] of [[1 / 3, "rgb(250, 204, 21)"], [2 / 3, "rgb(249, 115, 22)"], [1, "rgb(239, 68, 68)"]] as const) {
