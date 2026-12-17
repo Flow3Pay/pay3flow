@@ -55,19 +55,22 @@ test("wallet dialog has avatars, contains keyboard focus and closes from every p
     await expect(dialog).toBeVisible();
     await expect(dialog).toHaveAttribute("aria-modal", "true");
     await expect(dialog.getByRole("heading", { name: "Available networks", exact: true })).toHaveCount(0);
-    await expect(dialog.locator(".optionName")).toHaveText(["Ethereum", "BNB Smart Chain", "Optimism", "Polygon", "Base", "Avalanche C-Chain", "Arbitrum One", "Gnosis", "Linea", "Plasma", "Ink", "Sei", "NEAR", "TRON", "Solana", "Sui", "Aptos", "TON", "Everscale"]);
-    await expect.poll(() => dialog.locator(".optionLogo img").evaluateAll(images => images.length === 19 && images.filter(image => (image as HTMLImageElement).complete && (image as HTMLImageElement).naturalWidth > 0).length >= 4)).toBe(true);
-    await expect(page.locator(".appShell")).toHaveAttribute("inert", "");
+    await expect(dialog.locator(".optionName")).toHaveText(["EVM", "Everscale", "Solana", "TON", "TRON", "Aptos", "Sui", "NEAR"]);
+    await expect.poll(() => dialog.locator(".optionLogo img").evaluateAll(images => images.length === 8 && images.filter(image => (image as HTMLImageElement).complete && (image as HTMLImageElement).naturalWidth > 0).length >= 4)).toBe(true);
+    await expect(page.locator(".walletBackdrop")).toBeVisible();
     const search = dialog.getByRole("searchbox", { name: "Search wallets" });
     await expect(search).toBeFocused();
     await page.keyboard.press("Shift+Tab");
-    await expect(dialog.getByRole("button", { name: "Connect Everscale wallet" })).toBeFocused();
+    await expect(dialog.getByRole("button", { name: "Connect NEAR wallet" })).toBeFocused();
     await page.keyboard.press("Tab");
     await expect(search).toBeFocused();
     const bounds = await dialog.boundingBox();
     expect(bounds!.x).toBeGreaterThanOrEqual(0);
     expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(page.viewportSize()!.width);
-    if (isMobile) expect(Math.abs(bounds!.y + bounds!.height - page.viewportSize()!.height)).toBeLessThan(1);
+    if (isMobile) await expect.poll(async () => {
+      const settled = await dialog.boundingBox();
+      return Math.abs(settled!.y + settled!.height - page.viewportSize()!.height);
+    }).toBeLessThan(1);
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
     await expect(page.locator(".appShell")).not.toHaveAttribute("inert", "");
@@ -85,7 +88,7 @@ test("wallet dialog has avatars, contains keyboard focus and closes from every p
   await page.getByRole("option", { name: "Հայերեն", exact: true }).click();
   await page.locator(".walletToggle").click();
   const dialog = page.locator("#wallet-connections");
-  await expect(dialog.locator("h2")).toHaveText("Դրամապանակների միացում");
+  await expect(dialog).toHaveAttribute("aria-label", "Դրամապանակների միացում");
   expect(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
   const bounds = await dialog.boundingBox(), closeBounds = await dialog.locator(".closeButton").boundingBox();
   expect(closeBounds!.x + closeBounds!.width).toBeLessThanOrEqual(bounds!.x + bounds!.width);
@@ -138,7 +141,7 @@ test("wallet search filters network names and tickers, handles empty results and
   const dialog = page.getByRole("dialog", { name: "Wallet connections", exact: true });
   const search = dialog.getByRole("searchbox", { name: "Search wallets" });
   await expect(search).toBeFocused();
-  for (const [query, expected] of [["  tRx  ", "TRON"], ["ETH evm", "Ethereum"], ["NeAr", "NEAR"], ["эверскейл", "Everscale"]]) {
+  for (const [query, expected] of [["  tRx  ", "TRON"], ["ETH evm", "EVM"], ["NeAr", "NEAR"], ["эверскейл", "Everscale"]]) {
     await search.fill(query);
     await expect(dialog.locator(".optionName")).toHaveText([expected]);
     await page.keyboard.press("ArrowDown");
@@ -156,13 +159,13 @@ test("wallet search filters network names and tickers, handles empty results and
   await dialog.getByRole("button", { name: "Clear wallet search" }).click();
   await expect(search).toHaveValue("");
   await expect(search).toBeFocused();
-  await expect(dialog.locator(".walletChoice")).toHaveCount(19);
+  await expect(dialog.locator(".walletChoice")).toHaveCount(8);
   await search.fill("TRX");
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
   await page.locator(".walletMenu").getByRole("button", { name: "Connect wallet", exact: true }).click();
   await expect(search).toHaveValue("");
-  await expect(dialog.locator(".walletChoice")).toHaveCount(19);
+  await expect(dialog.locator(".walletChoice")).toHaveCount(8);
 });
 
 test("wallet search finds connected addresses and keeps focus when disconnecting removes a result", async ({ page }) => {
