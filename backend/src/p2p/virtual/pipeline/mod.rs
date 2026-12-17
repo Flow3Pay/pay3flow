@@ -197,7 +197,7 @@ impl P2pSearchService {
                             true
                         }
                     };
-                    if changed {
+                    if changed && updates.is_some() {
                         let mut snapshot = response_snapshot(
                             search_id, &query, &routes, &asset_statuses, &provider_statuses,
                         );

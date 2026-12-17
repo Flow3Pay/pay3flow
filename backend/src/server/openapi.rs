@@ -1445,7 +1445,7 @@ const OPERATIONS: &[Operation] = &[
         "/api/p2p/routes",
         "get",
         "List routes",
-        "Return currently available payment routes.",
+        "Return payment routes by descending output, using votes only for equal amounts. routes_found counts candidates before the requested limit. Relay quotes require RELAY_API_KEY and are indicative only.",
         "Routing",
         false,
         false,

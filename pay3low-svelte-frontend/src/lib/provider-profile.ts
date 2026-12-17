@@ -33,6 +33,7 @@ const identities: Array<[string, string, string, MarketType[]]> = [
   ['bestchange', 'BestChange', 'https://www.bestchange.com', ['exchanger']],
   ['dzengi', 'Dzengi', 'https://dzengi.com', ['spot']],
   ['cow-swap', 'CoW Swap', 'https://swap.cow.fi', ['swap']],
+  ['relay', 'Relay', 'https://relay.link/bridge', ['swap']],
   ['near-intents', 'NEAR Intents', 'https://app.near-intents.org', ['swap']],
   ['symbiosis', 'Symbiosis', 'https://app.symbiosis.finance', ['swap']],
   ['gate', 'Gate.io', 'https://www.gate.io', ['spot']],

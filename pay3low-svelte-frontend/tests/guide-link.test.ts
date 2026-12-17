@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { guideRoutePath, parseExchangeHash } from "../src/lib/guide-link.ts";
+import { guideRoutePath, guideSearchSources, parseExchangeHash } from "../src/lib/guide-link.ts";
 import type { RouteCandidate } from "../src/lib/exchange";
 
 test("legacy TON guide signatures match GRAM assets without renaming providers or networks", () => {
@@ -32,4 +32,12 @@ test("direct TON destination guide signatures restore and malformed signatures r
   const params = new URLSearchParams({ path: guideRoutePath(legacy) });
   assert.equal(parseExchangeHash(`#/guide/ETH/TON?${params}`)!.params.get("path"), guideRoutePath(current));
   assert.equal(parseExchangeHash("#/guide/ETH/TON?path=%5Bbad")!.params.get("path"), "[bad");
+});
+
+test("refreshing instructions targets the saved venues without changing normal swap filters", () => {
+  const filters = ["near-intents", "other"];
+  const query = "path=operation&venues=near-intents";
+  assert.deepEqual(guideSearchSources(parseExchangeHash("#/guide/NEAR/ETH?" + query), filters), ["near-intents"]);
+  assert.deepEqual(guideSearchSources(parseExchangeHash("#/swap/NEAR/ETH?" + query), filters), filters);
+  assert.deepEqual(guideSearchSources(parseExchangeHash("#/guide/NEAR/ETH?path=operation"), filters), filters);
 });

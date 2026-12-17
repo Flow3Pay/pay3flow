@@ -160,6 +160,7 @@ struct FileConfig {
 
 impl Default for FileConfig {
     fn default() -> Self {
+        let routing = crate::route_engine::RouteRefreshConfig::default();
         Self {
             log_filter: "info".into(),
             http_addr: "0.0.0.0:8080".into(),
@@ -188,8 +189,12 @@ impl Default for FileConfig {
             near_intents_refresh_secs: 300,
             route_max_depth: 4,
             route_source_fiats: vec!["AMD".into()],
-            route_p2p_assets: vec!["USDT".into(), "USDC".into(), "XRP".into()],
-            route_intent_assets: vec!["USDT@tron".into(), "USDC@solana".into(), "XRP@xrpl".into()],
+            route_p2p_assets: routing.p2p_assets,
+            route_intent_assets: routing
+                .intent_assets
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
             route_withdrawals: Vec::new(),
             cow_api_urls: Vec::new(),
             cow_tokens: Vec::new(),

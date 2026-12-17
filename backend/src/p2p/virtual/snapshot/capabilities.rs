@@ -169,32 +169,22 @@ impl P2pSearchService {
         if self.has_fmatch_backend() {
             self.warm_provider_capabilities();
         }
-        let snapshot = self
-            .provider_capabilities_cache
-            .read()
-            .ok()
-            .and_then(|cache| cache.clone());
-        let Some(snapshot) = snapshot else {
-            // A cold deployment must not omit every provider from its first search.
-            return Self::provider_capabilities(&providers).await;
-        };
-        let mut capabilities = providers
-            .iter()
-            .filter_map(|provider| {
-                snapshot
-                    .get(provider.name())
-                    .cloned()
-                    .map(|assets| RouteProviderCapability {
+        let mut capabilities = Vec::with_capacity(providers.len());
+        let mut missing = Vec::new();
+        {
+            let cache = self.provider_capabilities_cache.read().ok();
+            let snapshot = cache.as_deref().and_then(Option::as_ref);
+            for provider in providers.iter() {
+                if let Some(assets) = snapshot.and_then(|catalog| catalog.get(provider.name())) {
+                    capabilities.push(RouteProviderCapability {
                         provider: provider.clone(),
-                        assets,
-                    })
-            })
-            .collect::<Vec<_>>();
-        let missing = providers
-            .iter()
-            .filter(|provider| !snapshot.contains_key(provider.name()))
-            .cloned()
-            .collect::<Vec<_>>();
+                        assets: assets.clone(),
+                    });
+                } else {
+                    missing.push(provider.clone());
+                }
+            }
+        }
         capabilities.extend(Self::provider_capabilities(&missing).await.iter().cloned());
         capabilities.sort_by_key(|capability| provider_priority(capability.provider.name()));
         capabilities.into()

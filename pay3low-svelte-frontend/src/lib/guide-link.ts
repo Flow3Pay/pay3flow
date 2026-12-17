@@ -72,3 +72,10 @@ export function guideSharePath(hash: string) {
 export function sharedIdentifiers(params: URLSearchParams, key: string) {
   return (params.get(key) ?? '').split(',').filter(value => identifier.test(value));
 }
+
+// Refresh a saved path against its own venues so unrelated quotes cannot
+// displace it from the result window. Leave normal search preferences intact.
+export function guideSearchSources(shared: ReturnType<typeof parseExchangeHash>, selected: string[]) {
+  const venues = shared?.guide && shared.params.has("path") ? sharedIdentifiers(shared.params, "venues") : [];
+  return venues.length ? venues : selected;
+}

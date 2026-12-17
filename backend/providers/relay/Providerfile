@@ -1,0 +1,16 @@
+exchange_methods = ["exchanger"]
+
+[buy]
+source_url = "https://relay.link/bridge"
+name = "Relay Buy"
+currency = ["arb", "eth", "usdc", "usdt"]
+banks = []
+
+[sell]
+source_url = "https://relay.link/bridge"
+name = "Relay Sell"
+currency = ["arb", "eth", "usdc", "usdt"]
+banks = []
+
+[guidance]
+description = "Indicative Relay swap and bridge quotes. Open Relay and verify both networks, token addresses, output and fees before proceeding."

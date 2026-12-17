@@ -593,25 +593,34 @@ pub struct RouteRefreshConfig {
     pub withdrawal_edges: Vec<RouteEdge>,
 }
 
-impl Default for RouteRefreshConfig {
-    fn default() -> Self {
-        Self {
-            source_fiats: vec!["AMD".into()],
-            p2p_assets: vec!["USDT".into(), "USDC".into(), "XRP".into()],
-            intent_assets: vec![
-                asset_for_default("USDT", "tron"),
-                asset_for_default("USDC", "solana"),
-                asset_for_default("XRP", "xrpl"),
-            ],
-            withdrawal_edges: Vec::new(),
-        }
-    }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TokenFile {
+    p2p_assets: Vec<String>,
+    intent_assets: Vec<Asset>,
+    pub(crate) relay: HashMap<String, RelayToken>,
 }
 
-fn asset_for_default(symbol: &str, location: &str) -> Asset {
-    Asset {
-        symbol: symbol.into(),
-        location: Some(location.into()),
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RelayToken {
+    pub(crate) address: String,
+    pub(crate) decimals: u8,
+}
+
+pub(crate) fn token_file() -> TokenFile {
+    toml::from_str(include_str!("../../Tokenfile")).expect("invalid embedded Tokenfile")
+}
+
+impl Default for RouteRefreshConfig {
+    fn default() -> Self {
+        let catalog = token_file();
+        Self {
+            source_fiats: vec!["AMD".into()],
+            p2p_assets: catalog.p2p_assets,
+            intent_assets: catalog.intent_assets,
+            withdrawal_edges: Vec::new(),
+        }
     }
 }
 
@@ -1602,12 +1611,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn near_wrap_catalog_produces_near_to_stablecoin_search_routes() {
+    async fn near_wrap_catalog_produces_near_to_eth_and_stablecoin_search_routes() {
         let app = axum::Router::new().route(
             "/v0/quote",
             axum::routing::post(|axum::Json(body): axum::Json<Value>| async move {
                 assert_eq!(body["dry"], true);
                 assert_eq!(body["originAsset"], "nep141:wrap.near");
+                if body["destinationAsset"] == "nep141:eth.omft.near" {
+                    assert_eq!(
+                        body["recipient"],
+                        "0x8ba1f109551bD432803012645Ac136ddd64DBA72"
+                    );
+                    return axum::Json(json!({"quote":{"amountOut":"1000000000000000"}}));
+                }
                 assert!(matches!(
                     body["destinationAsset"].as_str(),
                     Some("nep141:usdc.near" | "nep141:usdt.near")
@@ -1631,6 +1647,7 @@ mod tests {
         provider.set_supported_tokens(
             serde_json::from_value(json!([
                 {"assetId": "nep141:wrap.near", "blockchain": "near", "symbol": "wNEAR", "decimals": 24, "contractAddress": "wrap.near"},
+                {"assetId":"nep141:eth.omft.near","blockchain":"eth","symbol":"ETH","decimals":18},
                 {"assetId": "nep141:usdc.near", "blockchain": "near", "symbol": "USDC", "decimals": 6},
                 {"assetId": "nep141:usdt.near", "blockchain": "near", "symbol": "USDT", "decimals": 6}
             ]))
@@ -1641,16 +1658,18 @@ mod tests {
                 .with_route_providers(vec![Arc::new(provider)]);
         // Cover both an explicitly selected source network and automatic discovery.
         for (target, source_network) in [
+            ("ETH", Some("near")),
             ("USDC", Some("near")),
             ("USDC", None),
             ("USDT", Some("near")),
             ("USDT", None),
         ] {
+            let network = if target == "ETH" { "ethereum" } else { "near" };
             let response = service
                 .search_routes(
                     serde_json::from_value(json!({
                         "source_fiat": "NEAR", "target_fiat": target, "source_amount": 1.25,
-                        "source_network": source_network, "target_network": "near",
+                        "source_network": source_network, "target_network": network,
                         "sources": "near-intents", "exchange_mode": "swap"
                     }))
                     .unwrap(),
@@ -1666,10 +1685,13 @@ mod tests {
             assert_eq!(route.route_provider.as_deref(), Some("near-intents"));
             assert_eq!(
                 route.route_path,
-                ["NEAR@near".to_owned(), format!("{target}@near")]
+                ["NEAR@near".to_owned(), format!("{target}@{network}")]
             );
             assert_eq!(route.source_amount, "1.25");
-            assert_eq!(route.target_amount, "6.6875");
+            assert_eq!(
+                route.target_amount,
+                if target == "ETH" { "0.001" } else { "6.6875" }
+            );
         }
         server.abort();
     }
