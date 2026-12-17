@@ -292,16 +292,20 @@ test("Solana uses the local Solflare icon and offers a configured WalletConnect 
   await page.addInitScript(() => {
     Reflect.set(window, "solana", { connect() {}, signTransaction() {} });
     window.addEventListener("wallet-standard:app-ready", event => {
-      (event as CustomEvent).detail.register({
-        name: "Solflare", chains: ["solana:mainnet"], accounts: [],
-        features: { "standard:connect": { connect() {} } },
-      });
+      for (const name of ["Solflare", "Trust Wallet", "MetaMask"]) {
+        (event as CustomEvent).detail.register({
+          name, chains: ["solana:mainnet"], accounts: [],
+          features: { "standard:connect": { connect() {} } },
+        });
+      }
     });
   });
   await setup(page, "missing");
   await page.getByRole("button", { name: "Connect Solana wallet", exact: true }).click();
   const picker = page.locator("#wallet-connections");
   await expect(picker.locator('img[src="/icons/wallets/solflare.svg"]')).toBeVisible();
+  await expect(picker.getByRole("button", { name: "Connect with Trust Wallet" })).toBeVisible();
+  await expect(picker.getByRole("button", { name: "Connect with MetaMask" })).toBeVisible();
   if (process.env.PUBLIC_REOWN_PROJECT_ID) {
     await expect(picker.getByRole("button", { name: "Connect with WalletConnect" })).toBeVisible();
   }

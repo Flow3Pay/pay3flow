@@ -349,7 +349,6 @@
     try {
       if (context && canVerifyWallet(context, network)) {
         const login = loginChain(network);
-
         if (context.session) await context.onVerify(network, connectorId);
         else if (login) await context.onConnect(login, connectorId);
       } else {
