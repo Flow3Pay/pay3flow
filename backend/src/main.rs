@@ -243,7 +243,9 @@ async fn main() -> anyhow::Result<()> {
         std::time::Duration::from_secs(cfg.b2b_quote_ttl_secs),
         cfg.ap_origin.clone(),
     )
-    .with_enabled(cfg.b2b_enabled);
+    .with_enabled(cfg.b2b_enabled)
+    .with_wallet_origin(cfg.b2b_wallet_origin.clone())?
+    .with_route_pilot(&cfg)?;
     if b2b.is_enabled() && b2b.fee_recipient().is_none() {
         tracing::warn!(
             "B2B_FEE_RECIPIENT is not configured; the B2B API will quote without margin"

@@ -1,10 +1,10 @@
 use std::time::Duration;
 
-use axum::extract::State;
+use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{header::CONTENT_TYPE, HeaderValue, Request, Response, StatusCode};
 use axum::middleware;
 use axum::response::IntoResponse;
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, post, put};
 use axum::Router;
 use scalar_api_reference::axum::scalar_response;
 use serde_json::json;
@@ -81,12 +81,62 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/transfers/:id", get(b2b::get_transfer))
         .route("/api/v1/transfers/:id/cancel", post(b2b::cancel_transfer))
         .route("/api/v1/payments", post(b2b::create_checkout))
+        .route("/api/b2b/routes", get(b2b::route_pilot))
+        .route("/api/b2b/testnet", get(b2b::testnet_capability))
+        .route(
+            "/api/b2b/routes/preview",
+            post(b2b::preview_routes).layer(DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            "/api/b2b/routes/checkout",
+            post(b2b::create_route_checkout).layer(DefaultBodyLimit::max(4096)),
+        )
+        .route("/api/v1/receiving-assets", get(b2b::receiving_assets))
+        .route(
+            "/api/v1/receiving-assets/validate",
+            post(b2b::validate_receiving_address),
+        )
         .route("/pay/:token", get(b2b::checkout_page))
         .route("/pay/:token/status", get(b2b::checkout_status))
         .route("/pay/:token/quote", post(b2b::checkout_requote))
         .route("/api/b2b/webhooks", post(b2b::create_webhook))
         .route("/api/b2b/orders", get(b2b::list_orders))
         .route("/api/b2b/analytics", get(b2b::analytics))
+        .route("/api/b2b/activity", get(b2b::activity))
+        .route("/api/b2b/session/chains", get(b2b::wallet_chains))
+        .route(
+            "/api/b2b/session/challenge",
+            post(b2b::wallet_challenge).layer(DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            "/api/b2b/session/proof",
+            post(b2b::wallet_proof).layer(DefaultBodyLimit::max(4096)),
+        )
+        .route("/api/b2b/session", delete(b2b::revoke_wallet_session))
+        .route(
+            "/api/b2b/project-token-environment",
+            get(b2b::project_token_environment),
+        )
+        .route(
+            "/api/b2b/projects",
+            get(b2b::projects).post(b2b::create_project),
+        )
+        .route(
+            "/api/b2b/projects/:project_id/tokens",
+            get(b2b::project_tokens).post(b2b::create_project_token),
+        )
+        .route(
+            "/api/b2b/projects/:project_id/tokens/:token_id",
+            axum::routing::delete(b2b::revoke_project_token),
+        )
+        .route(
+            "/api/b2b/projects/:project_id/tokens/:token_id/test-checkout",
+            post(b2b::create_testnet_checkout).layer(DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            "/api/b2b/projects/:project_id/activity",
+            get(b2b::project_activity),
+        )
         .route("/api/exchange/orders", post(exchange::create_order))
         .route("/api/exchange/orders", get(exchange::list_orders))
         .route("/api/exchange/corridors", get(exchange::list_corridors))
@@ -262,6 +312,10 @@ pub fn router(state: AppState) -> Router {
         .layer(middleware::from_fn_with_state(
             state.clone(),
             anonymous::track_request,
+        ))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            b2b::record_key_usage,
         ))
         .layer(middleware::from_fn_with_state(b2b_enabled, b2b_launch_gate))
         .with_state(state)

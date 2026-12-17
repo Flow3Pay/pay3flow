@@ -3,6 +3,7 @@ import { defineConfig, devices } from "@playwright/test";
 const port = process.env.PLAYWRIGHT_PORT ?? "3000";
 const baseURL = `http://127.0.0.1:${port}`;
 const sharePort = process.env.PLAYWRIGHT_SHARE_PORT ?? "8091";
+const b2bPort = process.env.PLAYWRIGHT_B2B_PORT ?? "8092";
 const chromiumExecutable = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE;
 
 export default defineConfig({
@@ -25,7 +26,18 @@ export default defineConfig({
     reuseExistingServer: !process.env.CI,
     timeout: 30_000,
   }, {
-    env: { PUBLIC_TONCONNECT_MANIFEST_URL: `${baseURL}/tonconnect-manifest.json`, SHARE_API_URL: `http://127.0.0.1:${sharePort}`, PUBLIC_AURORA_INTENTS_API_KEY: "playwright-widget-key" },
+    command: "node tests/b2b-portal-fixture.mjs",
+    url: `http://127.0.0.1:${b2bPort}/health`,
+    reuseExistingServer: !process.env.CI,
+    timeout: 30_000,
+  }, {
+    env: {
+      PUBLIC_TONCONNECT_MANIFEST_URL: `${baseURL}/tonconnect-manifest.json`,
+      SHARE_API_URL: `http://127.0.0.1:${sharePort}`,
+      B2B_API_URL: `http://127.0.0.1:${b2bPort}`,
+      PUBLIC_AURORA_INTENTS_API_KEY: "playwright-widget-key",
+    },
+
     command: process.env.PLAYWRIGHT_USE_PREBUILT_VENDOR === "1"
       ? `test -f static/vendor/hex-hot-kit.js && node node_modules/vite/bin/vite.js --host 127.0.0.1 --port ${port}`
       : `pnpm run dev --host 127.0.0.1 --port ${port}`,

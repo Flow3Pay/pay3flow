@@ -17,6 +17,8 @@ pub struct QuoteSide {
     pub asset: String,
     pub network: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub amount: Option<String>,
 }
 
@@ -58,12 +60,16 @@ pub struct QuoteView {
     pub quote_id: Uuid,
     pub order_id: Uuid,
     pub provider: String,
+    #[serde(skip)]
+    pub(crate) pilot_environment: Option<String>,
     pub status: String,
     pub exact: String,
     pub input_asset: String,
     pub input_network: String,
     pub output_asset: String,
     pub output_network: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_asset_id: Option<String>,
     pub input_amount: String,
     pub output_amount: String,
     pub best_output: String,
@@ -104,6 +110,8 @@ pub struct TransferView {
     pub refund_address: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub quote: Option<QuoteView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confirmed_platform_fee: Option<AssetAmount>,
     pub events: Vec<TransferEventView>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,

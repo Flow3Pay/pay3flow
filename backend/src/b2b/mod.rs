@@ -8,11 +8,20 @@
 //! The service deliberately stores money as text: provider quotes, business
 //! amounts and the fee ledger are exact decimal strings.
 
+pub mod activity;
 pub mod key_coverage;
 pub mod keys;
 pub mod model;
+mod near_fee;
 pub mod page;
+pub mod portal;
 pub mod qr;
+pub(crate) mod receiving;
+mod relay;
+mod routes;
+pub(crate) mod testnet;
+mod ton;
+pub mod wallet_login;
 pub mod webhook;
 mod worker;
 
@@ -30,7 +39,10 @@ use uuid::Uuid;
 use crate::core::crypto::SecretBox;
 use crate::db::repo::b2b as repo;
 use crate::db::DbPool;
-use crate::route_engine::{Amount, AppFee, Asset, NearIntentsProvider, NearQuoteRequest};
+use crate::route_engine::{
+    Amount, AppFee, Asset, NearIntentsProvider, NearQuoteHttpError, NearQuoteRequest,
+    QuoteUnavailable,
+};
 
 use self::model::{
     AnalyticsView, AssetAmount, CheckoutStatusView, CheckoutView, CreateCheckoutRequest,
@@ -67,6 +79,8 @@ pub enum Error {
     Conflict(String),
     #[error("{0}")]
     Unavailable(String),
+    #[error("route_unavailable")]
+    RouteUnavailable,
     #[error(transparent)]
     Internal(#[from] anyhow::Error),
 }
@@ -91,7 +105,7 @@ impl From<serde_json::Error> for Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Exact {
     Input,
     Output,
@@ -116,10 +130,19 @@ pub struct Service {
     margin_cap_bps: u32,
     quote_ttl: Duration,
     public_origin: String,
+    wallet_origin: Option<String>,
     enabled: bool,
+    project_token_environment: keys::KeyEnv,
+    tidepool_checkout: bool,
+    pilot: Option<routes::Pilot>,
+    relay: Option<relay::Relay>,
+    ton_proof: Option<ton::TonProof>,
+    near_fees: Option<near_fee::NearFees>,
 }
 
 struct PreparedQuote {
+    provider: &'static str,
+    routing_pilot: bool,
     exact: Exact,
     input: Amount,
     output: Amount,
@@ -133,6 +156,7 @@ struct PreparedQuote {
     raw: Value,
 }
 
+#[derive(Clone)]
 struct QuoteTarget {
     from: Asset,
     to: Asset,
@@ -140,6 +164,21 @@ struct QuoteTarget {
     amount: Amount,
     recipient: String,
     refund_address: String,
+    origin_asset_id: Option<String>,
+    output_asset_id: Option<String>,
+}
+
+fn executable_quote_error(error: anyhow::Error, pinned: bool) -> Error {
+    if error.is::<QuoteUnavailable>()
+        || pinned
+            && error
+                .downcast_ref::<NearQuoteHttpError>()
+                .is_some_and(|error| error.status == reqwest::StatusCode::BAD_REQUEST)
+    {
+        Error::RouteUnavailable
+    } else {
+        Error::Internal(error.context("NEAR Intents executable quote failed"))
+    }
 }
 
 impl Service {
@@ -166,7 +205,14 @@ impl Service {
             margin_cap_bps,
             quote_ttl: Duration::from_secs(quote_ttl.as_secs().clamp(60, MAX_QUOTE_TTL_SECS)),
             public_origin: public_origin.trim_end_matches('/').to_string(),
+            wallet_origin: None,
             enabled: false,
+            project_token_environment: keys::KeyEnv::Test,
+            tidepool_checkout: false,
+            pilot: None,
+            relay: None,
+            ton_proof: None,
+            near_fees: None,
         }
     }
 
@@ -181,8 +227,80 @@ impl Service {
         self
     }
 
+    pub fn with_wallet_origin(mut self, origin: Option<String>) -> anyhow::Result<Self> {
+        self.wallet_origin = origin
+            .map(|origin| wallet_login::origin(&origin))
+            .transpose()?;
+        Ok(self)
+    }
+
+    pub fn with_route_pilot(mut self, config: &crate::config::Config) -> anyhow::Result<Self> {
+        self.project_token_environment = config.b2b_project_token_environment;
+        if self.project_token_environment == keys::KeyEnv::Live {
+            let provider = reqwest::Url::parse(&config.near_intents_url)?;
+            anyhow::ensure!(
+                provider.scheme() == "https"
+                    && provider
+                        .host_str()
+                        .is_some_and(|host| host != "usetidepool.tech"
+                            && !host.ends_with(".usetidepool.tech"))
+                    && !config.b2b_tidepool_checkout
+                    && !(config.b2b_route_pilot_merchant.is_some()
+                        && config.b2b_route_pilot_env == "test"),
+                "Production project keys require a production HTTPS quote provider"
+            );
+        }
+        if config.b2b_tidepool_checkout {
+            testnet::validate_provider(&config.near_intents_url)?;
+            self.tidepool_checkout = true;
+        }
+        let test = config.b2b_route_pilot_env == "test";
+        self.ton_proof = Some(ton::TonProof::new(
+            &config.b2b_ton_proof_url,
+            config.b2b_ton_proof_key.clone(),
+            test,
+        )?);
+        let fee_index = config
+            .b2b_near_fee_index_url
+            .as_deref()
+            .or((!test).then_some("https://tx.main.fastnear.com"));
+        self.near_fees = fee_index
+            .map(|url| near_fee::NearFees::new(url, config.b2b_near_fee_index_key.clone(), test))
+            .transpose()?;
+        if let Some(key) = &config.relay_api_key {
+            self.relay = Some(relay::Relay::new(
+                &config.b2b_relay_url,
+                key.clone(),
+                config.b2b_relay_fee_recipient.clone(),
+                config.b2b_relay_execution,
+            )?);
+        }
+        if let Some(merchant) = config.b2b_route_pilot_merchant {
+            let near = reqwest::Url::parse(&config.near_intents_url)?;
+            let relay = reqwest::Url::parse(&config.b2b_relay_url)?;
+            let local_fixture =
+                |url: &reqwest::Url| url.scheme() == "http" && url.host_str() == Some("127.0.0.1");
+            if config.b2b_route_pilot_env == "test"
+                && (!local_fixture(&near) || (self.relay.is_some() && !local_fixture(&relay)))
+            {
+                anyhow::bail!("B2B test route pilot requires loopback provider fixtures");
+            }
+            self.pilot = Some(routes::Pilot::new(
+                merchant,
+                config.b2b_route_pilot_env.clone(),
+                config.b2b_route_execution,
+                config.b2b_base_gas_usdc.clone(),
+            )?);
+        }
+        Ok(self)
+    }
+
     pub fn is_enabled(&self) -> bool {
         self.enabled
+    }
+
+    pub(crate) fn project_key_environment(&self) -> keys::KeyEnv {
+        self.project_token_environment
     }
 
     pub fn margin_bps(&self) -> u32 {
@@ -204,13 +322,19 @@ impl Service {
     /// Resolve the caller's merchant account, creating the v1 internal
     /// merchant on first use. API keys are deferred, so the user account is
     /// the merchant identity for now.
-    async fn merchant(&self, user_id: Uuid) -> Result<Uuid> {
+    pub(crate) async fn merchant(&self, user_id: Uuid) -> Result<Uuid> {
         let client = self.client().await?;
         if let Some(merchant_id) = repo::merchant_by_user(&client, user_id).await? {
             return Ok(merchant_id);
         }
         let name = format!("merchant-{user_id}");
-        if let Some(merchant_id) = repo::insert_merchant(&client, user_id, &name).await? {
+        let initial_status = match self.project_token_environment {
+            keys::KeyEnv::Test => "active",
+            keys::KeyEnv::Live => "draft",
+        };
+        if let Some(merchant_id) =
+            repo::insert_merchant(&client, user_id, &name, initial_status).await?
+        {
             return Ok(merchant_id);
         }
         let (merchant_id, status) = repo::merchant_status(&client, user_id).await?;
@@ -218,6 +342,35 @@ impl Service {
             return Err(Error::Unavailable("merchant account is suspended".into()));
         }
         Ok(merchant_id)
+    }
+
+    async fn require_production_checkout<C: GenericClient + Sync + ?Sized>(
+        &self,
+        client: &C,
+        merchant: Uuid,
+        env: &str,
+    ) -> Result<()> {
+        if self.project_token_environment != keys::KeyEnv::Live {
+            return Ok(());
+        }
+        if env != "live" {
+            return Err(Error::Invalid(
+                "Test payments require a separate Pay3Flow test instance".into(),
+            ));
+        }
+        let active: bool = client
+            .query_one(
+                "SELECT EXISTS(SELECT 1 FROM b2b_merchants WHERE id = $1 AND status = 'active')",
+                &[&merchant],
+            )
+            .await?
+            .get(0);
+        if !active {
+            return Err(Error::Unavailable(
+                "An active merchant account is required for production payments".into(),
+            ));
+        }
+        Ok(())
     }
 
     fn env_value(env: Option<&str>) -> Result<String> {
@@ -231,6 +384,11 @@ impl Service {
     }
 
     fn validated_target(request: &QuoteRequest) -> Result<QuoteTarget> {
+        if request.input.asset_id.is_some() {
+            return Err(Error::Invalid(
+                "asset_id is supported on the output side".into(),
+            ));
+        }
         if request.recipient.trim().is_empty() || request.recipient.len() > 256 {
             return Err(Error::Invalid("invalid recipient".into()));
         }
@@ -257,6 +415,11 @@ impl Service {
                 ))
             }
         };
+        if request.output.asset_id.is_some() && exact != Exact::Output {
+            return Err(Error::Invalid(
+                "Selecting a receiving token ID requires an exact output amount".into(),
+            ));
+        }
         let asset = if exact == Exact::Input {
             from.clone()
         } else {
@@ -264,7 +427,7 @@ impl Service {
         };
         let amount =
             Amount::new(value, asset).map_err(|error| Error::Invalid(error.to_string()))?;
-        if amount.value.parse::<f64>().is_ok_and(|value| value <= 0.0) {
+        if !amount.value.bytes().any(|byte| matches!(byte, b'1'..=b'9')) {
             return Err(Error::Invalid("amount must be greater than zero".into()));
         }
         Ok(QuoteTarget {
@@ -274,11 +437,13 @@ impl Service {
             amount,
             recipient: request.recipient.trim().to_string(),
             refund_address: request.refund_address.trim().to_string(),
+            origin_asset_id: None,
+            output_asset_id: request.output.asset_id.clone(),
         })
     }
 
     fn request_hash(request: &QuoteRequest) -> Result<String> {
-        let canonical = json!({
+        let mut canonical = json!({
             "input_asset": request.input.asset.trim().to_ascii_uppercase(),
             "input_network": request.input.network.trim().to_ascii_lowercase(),
             "input_amount": request.input.amount.as_deref().map(str::trim),
@@ -290,10 +455,67 @@ impl Service {
             "external_id": request.external_id,
             "metadata": request.metadata,
         });
+        if let Some(asset_id) = &request.output.asset_id {
+            canonical["output_asset_id"] = json!(asset_id);
+        }
         Ok(to_hex(&Sha256::digest(serde_json::to_vec(&canonical)?)))
     }
 
+    pub(crate) async fn receiving_assets(&self) -> Result<Vec<receiving::ReceivingAsset>> {
+        let mut tokens = self
+            .near
+            .supported_tokens()
+            .await
+            .into_iter()
+            .filter_map(receiving::ReceivingAsset::from_token)
+            .collect::<Vec<_>>();
+        if tokens.is_empty() {
+            return Err(Error::Unavailable(
+                "Pay3Flow receiving catalogue is unavailable".into(),
+            ));
+        }
+        tokens.sort_unstable_by(|a, b| {
+            (&a.network, &a.symbol, &a.asset_id).cmp(&(&b.network, &b.symbol, &b.asset_id))
+        });
+        let mut seen = std::collections::HashSet::new();
+        tokens.retain(|asset| seen.insert(asset.asset_id.clone()));
+        Ok(tokens)
+    }
+
+    pub(crate) async fn validate_receiving_address(
+        &self,
+        asset_id: &str,
+        address: &str,
+    ) -> Result<receiving::ReceivingAsset> {
+        let asset = self
+            .receiving_assets()
+            .await?
+            .into_iter()
+            .find(|token| token.asset_id == asset_id)
+            .ok_or_else(|| Error::Invalid("Unknown Pay3Flow receiving asset".into()))?;
+        asset.validate(address)?;
+        Ok(asset)
+    }
+
     async fn request_provider_quote(&self, target: &QuoteTarget) -> Result<PreparedQuote> {
+        let classify_failure =
+            |error| executable_quote_error(error, target.output_asset_id.is_some());
+        if let Some(asset_id) = &target.output_asset_id {
+            let token = self
+                .validate_receiving_address(asset_id, &target.recipient)
+                .await?;
+            if target.to.location.as_deref() != Some(&token.network)
+                || target.to.symbol != token.symbol
+            {
+                return Err(Error::Invalid(
+                    "Receiving token does not match the output asset and network".into(),
+                ));
+            }
+            if target.exact == Exact::Output {
+                crate::route_engine::decimal_to_atomic(&target.amount.value, Some(token.decimals))
+                    .map_err(|error| Error::Invalid(error.to_string()))?;
+            }
+        }
         let margin_bps = self.margin_bps();
         let app_fees = match (&self.fee_recipient, margin_bps) {
             (Some(recipient), bps) if bps > 0 => vec![AppFee {
@@ -309,8 +531,8 @@ impl Service {
         let executable = self.near.executable_quote(NearQuoteRequest {
             from: target.from.clone(),
             to: target.to.clone(),
-            origin_asset_id: None,
-            destination_asset_id: None,
+            origin_asset_id: target.origin_asset_id.clone(),
+            destination_asset_id: target.output_asset_id.clone(),
             amount: target.amount.clone(),
             recipient: target.recipient.clone(),
             refund_to: target.refund_address.clone(),
@@ -321,18 +543,13 @@ impl Service {
         // The fee-free reference quote is independent of the executable one, so
         // both go out in parallel.
         let (reference, quote) = if app_fees.is_empty() {
-            (
-                None,
-                executable
-                    .await
-                    .context("NEAR Intents executable quote failed")?,
-            )
+            (None, executable.await.map_err(classify_failure)?)
         } else {
             let reference = self.near.dry_executable_quote(NearQuoteRequest {
                 from: target.from.clone(),
                 to: target.to.clone(),
-                origin_asset_id: None,
-                destination_asset_id: None,
+                origin_asset_id: target.origin_asset_id.clone(),
+                destination_asset_id: target.output_asset_id.clone(),
                 amount: target.amount.clone(),
                 recipient: target.recipient.clone(),
                 refund_to: target.refund_address.clone(),
@@ -341,11 +558,27 @@ impl Service {
                 dry: true,
             });
             let (reference, quote) = futures::join!(reference, executable);
+            let quote = quote.map_err(classify_failure)?;
             (
                 Some(reference.context("NEAR Intents reference quote failed")?),
-                quote.context("NEAR Intents executable quote failed")?,
+                quote,
             )
         };
+        if let Some(asset_id) = &target.output_asset_id {
+            let request = &quote.raw["quoteRequest"];
+            if request["destinationAsset"] != *asset_id
+                || target
+                    .origin_asset_id
+                    .as_ref()
+                    .is_some_and(|id| request["originAsset"] != *id)
+                || request["recipient"] != target.recipient
+                || request["refundTo"] != target.refund_address
+            {
+                return Err(Error::Unavailable(
+                    "Pay3Flow quote did not confirm the requested settlement".into(),
+                ));
+            }
+        }
         let deposit_address = quote
             .deposit_address
             .clone()
@@ -365,6 +598,8 @@ impl Service {
             quote.expires_at,
         )?;
         Ok(PreparedQuote {
+            provider: "near-intents",
+            routing_pilot: false,
             exact: target.exact,
             input: quote.input.clone(),
             output: quote.output.clone(),
@@ -389,6 +624,8 @@ impl Service {
         repo::insert_quote(
             client,
             order_id,
+            prepared.provider,
+            prepared.routing_pilot,
             &prepared.provider_quote_id,
             prepared.exact.as_str(),
             &prepared.input.value,
@@ -427,15 +664,16 @@ impl Service {
                 return Ok(existing);
             }
         }
-        let prepared = self.request_provider_quote(&target).await?;
-        let client = self.client().await?;
+        let prepared = self.request_b2b_quote(merchant_id, &env, &target).await?;
+        let mut client = self.client().await?;
+        let tx = client.transaction().await?;
         let metadata = json!({
             "request_hash": request_hash,
             "request": request,
         });
         let external_id = request.external_id.as_deref();
         let order_id = repo::insert_quoted_order(
-            &client,
+            &tx,
             merchant_id,
             &env,
             external_id,
@@ -449,7 +687,21 @@ impl Service {
             key.as_deref(),
         )
         .await?;
-        let quote_id = self.insert_quote(&client, order_id, &prepared).await?;
+        let Some(order_id) = order_id else {
+            tx.rollback().await?;
+            drop(client);
+            return self
+                .existing_quote_order(
+                    merchant_id,
+                    &env,
+                    key.as_deref().ok_or(Error::NotFound)?,
+                    &request_hash,
+                )
+                .await?
+                .ok_or(Error::NotFound);
+        };
+        let quote_id = self.insert_quote(&tx, order_id, &prepared).await?;
+        tx.commit().await?;
         self.load_quote(&client, quote_id, merchant_id).await
     }
 
@@ -499,6 +751,8 @@ impl Service {
         else {
             return Err(Error::NotFound);
         };
+        self.require_production_checkout(&client, merchant_id, &env)
+            .await?;
         if let Some(existing_env) = request.env.as_deref() {
             if Self::env_value(Some(existing_env))? != env {
                 return Err(Error::Conflict("quote belongs to a different env".into()));
@@ -620,6 +874,8 @@ impl Service {
             recipient: row.get(10),
             refund_address: row.get(11),
             quote,
+            confirmed_platform_fee: Option::zip(row.get(15), row.get(16))
+                .map(|(asset, amount)| AssetAmount { asset, amount }),
             events,
             created_at: row.get(13),
             updated_at: row.get(14),
@@ -671,6 +927,7 @@ impl Service {
             quote_id: row.get(0),
             order_id: row.get(1),
             provider: row.get(2),
+            pilot_environment: row.get(21),
             status: row.get(14),
             exact: row.get(3),
             input_amount: row.get(4),
@@ -688,6 +945,7 @@ impl Service {
             output_asset: row.get(17),
             output_network: row.get(18),
             recipient: row.get(19),
+            output_asset_id: row.get(20),
         })
     }
 
@@ -699,17 +957,50 @@ impl Service {
         request: &CreateCheckoutRequest,
         idempotency_key: Option<&str>,
     ) -> Result<CheckoutView> {
+        let merchant_id = self.merchant(user_id).await?;
+        self.create_merchant_checkout(merchant_id, None, request, idempotency_key)
+            .await
+    }
+
+    pub(crate) async fn create_key_checkout(
+        &self,
+        key: &keys::AuthenticatedKey,
+        request: &CreateCheckoutRequest,
+        idempotency_key: Option<&str>,
+    ) -> Result<CheckoutView> {
+        let mut request = request.clone();
+        if let Some(env) = request.quote.env.as_deref() {
+            if Self::env_value(Some(env))? != key.env.as_str() {
+                return Err(Error::Invalid(
+                    "Checkout environment must match the token".into(),
+                ));
+            }
+        }
+        request.quote.env = Some(key.env.as_str().into());
+        self.create_merchant_checkout(key.merchant_id, Some(key), &request, idempotency_key)
+            .await
+    }
+
+    async fn create_merchant_checkout(
+        &self,
+        merchant_id: Uuid,
+        api_key: Option<&keys::AuthenticatedKey>,
+        request: &CreateCheckoutRequest,
+        idempotency_key: Option<&str>,
+    ) -> Result<CheckoutView> {
         if let Some(url) = request.success_url.as_deref() {
             validate_http_url(url)?;
         }
-        let merchant_id = self.merchant(user_id).await?;
         let env = Self::env_value(request.quote.env.as_deref())?;
         let target = Self::validated_target(&request.quote)?;
         let request_hash = Self::request_hash(&request.quote)?;
         let key = idempotency_key
             .map(str::trim)
             .filter(|key| !key.is_empty())
-            .map(str::to_string);
+            .map(|value| match api_key {
+                Some(key) => format!("project:{}:{value}", key.project_id),
+                None => value.into(),
+            });
         if let Some(key) = &key {
             if let Some(existing) = self
                 .existing_checkout(
@@ -717,14 +1008,14 @@ impl Service {
                     &env,
                     key,
                     &request_hash,
-                    request.success_url.as_deref(),
+                    api_key.map(|key| key.project_id),
                 )
                 .await?
             {
                 return Ok(existing);
             }
         }
-        let prepared = self.request_provider_quote(&target).await?;
+        let prepared = self.request_b2b_quote(merchant_id, &env, &target).await?;
         let mut client = self.client().await?;
         let metadata = json!({
             "request_hash": request_hash,
@@ -745,8 +1036,24 @@ impl Service {
             request.quote.refund_address.trim(),
             &metadata,
             key.as_deref(),
+            api_key.map(|key| key.project_id),
+            api_key.map(|key| key.id),
         )
         .await?;
+        let Some(order_id) = order_id else {
+            tx.rollback().await?;
+            drop(client);
+            return self
+                .existing_checkout(
+                    merchant_id,
+                    &env,
+                    key.as_deref().ok_or(Error::NotFound)?,
+                    &request_hash,
+                    api_key.map(|key| key.project_id),
+                )
+                .await?
+                .ok_or(Error::NotFound);
+        };
         let quote_id = self.insert_quote(&tx, order_id, &prepared).await?;
         repo::set_accepted_quote(&tx, order_id, quote_id).await?;
         let token = random_token();
@@ -780,7 +1087,7 @@ impl Service {
         env: &str,
         key: &str,
         request_hash: &str,
-        _success_url: Option<&str>,
+        project_id: Option<Uuid>,
     ) -> Result<Option<CheckoutView>> {
         let client = self.client().await?;
         let Some((order_id, stored, stored_status)) =
@@ -788,6 +1095,13 @@ impl Service {
         else {
             return Ok(None);
         };
+        if let Some(project_id) = project_id {
+            if !repo::project_checkout_exists(&client, order_id, merchant_id, project_id, env)
+                .await?
+            {
+                return Err(Error::Conflict("Idempotency-Key is already in use".into()));
+            }
+        }
         if stored.as_deref() != Some(request_hash) {
             return Err(Error::Conflict(
                 "Idempotency-Key was already used with a different checkout".into(),
@@ -816,6 +1130,49 @@ impl Service {
             success_url: stored_success_url,
             quote,
         }))
+    }
+
+    pub(crate) async fn key_transfer(
+        &self,
+        key: &keys::AuthenticatedKey,
+        order_id: Uuid,
+    ) -> Result<TransferView> {
+        let client = self.client().await?;
+        if !repo::project_checkout_exists(
+            &client,
+            order_id,
+            key.merchant_id,
+            key.project_id,
+            key.env.as_str(),
+        )
+        .await?
+        {
+            return Err(Error::NotFound);
+        }
+        drop(client);
+        self.load_transfer(key.merchant_id, order_id).await
+    }
+
+    pub(crate) async fn key_transfers(
+        &self,
+        key: &keys::AuthenticatedKey,
+        limit: i64,
+    ) -> Result<Vec<TransferView>> {
+        let client = self.client().await?;
+        let ids = repo::project_checkout_ids(
+            &client,
+            key.merchant_id,
+            key.project_id,
+            key.env.as_str(),
+            limit.clamp(1, 100),
+        )
+        .await?;
+        drop(client);
+        let mut views = Vec::with_capacity(ids.len());
+        for id in ids {
+            views.push(self.load_transfer(key.merchant_id, id).await?);
+        }
+        Ok(views)
     }
 
     async fn checkout_session(&self, token: &str) -> Result<(Uuid, Option<String>)> {
@@ -869,28 +1226,31 @@ impl Service {
         } else {
             (None, Some(output_value))
         };
+        let env: String = order.get("env");
         let request = QuoteRequest {
             input: model::QuoteSide {
                 asset: order.get(1),
                 network: order.get(2),
                 amount: input_amount,
+                asset_id: None,
             },
             output: model::QuoteSide {
                 asset: order.get(3),
                 network: order.get(4),
                 amount: output_amount,
+                asset_id: order.get(9),
             },
             recipient: order.get(5),
             refund_address: {
                 let address: Option<String> = order.get(6);
                 address.unwrap_or_default()
             },
-            env: Some("live".into()),
+            env: Some(env.clone()),
             external_id: order.get(7),
             metadata: None,
         };
         let target = Self::validated_target(&request)?;
-        let prepared = self.request_provider_quote(&target).await?;
+        let prepared = self.request_b2b_quote(merchant_id, &env, &target).await?;
         let tx = client.transaction().await?;
         let quote_id = self.insert_quote(&tx, order_id, &prepared).await?;
         let updated = repo::reopen_checkout_order(&tx, order_id, quote_id, &status).await?;
@@ -975,6 +1335,9 @@ impl Service {
                     deposit_address,
                     expires_at,
                     deposit_memo,
+                    settlement_quote,
+                    provider,
+                    routing_pilot,
                 )| AcceptedOrder {
                     order_id,
                     merchant_id,
@@ -988,6 +1351,9 @@ impl Service {
                     deposit_address,
                     expires_at,
                     deposit_memo,
+                    settlement_quote,
+                    provider,
+                    routing_pilot,
                 },
             )
             .collect())
@@ -1012,6 +1378,9 @@ struct AcceptedOrder {
     deposit_address: String,
     expires_at: DateTime<Utc>,
     deposit_memo: Option<String>,
+    settlement_quote: Option<Value>,
+    provider: String,
+    routing_pilot: bool,
 }
 
 fn validate_http_url(url: &str) -> Result<()> {
@@ -1111,6 +1480,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn receiving_checkout_can_retry_a_declined_route_but_preserves_ambiguous_failures() {
+        let failure = |status| NearQuoteHttpError {
+            status,
+            detail: "fixture".into(),
+        };
+        assert!(matches!(
+            executable_quote_error(failure(reqwest::StatusCode::BAD_REQUEST).into(), true),
+            Error::RouteUnavailable
+        ));
+        assert!(matches!(
+            executable_quote_error(
+                failure(reqwest::StatusCode::SERVICE_UNAVAILABLE).into(),
+                true
+            ),
+            Error::Internal(_)
+        ));
+        assert!(matches!(
+            executable_quote_error(failure(reqwest::StatusCode::BAD_REQUEST).into(), false),
+            Error::Internal(_)
+        ));
+    }
+
+    #[test]
     fn release_regression_cancelled_checkout_stays_cancelled() {
         assert!(!checkout_can_requote("cancelled", false));
         assert!(!checkout_can_requote("failed", false));
@@ -1151,11 +1543,13 @@ mod tests {
                 asset: "USDT".into(),
                 network: "ethereum".into(),
                 amount: Some("10".into()),
+                asset_id: None,
             },
             output: model::QuoteSide {
                 asset: "USDT".into(),
                 network: "tron".into(),
                 amount: Some("10".into()),
+                asset_id: None,
             },
             recipient: "T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb".into(),
             refund_address: "0x8ba1f109551bD432803012645Ac136ddd64DBA72".into(),
@@ -1177,32 +1571,23 @@ mod tests {
 
     #[test]
     fn missing_fee_recipient_means_zero_margin() {
-        let service = Service {
-            pool: test_pool(),
-            near: NearIntentsProvider::new("https://example.test", None).unwrap(),
-            secrets: SecretBox::new("test"),
-            fee_recipient: None,
-            margin_bps: 50,
-            margin_cap_bps: 70,
-            quote_ttl: Duration::from_secs(900),
-            public_origin: "https://pay3flow.test".into(),
-            enabled: true,
-        };
+        let mut service = test_service(Duration::from_secs(900));
+        service.fee_recipient = None;
         assert_eq!(service.margin_bps(), 0);
     }
 
     fn test_service(ttl: Duration) -> Service {
-        Service {
-            pool: test_pool(),
-            near: NearIntentsProvider::new("https://example.test", None).unwrap(),
-            secrets: SecretBox::new("test"),
-            fee_recipient: Some("fees.near".into()),
-            margin_bps: 50,
-            margin_cap_bps: 70,
-            quote_ttl: Duration::from_secs(ttl.as_secs().clamp(60, MAX_QUOTE_TTL_SECS)),
-            public_origin: "https://pay3flow.test".into(),
-            enabled: true,
-        }
+        Service::new(
+            test_pool(),
+            NearIntentsProvider::new("https://example.test", None).unwrap(),
+            "test",
+            Some("fees.near".into()),
+            50,
+            70,
+            ttl,
+            "https://pay3flow.test".into(),
+        )
+        .with_enabled(true)
     }
 
     fn test_pool() -> DbPool {

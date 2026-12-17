@@ -13,6 +13,7 @@ alloy-sol-types = "1"
 async-trait = "0.1"
 axum = { version = "0.7", features = ["ws", "macros"] }
 base64 = "0.22"
+bech32 = "0.9"
 bip32 = "0.5"
 bs58 = "0.5"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
@@ -31,6 +32,7 @@ rand = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 scraper = "0.23"
 encoding_rs = "0.8"
+data-encoding = "2"
 roxmltree = "0.21"
 rsa = { version = "0.9", features = ["sha2", "pem"] }
 scalar_api_reference = { version = "=0.1.0", features = ["axum"] }

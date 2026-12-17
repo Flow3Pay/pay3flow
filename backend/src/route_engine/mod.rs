@@ -466,6 +466,13 @@ pub(crate) struct QuoteUnavailable {
     pub reason: String,
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("request NEAR Intents quote failed with HTTP {status}: {detail}")]
+pub(crate) struct NearQuoteHttpError {
+    pub status: reqwest::StatusCode,
+    pub detail: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct CowExecutionQuote {
     pub chain: String,

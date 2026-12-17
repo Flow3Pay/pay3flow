@@ -36,7 +36,7 @@ fn api_document(b2b_enabled: bool) -> Value {
             { "name": "HEX", "description": "Read-only GNK/USDT market, account and simulation data. Wallets publish trading intents directly." },
             { "name": "Routing", "description": "P2P search, route execution and route reputation." },
             { "name": "OTC", "description": "Wallet sessions, profile avatars, public advertisements and peer-to-peer settlements." },
-            { "name": "B2B", "description": "Crypto routing for businesses: executable quotes, transfers, hosted checkout pages, webhooks and a fee ledger. V1 authenticates with the user bearer token; merchant API keys arrive in phase 1.1." },
+            { "name": "B2B", "description": "Crypto routing for businesses. Merchant sessions manage projects and issue scoped keys in the instance's payment environment." },
             { "name": "Administration", "description": "Protected operational controls. These endpoints require the configured admin bearer token." },
             { "name": "WebSockets", "description": "Real-time rates, payment events and route updates." },
             { "name": "ActivityPub", "description": "Federation and marketplace discovery endpoints." },
@@ -55,6 +55,10 @@ fn components() -> Value {
                 "scheme": "bearer",
                 "bearerFormat": "JWT",
                 "description": "JWT returned by `/api/auth/register`, `/api/auth/login`, or an OTC wallet session proof."
+            },
+            "b2bProjectToken": {
+                "type": "http", "scheme": "bearer", "bearerFormat": "sk_test_… or sk_live_…",
+                "description": "A scoped project key valid in the environment in which it was issued. Its secret is available only in the creation response."
             },
             "adminBearerAuth": {
                 "type": "http",
@@ -313,6 +317,10 @@ fn components() -> Value {
             }
         }
     });
+    components["securitySchemes"]["b2bWalletSession"] = json!({
+        "type": "http", "scheme": "bearer",
+        "description": "One-hour wallet session for managing B2B projects."
+    });
     let schemas = components["schemas"]
         .as_object_mut()
         .expect("OpenAPI schemas must be an object");
@@ -358,13 +366,196 @@ fn components() -> Value {
         submit_route_execution_schema(),
     );
     schemas.insert("RouteExecution".into(), route_execution_schema());
+    let project_schemas = json!({
+        "B2BWalletChallengeRequest": {
+            "type": "object", "additionalProperties": false, "required": ["address"],
+            "properties": {
+                "address": { "type": "string", "description": "Address on the selected wallet network." },
+                "chain": { "type": "string", "default": "ethereum", "description": "Select a network returned by GET /api/b2b/session/chains." },
+                "origin": { "type": "string", "format": "uri", "description": "Origin of the dashboard the merchant is signing on, sent by its server-side proxy. Honoured only when it is as local as this instance; a deployment always signs for its configured origin." }
+            }
+        },
+        "B2BWalletChallenge": {
+            "type": "object", "required": ["id", "chain", "message", "origin", "expires_at"],
+            "properties": {
+                "id": { "type": "string", "format": "uuid" },
+                "chain": { "type": "string" },
+                "message": { "type": "string", "description": "Sign this exact text with the selected wallet's message-signing protocol." },
+                "origin": { "type": "string", "format": "uri" },
+                "expires_at": { "type": "string", "format": "date-time" },
+                "everscale_data": { "type": "string", "format": "byte" },
+                "near_nonce": { "type": "string", "format": "byte" },
+                "near_recipient": { "type": "string" },
+                "ton_network": { "type": "string" }
+            }
+        },
+        "B2BWalletProof": {
+            "$ref": "#/components/schemas/OtcWalletProofRequest"
+        },
+        "B2BWalletSession": {
+            "type": "object", "required": ["token"],
+            "properties": { "token": { "type": "string", "description": "B2B Projects bearer session" } }
+        },
+        "B2BProject": {
+                "type": "object", "required": ["id", "name"],
+                "properties": { "id": { "type": "string", "format": "uuid" }, "name": { "type": "string" } }
+            },
+            "B2BProjectRequest": {
+                "type": "object", "additionalProperties": false, "required": ["name"],
+                "properties": { "name": { "type": "string", "minLength": 2, "maxLength": 64 } }
+            },
+            "B2BTokenRequest": {
+                "type": "object", "additionalProperties": false, "required": ["name", "scopes"],
+                "properties": {
+                    "name": { "type": "string", "minLength": 2, "maxLength": 64 },
+                    "env": { "type": "string", "enum": ["test", "live"], "default": "test", "description": "Must match the instance environment. Live keys require an active merchant." },
+                    "scopes": { "type": "array", "minItems": 1, "uniqueItems": true,
+                        "items": { "type": "string", "enum": ["orders:write", "orders:read"] } },
+                    "daily_request_limit": { "type": "integer", "format": "int64", "minimum": 0, "maximum": 10000000,
+                        "description": "Requests per UTC day. 0 means no limit and is the default." }
+                }
+            },
+            "B2BTokenEnvironment": {
+                "type": "object", "required": ["env", "can_issue"],
+                "properties": {
+                    "env": { "type": "string", "enum": ["test", "live"] },
+                    "can_issue": { "type": "boolean" }
+                }
+            },
+            "B2BToken": {
+                "type": "object", "required": ["id", "name", "prefix", "env", "status", "scopes", "daily_request_limit", "requests_today", "last_used_at", "created_at", "revoked_at"],
+                "properties": {
+                    "id": { "type": "string", "format": "uuid" }, "name": { "type": "string" },
+                    "prefix": { "type": "string" }, "env": { "type": "string" },
+                    "status": { "type": "string", "enum": ["active", "revoked"] },
+                    "scopes": { "type": "array", "items": { "type": "string" } },
+                    "daily_request_limit": { "type": "integer", "format": "int32", "minimum": 0, "description": "Requests per UTC day; 0 means no limit." },
+                    "requests_today": { "type": "integer", "format": "int64", "minimum": 0, "description": "Requests already charged to the key in the current UTC day." },
+                    "last_used_at": { "type": "string", "format": "date-time", "nullable": true },
+                    "created_at": { "type": "string", "format": "date-time" },
+                    "revoked_at": { "type": "string", "format": "date-time", "nullable": true }
+                }
+            },
+            "B2BTokenCreated": {
+                "type": "object", "required": ["token", "secret"],
+                "properties": { "token": { "$ref": "#/components/schemas/B2BToken" }, "secret": { "type": "string" } }
+            },
+            "B2BActivityPoint": {
+                "type": "object",
+                "required": ["bucket_start", "requests", "ok", "errors_4xx", "errors_5xx", "latency_avg_ms", "latency_p50_ms", "latency_p95_ms", "partial"],
+                "properties": {
+                    "bucket_start": { "type": "string", "format": "date-time" },
+                    "requests": { "type": "integer", "format": "int64", "minimum": 0 },
+                    "ok": { "type": "integer", "format": "int64", "minimum": 0, "description": "2xx/3xx remainder of the bucket." },
+                    "errors_4xx": { "type": "integer", "format": "int64", "minimum": 0 },
+                    "errors_5xx": { "type": "integer", "format": "int64", "minimum": 0 },
+                    "latency_avg_ms": { "type": "integer", "format": "int64", "nullable": true, "description": "Exact mean; null when the bucket carried no requests." },
+                    "latency_p50_ms": { "type": "integer", "format": "int64", "nullable": true, "description": "Request-weighted median of the hourly buckets; null until the rollup writes percentiles." },
+                    "latency_p95_ms": { "type": "integer", "format": "int64", "nullable": true, "description": "Worst hourly p95 inside the bucket." },
+                    "partial": { "type": "boolean", "description": "The bucket is still being written to." }
+                }
+            },
+            "B2BActivityTotals": {
+                "type": "object",
+                "required": ["requests", "ok", "errors_4xx", "errors_5xx", "latency_avg_ms", "latency_p95_ms"],
+                "properties": {
+                    "requests": { "type": "integer", "format": "int64", "minimum": 0 },
+                    "ok": { "type": "integer", "format": "int64", "minimum": 0 },
+                    "errors_4xx": { "type": "integer", "format": "int64", "minimum": 0 },
+                    "errors_5xx": { "type": "integer", "format": "int64", "minimum": 0 },
+                    "latency_avg_ms": { "type": "integer", "format": "int64", "nullable": true },
+                    "latency_p95_ms": { "type": "integer", "format": "int64", "nullable": true }
+                }
+            },
+            "B2BKeyUsage": {
+                "type": "object",
+                "required": ["id", "name", "prefix", "env", "status", "scopes", "project_id", "project_name", "daily_request_limit", "requests_today", "requests", "errors", "last_used_at"],
+                "properties": {
+                    "id": { "type": "string", "format": "uuid" }, "name": { "type": "string" },
+                    "prefix": { "type": "string" }, "env": { "type": "string" },
+                    "status": { "type": "string", "enum": ["active", "revoked"] },
+                    "scopes": { "type": "array", "items": { "type": "string" } },
+                    "project_id": { "type": "string", "format": "uuid" },
+                    "project_name": { "type": "string" },
+                    "daily_request_limit": { "type": "integer", "format": "int32", "minimum": 0 },
+                    "requests_today": { "type": "integer", "format": "int64", "minimum": 0 },
+                    "requests": { "type": "integer", "format": "int64", "minimum": 0, "description": "Requests inside the selected period." },
+                    "errors": { "type": "integer", "format": "int64", "minimum": 0 },
+                    "last_used_at": { "type": "string", "format": "date-time", "nullable": true }
+                }
+            },
+            "B2BActivity": {
+                "type": "object",
+                "required": ["period", "bucket", "timezone", "env", "project_id", "from", "to", "generated_at", "latest_bucket", "percentiles_pending", "totals", "series", "keys"],
+                "properties": {
+                    "period": { "type": "string", "enum": ["24h", "7d", "30d", "90d", "all"] },
+                    "bucket": { "type": "string", "enum": ["hour", "day"] },
+                    "timezone": { "type": "string", "description": "Bucket and daily-limit reset timezone. Always UTC in this phase." },
+                    "env": { "type": "string", "nullable": true },
+                    "project_id": { "type": "string", "format": "uuid", "nullable": true },
+                    "from": { "type": "string", "format": "date-time" },
+                    "to": { "type": "string", "format": "date-time" },
+                    "generated_at": { "type": "string", "format": "date-time" },
+                    "latest_bucket": { "type": "string", "format": "date-time", "nullable": true, "description": "Newest written usage bucket, for the freshness marker." },
+                    "percentiles_pending": { "type": "boolean", "description": "Traffic exists but no bucket carries latency percentiles yet." },
+                    "totals": { "$ref": "#/components/schemas/B2BActivityTotals" },
+                    "series": { "type": "array", "items": { "$ref": "#/components/schemas/B2BActivityPoint" } },
+                    "keys": { "type": "array", "items": { "$ref": "#/components/schemas/B2BKeyUsage" } }
+                }
+            },
+    });
+    schemas.extend(
+        project_schemas
+            .as_object()
+            .expect("B2B project schemas are an object")
+            .clone(),
+    );
     schemas.insert("B2BQuoteRequest".into(), b2b_quote_request_schema());
     schemas.insert("B2BTransferRequest".into(), b2b_transfer_request_schema());
     schemas.insert("B2BCheckoutRequest".into(), b2b_checkout_request_schema());
+    schemas.insert(
+        "B2BTestCheckoutRequest".into(),
+        json!({
+            "type":"object", "additionalProperties":false,
+            "required":["source","amount","recipient","refund_address"],
+            "properties":{
+                "source":{"type":"string","enum":["base","ethereum"]},
+                "amount":{"type":"string","example":"2"},
+                "recipient":{"type":"string"}, "refund_address":{"type":"string"}
+            }
+        }),
+    );
     schemas.insert("B2BWebhookRequest".into(), b2b_webhook_request_schema());
     schemas.insert("B2BQuote".into(), b2b_quote_schema());
+    schemas.insert("B2BReceivingAsset".into(), json!({
+        "type":"object", "required":["asset_id","network","symbol","decimals"],
+        "properties":{
+            "asset_id":{"type":"string"}, "network":{"type":"string"}, "symbol":{"type":"string"},
+            "decimals":{"type":"integer","minimum":0,"maximum":255},
+            "contract_address":{"type":"string","nullable":true}
+        }
+    }));
     schemas.insert("B2BTransfer".into(), b2b_transfer_schema());
     schemas.insert("B2BCheckout".into(), b2b_checkout_schema());
+    schemas.insert("B2BRoutePreview".into(), json!({
+        "type": "object",
+        "required": ["pending", "routes"],
+        "properties": {
+            "pending": {"type":"boolean"},
+            "routes": {"type":"array","items":{
+                "type":"object","required":["providers","input_amount","output_amount","can_checkout","missing_costs"],
+                "properties":{
+                    "providers":{"type":"array","items":{"type":"string","enum":["near-intents","relay"]}},
+                    "input_amount":{"type":"string","example":"154.125"},
+                    "output_amount":{"type":"string","example":"75"},
+                    "can_checkout":{"type":"boolean"},
+                    "intermediate_asset":{"type":"string","nullable":true,"example":"USDC@base"},
+                    "missing_costs":{"type":"array","items":{"type":"string"}},
+                    "expires_at":{"type":"string","format":"date-time","nullable":true}
+                }
+            }}
+        }
+    }));
     schemas.insert("B2BCheckoutStatus".into(), b2b_checkout_status_schema());
     schemas.insert("B2BWebhookEndpoint".into(), b2b_webhook_endpoint_schema());
     schemas.insert("B2BAnalytics".into(), b2b_analytics_schema());
@@ -512,13 +703,17 @@ fn b2b_quote_side_schema(with_amount: bool) -> Value {
 }
 
 fn b2b_quote_request_schema() -> Value {
+    let mut output = b2b_quote_side_schema(true);
+    output["properties"]["asset_id"] = json!({
+        "type":"string", "description":"Exact receiving token ID from the Pay3Flow catalogue."
+    });
     json!({
         "type": "object",
         "additionalProperties": false,
         "required": ["input", "output", "recipient", "refund_address"],
         "properties": {
             "input": b2b_quote_side_schema(true),
-            "output": b2b_quote_side_schema(true),
+            "output": output,
             "recipient": { "type": "string", "description": "Destination chain address for the delivered amount." },
             "refund_address": { "type": "string", "description": "Address that receives an unfilled deposit." },
             "env": { "type": "string", "enum": ["test", "live"], "default": "live" },
@@ -586,6 +781,7 @@ fn b2b_quote_schema() -> Value {
             "input_network": { "type": "string" },
             "output_asset": { "type": "string" },
             "output_network": { "type": "string" },
+            "output_asset_id": { "type": "string", "description": "Exact token ID when selected in the request." },
             "input_amount": { "type": "string", "example": "1000.00" },
             "output_amount": { "type": "string", "example": "994.50" },
             "best_output": { "type": "string", "example": "995.00" },
@@ -619,6 +815,10 @@ fn b2b_transfer_schema() -> Value {
             "recipient": { "type": "string" },
             "refund_address": { "type": "string", "nullable": true },
             "quote": { "$ref": "#/components/schemas/B2BQuote" },
+            "confirmed_platform_fee": {
+                "type":"object", "description":"Fee credited for a routed pilot checkout when independently attributable.",
+                "required":["asset","amount"], "properties":{"asset":{"type":"string"},"amount":{"type":"string"}}
+            },
             "events": { "type": "array", "items": { "$ref": "#/components/schemas/JsonObject" } },
             "created_at": { "type": "string", "format": "date-time" },
             "updated_at": { "type": "string", "format": "date-time" }
@@ -1623,7 +1823,7 @@ const OPERATIONS: &[Operation] = &[
         "/api/v1/quotes",
         "post",
         "Quote a crypto transfer",
-        "Search executable sources (NEAR Intents in v1) and lock a deposit address. Provide an exact amount on one side only. The quoted rate includes a capped platform margin and charges 0% visible commission. Pass `Idempotency-Key` to safely retry.",
+        "Lock a deposit quote for the requested transfer. The enabled B2B TRON-to-TON pilot selects the best executable direct quote in its configured merchant and environment. Other routes use NEAR Intents. Provide an exact amount on one side only. Pass `Idempotency-Key` to safely retry.",
         "B2B",
         true,
         true,
@@ -1641,7 +1841,7 @@ const OPERATIONS: &[Operation] = &[
         "/api/v1/transfers",
         "get",
         "List transfers",
-        "Return the caller's transfers, newest first.",
+        "Return the caller's transfers, newest first. A test token with `orders:read` lists its project's test checkouts.",
         "B2B",
         false,
         true,
@@ -1650,7 +1850,7 @@ const OPERATIONS: &[Operation] = &[
         "/api/v1/transfers/{id}",
         "get",
         "Get a transfer",
-        "Return one transfer with its quote and event timeline.",
+        "Return one transfer with its quote and event timeline. A test token with `orders:read` can read only its project's test checkouts.",
         "B2B",
         false,
         true,
@@ -1668,7 +1868,54 @@ const OPERATIONS: &[Operation] = &[
         "/api/v1/payments",
         "post",
         "Create a hosted checkout",
-        "Quote and accept an order in one step, returning a public `/pay/{token}` URL.",
+        "Quote and accept an order in one step, returning a public `/pay/{token}` URL. Project tokens require `orders:write` and pin the order to their project and environment.",
+        "B2B",
+        true,
+        true,
+    ),
+    (
+        "/api/b2b/testnet", "get", "Read Tidepool testnet availability",
+        "Returns availability of the signed-in dashboard test checkout.", "B2B", false, true,
+    ),
+    (
+        "/api/b2b/projects/{project_id}/tokens/{token_id}/test-checkout", "post", "Create a Tidepool testnet payment link",
+        "Use a merchant session and an active test token ID from its project. Requires orders:write and Idempotency-Key. Creates a USDC to USDT checkout between Base Sepolia and Ethereum Sepolia.", "B2B", true, true,
+    ),
+    (
+        "/api/b2b/routes",
+        "get",
+        "Read payment routing availability",
+        "Returns the configured environment for the signed-in pilot merchant.",
+        "B2B", false, true,
+    ),
+    (
+        "/api/b2b/routes/preview",
+        "post",
+        "Compare TRON to TON routes",
+        "Compare indicative prices in the merchant's pilot environment. Test project tokens with `orders:write` can preview the test pilot. HTTP 202 means the price snapshot is refreshing. A route with an intermediate asset is an estimate.",
+        "B2B", true, true,
+    ),
+    (
+        "/api/b2b/routes/checkout",
+        "post",
+        "Create a routed payment link",
+        "Locks the best available direct quote for the permitted pilot merchant. Requires an Idempotency-Key.",
+        "B2B", true, true,
+    ),
+    (
+        "/api/v1/receiving-assets",
+        "get",
+        "List receiving assets",
+        "List exact receiving token IDs and their network and precision. Requires a project token with orders:read.",
+        "B2B",
+        false,
+        true,
+    ),
+    (
+        "/api/v1/receiving-assets/validate",
+        "post",
+        "Validate a receiving address",
+        "Validate an address for the selected token and return the token metadata. Requires a project token with orders:read.",
         "B2B",
         true,
         true,
@@ -1727,16 +1974,35 @@ const OPERATIONS: &[Operation] = &[
         false,
         true,
     ),
+    ("/api/b2b/session/chains", "get", "List wallet sign-in networks", "List the networks this B2B instance can verify for wallet sign-in. Clients choose a compatible wallet and connector for the selected network.", "B2B", false, false),
+    ("/api/b2b/session/challenge", "post", "Request a wallet sign-in challenge", "Get a five-minute, single-use sign-in challenge bound to a wallet address, network and dashboard origin.", "B2B", true, false),
+    ("/api/b2b/session/proof", "post", "Sign in with a wallet", "Exchange a signed challenge for a one-hour B2B Projects session.", "B2B", true, false),
+    ("/api/b2b/session", "delete", "Sign out of a wallet session", "Revoke the current B2B wallet session.", "B2B", false, true),
+    ("/api/b2b/project-token-environment", "get", "Read the project token environment", "Read the instance environment and whether the merchant can issue its keys.", "B2B", false, true),
+    ("/api/b2b/projects", "get", "List projects", "List active projects for the signed-in merchant.", "B2B", false, true),
+    ("/api/b2b/projects", "post", "Create a project", "Create a named project for the signed-in merchant.", "B2B", true, true),
+    ("/api/b2b/projects/{project_id}/tokens", "get", "List project tokens", "List metadata for this merchant's project tokens.", "B2B", false, true),
+    ("/api/b2b/projects/{project_id}/tokens", "post", "Create a project token", "Create a scoped project token in the configured environment. The full secret appears only in this response.", "B2B", true, true),
+    ("/api/b2b/projects/{project_id}/tokens/{token_id}", "delete", "Revoke a token", "Revoke a token in the merchant's project. Requests with the token will fail after revocation.", "B2B", false, true),
+    ("/api/b2b/activity", "get", "API usage activity", "Requests, error classes, latency and per-key daily limit meters across the merchant's projects, aggregated from hourly usage buckets.", "B2B", false, true),
+    ("/api/b2b/projects/{project_id}/activity", "get", "Project API usage activity", "The same usage series and limit meters scoped to one project.", "B2B", false, true),
 ];
 
 fn add_operation(paths: &mut Map<String, Value>, operation: Operation) {
     let (path, method, summary, description, tag, request_body, requires_auth) = operation;
+    let success_status = match (path, method) {
+        ("/api/b2b/projects" | "/api/b2b/projects/{project_id}/tokens", "post") => "201",
+        ("/api/b2b/projects/{project_id}/tokens/{token_id}" | "/api/b2b/session", "delete") => {
+            "204"
+        }
+        _ => "200",
+    };
     let mut operation = json!({
         "summary": summary,
         "description": description,
         "tags": [tag],
         "responses": {
-            "200": success_response(path, method),
+            (success_status): success_response(path, method),
             "400": { "description": "Invalid request", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
             "401": { "description": "Authentication required" },
             "404": { "description": "Resource not found" }
@@ -1750,11 +2016,48 @@ fn add_operation(paths: &mut Map<String, Value>, operation: Operation) {
         });
     }
     if requires_auth {
-        operation["security"] = if path.starts_with("/api/admin/") {
+        operation["security"] = if path.starts_with("/api/v1/receiving-assets") {
+            json!([{ "b2bProjectToken": [] }])
+        } else if matches!(
+            (path, method),
+            ("/api/v1/payments" | "/api/b2b/routes/preview", "post")
+                | ("/api/v1/transfers" | "/api/v1/transfers/{id}", "get")
+        ) {
+            operation["responses"]["403"] = json!({"description": "The project token has the wrong environment or lacks the required scope"});
+            operation["responses"]["429"] = json!({
+                "description": "The project token is over its daily request limit. `Retry-After` and the `X-RateLimit-*` headers carry the meter; the counter resets at 00:00 UTC."
+            });
+            if path == "/api/b2b/routes/preview" {
+                json!([{ "bearerAuth": [] }, { "b2bWalletSession": [] }, { "b2bProjectToken": [] }])
+            } else {
+                json!([{ "bearerAuth": [] }, { "b2bProjectToken": [] }])
+            }
+        } else if path.starts_with("/api/b2b/projects")
+            || path == "/api/b2b/project-token-environment"
+            || path == "/api/b2b/activity"
+            || path == "/api/b2b/testnet"
+            || path.starts_with("/api/b2b/routes")
+        {
+            json!([{ "bearerAuth": [] }, { "b2bWalletSession": [] }])
+        } else if path == "/api/b2b/session" {
+            json!([{ "b2bWalletSession": [] }])
+        } else if path.starts_with("/api/admin/") {
             json!([{ "adminBearerAuth": [] }])
         } else {
             json!([{ "bearerAuth": [] }])
         };
+    }
+    if path == "/api/b2b/routes/preview" {
+        operation["responses"]["202"] = json!({
+            "description": "A quote snapshot is being refreshed",
+            "content":{"application/json":{"schema":schema_ref("B2BRoutePreview")}}
+        });
+    }
+    if path.ends_with("/test-checkout") {
+        operation["responses"]["403"] =
+            json!({"description":"The selected test token lacks orders:write"});
+        operation["responses"]["429"] =
+            json!({"description":"The selected test token reached its daily request limit"});
     }
 
     let parameters: Vec<Value> = path
@@ -1826,6 +2129,10 @@ fn request_schema(path: &str, method: &str) -> Value {
             "slippage_bps":{"type":"integer","minimum":0}
         }});
     }
+    if path == "/api/v1/receiving-assets/validate" && method == "post" {
+        return json!({"type":"object","additionalProperties":false,"required":["asset_id","address"],
+            "properties":{"asset_id":{"type":"string"},"address":{"type":"string","maxLength":256}}});
+    }
     if path == "/api/otc/wallet/challenge" && method == "post" {
         return schema_ref("OtcWalletChallengeRequest");
     }
@@ -1865,8 +2172,16 @@ fn request_schema(path: &str, method: &str) -> Value {
         ("/api/p2p/route-executions/{id}/submissions", "post") => "SubmitRouteExecution",
         ("/api/v1/quotes", "post") => "B2BQuoteRequest",
         ("/api/v1/transfers", "post") => "B2BTransferRequest",
-        ("/api/v1/payments", "post") => "B2BCheckoutRequest",
+        ("/api/v1/payments" | "/api/b2b/routes/checkout", "post") => "B2BCheckoutRequest",
+        ("/api/b2b/projects/{project_id}/tokens/{token_id}/test-checkout", "post") => {
+            "B2BTestCheckoutRequest"
+        }
+        ("/api/b2b/routes/preview", "post") => "B2BQuoteRequest",
         ("/api/b2b/webhooks", "post") => "B2BWebhookRequest",
+        ("/api/b2b/session/challenge", "post") => "B2BWalletChallengeRequest",
+        ("/api/b2b/session/proof", "post") => "B2BWalletProof",
+        ("/api/b2b/projects", "post") => "B2BProjectRequest",
+        ("/api/b2b/projects/{project_id}/tokens", "post") => "B2BTokenRequest",
         _ => "JsonObject",
     };
     schema_ref(name)
@@ -1874,6 +2189,14 @@ fn request_schema(path: &str, method: &str) -> Value {
 
 fn response_schema(path: &str, method: &str) -> Value {
     match (path, method) {
+        ("/api/b2b/session/chains", "get") => json!({"type": "array", "items": {"type": "string"}}),
+        ("/api/b2b/session/challenge", "post") => schema_ref("B2BWalletChallenge"),
+        ("/api/b2b/session/proof", "post") => schema_ref("B2BWalletSession"),
+        ("/api/b2b/project-token-environment", "get") => schema_ref("B2BTokenEnvironment"),
+        ("/api/b2b/projects", "get") => array_schema("B2BProject"),
+        ("/api/b2b/projects", "post") => schema_ref("B2BProject"),
+        ("/api/b2b/projects/{project_id}/tokens", "get") => array_schema("B2BToken"),
+        ("/api/b2b/projects/{project_id}/tokens", "post") => schema_ref("B2BTokenCreated"),
         ("/api/otc/config", "get") => schema_ref("OtcConfig"),
         ("/api/otc/wallet/challenge", "post") => schema_ref("OtcWalletChallenge"),
         ("/api/otc/wallet/proof", "post") => schema_ref("OtcWalletProof"),
@@ -1903,12 +2226,30 @@ fn response_schema(path: &str, method: &str) -> Value {
         | ("/api/v1/transfers/{id}", "get")
         | ("/api/v1/transfers/{id}/cancel", "post") => schema_ref("B2BTransfer"),
         ("/api/v1/transfers", "get") | ("/api/b2b/orders", "get") => array_schema("B2BTransfer"),
-        ("/api/v1/payments", "post") => schema_ref("B2BCheckout"),
+        (
+            "/api/v1/payments"
+            | "/api/b2b/routes/checkout"
+            | "/api/b2b/projects/{project_id}/tokens/{token_id}/test-checkout",
+            "post",
+        ) => schema_ref("B2BCheckout"),
+        ("/api/b2b/routes/preview", "post") => schema_ref("B2BRoutePreview"),
+        ("/api/b2b/routes", "get") => json!({
+            "type":"object", "required":["env"],
+            "properties":{"env":{"type":"string","enum":["live","test"]}}
+        }),
+        ("/api/b2b/testnet", "get") => json!({
+            "type":"object", "required":["available"], "properties":{"available":{"type":"boolean"}}
+        }),
+        ("/api/v1/receiving-assets", "get") => array_schema("B2BReceivingAsset"),
+        ("/api/v1/receiving-assets/validate", "post") => schema_ref("B2BReceivingAsset"),
         ("/pay/{token}/status", "get") | ("/pay/{token}/quote", "post") => {
             schema_ref("B2BCheckoutStatus")
         }
         ("/api/b2b/webhooks", "post") => schema_ref("B2BWebhookEndpoint"),
         ("/api/b2b/analytics", "get") => schema_ref("B2BAnalytics"),
+        ("/api/b2b/activity", "get") | ("/api/b2b/projects/{project_id}/activity", "get") => {
+            schema_ref("B2BActivity")
+        }
         ("/api/p2p/route-activity", "get") => json!({
             "type": "object",
             "required": ["source_currency", "target_currency", "hours"],
@@ -1927,6 +2268,10 @@ fn response_schema(path: &str, method: &str) -> Value {
 
 fn success_response(path: &str, method: &str) -> Value {
     match (path, method) {
+        ("/api/b2b/session", "delete") => json!({"description": "Wallet session revoked"}),
+        ("/api/b2b/projects/{project_id}/tokens/{token_id}", "delete") => {
+            json!({"description": "Token revoked"})
+        }
         ("/health", "get") => json!({
             "description": "The backend is reachable.",
             "content": { "text/plain": { "schema": { "type": "string", "example": "ok" } } }
@@ -2000,6 +2345,22 @@ fn extra_parameters(path: &str, method: &str) -> Vec<Value> {
             "name": "period", "in": "query", "required": false,
             "description": "Time range. Longer ranges use daily, weekly, or monthly buckets.",
             "schema": { "type": "string", "enum": ["1h", "1d", "1w", "1m", "3m", "6m", "1y", "all"], "default": "1w" }
+        }));
+    }
+    if matches!(
+        path,
+        "/api/b2b/activity" | "/api/b2b/projects/{project_id}/activity"
+    ) && method == "get"
+    {
+        parameters.push(json!({
+            "name": "period", "in": "query", "required": false,
+            "description": "Window of the series. `24h` is bucketed per hour, the rest per UTC day.",
+            "schema": { "type": "string", "enum": ["24h", "7d", "30d", "90d", "all"], "default": "7d" }
+        }));
+        parameters.push(json!({
+            "name": "env", "in": "query", "required": false,
+            "description": "Keep one environment only. Omit to report test and live together.",
+            "schema": { "type": "string", "enum": ["test", "live"] }
         }));
     }
     if path == "/api/p2p/discovery" && method == "get" {
@@ -2097,7 +2458,10 @@ fn extra_parameters(path: &str, method: &str) -> Vec<Value> {
             "schema": { "type": "string", "example": "quote-2026-11-11-001" }
         }));
     }
-    if path == "/api/v1/transfers" && method == "post" {
+    if (matches!(path, "/api/v1/transfers" | "/api/b2b/routes/checkout")
+        || path.ends_with("/test-checkout"))
+        && method == "post"
+    {
         parameters.push(json!({
             "name": "Idempotency-Key",
             "in": "header",

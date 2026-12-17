@@ -12,7 +12,7 @@ const MERCHANT_BY_USER: &str =
     "SELECT id FROM b2b_merchants WHERE user_id = $1 AND status <> 'suspended' \
                                 ORDER BY created_at LIMIT 1";
 const INSERT_MERCHANT: &str =
-    "INSERT INTO b2b_merchants (user_id, name, status) VALUES ($1, $2, 'active') \
+    "INSERT INTO b2b_merchants (user_id, name, status) VALUES ($1, $2, $3) \
                                ON CONFLICT (user_id) DO NOTHING RETURNING id";
 const MERCHANT_STATUS: &str = "SELECT id, status FROM b2b_merchants WHERE user_id = $1";
 
@@ -20,8 +20,8 @@ const INSERT_QUOTE: &str = r#"
 INSERT INTO b2b_quotes
     (order_id, provider, provider_quote_id, exact, input_amount, output_amount,
      best_output, captured_bps, app_fee_bps, deposit_address, refund_address,
-     expires_at, raw)
-VALUES ($1, 'near-intents', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+     expires_at, raw, routing_pilot)
+VALUES ($1, $2, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $3)
 RETURNING id
 "#;
 const INSERT_QUOTED_ORDER: &str = r#"
@@ -30,6 +30,7 @@ INSERT INTO b2b_orders
      output_asset, output_network, recipient, refund_address, status,
      metadata, idempotency_key)
 VALUES ($1, $2, 'transfer', $3, $4, $5, $6, $7, $8, $9, 'quoted', $10, $11)
+ON CONFLICT (merchant_id, env, idempotency_key) DO NOTHING
 RETURNING id
 "#;
 const ORDER_BY_IDEMPOTENCY_KEY: &str = "SELECT id, metadata->>'request_hash', status FROM b2b_orders \
@@ -56,10 +57,17 @@ const ORDER_STATUS: &str = "SELECT status FROM b2b_orders WHERE id = $1 AND merc
 const MERCHANT_ORDER_IDS: &str = "SELECT id FROM b2b_orders WHERE merchant_id = $1 \
                                   ORDER BY created_at DESC LIMIT $2";
 const ORDER_FOR_MERCHANT: &str = r#"
-SELECT id, merchant_id, env, kind, external_id, status, input_asset,
-       input_network, output_asset, output_network, recipient, refund_address,
-       accepted_quote_id, created_at, updated_at
-FROM b2b_orders WHERE id = $1 AND merchant_id = $2
+SELECT o.id, o.merchant_id, o.env, o.kind, o.external_id, o.status, o.input_asset,
+       o.input_network, o.output_asset, o.output_network, o.recipient, o.refund_address,
+       o.accepted_quote_id, o.created_at, o.updated_at, fee.asset, fee.amount
+FROM b2b_orders o
+LEFT JOIN b2b_quotes q ON q.id = o.accepted_quote_id
+LEFT JOIN LATERAL (
+    SELECT f.asset, f.amount FROM b2b_fee_ledger f
+    WHERE q.routing_pilot AND f.order_id = o.id AND f.merchant_id = o.merchant_id
+    ORDER BY f.created_at DESC LIMIT 1
+) fee ON true
+WHERE o.id = $1 AND o.merchant_id = $2
 "#;
 const ORDER_EVENTS: &str = "SELECT id, kind, body, created_at FROM b2b_events \
                             WHERE order_id = $1 ORDER BY id LIMIT 200";
@@ -74,7 +82,8 @@ SELECT q.id, q.order_id, q.provider, q.exact, q.input_amount, q.output_amount,
        q.best_output, q.captured_bps, q.app_fee_bps, q.deposit_address,
        q.refund_address, q.expires_at, q.created_at, q.raw,
        o.status, o.input_asset, o.input_network, o.output_asset, o.output_network,
-       o.recipient
+       o.recipient, o.metadata #>> '{request,output,asset_id}',
+       CASE WHEN q.routing_pilot THEN o.env ELSE NULL END
 FROM b2b_quotes q
 JOIN b2b_orders o ON o.id = q.order_id
 WHERE q.id = $1 AND o.merchant_id = $2
@@ -83,8 +92,9 @@ const INSERT_CHECKOUT_ORDER: &str = r#"
 INSERT INTO b2b_orders
     (merchant_id, env, kind, external_id, input_asset, input_network,
      output_asset, output_network, recipient, refund_address, status,
-     metadata, idempotency_key)
-VALUES ($1, $2, 'checkout', $3, $4, $5, $6, $7, $8, $9, 'awaiting_deposit', $10, $11)
+     metadata, idempotency_key, project_id, api_key_id)
+VALUES ($1, $2, 'checkout', $3, $4, $5, $6, $7, $8, $9, 'awaiting_deposit', $10, $11, $12, $13)
+ON CONFLICT (merchant_id, env, idempotency_key) DO NOTHING
 RETURNING id
 "#;
 const SET_ACCEPTED_QUOTE: &str = "UPDATE b2b_orders SET accepted_quote_id = $2 WHERE id = $1";
@@ -97,8 +107,10 @@ const LATEST_CHECKOUT_SESSION: &str =
 const CHECKOUT_SESSION: &str =
     "SELECT order_id, success_url FROM b2b_checkout_sessions WHERE token = $1";
 const ORDER_MERCHANT: &str = "SELECT merchant_id FROM b2b_orders WHERE id = $1";
-const ORDER_FOR_REQUOTE: &str = "SELECT status, input_asset, input_network, output_asset, output_network, \
-                                 recipient, refund_address, external_id, accepted_quote_id FROM b2b_orders \
+const ORDER_FOR_REQUOTE: &str =
+    "SELECT status, input_asset, input_network, output_asset, output_network, \
+                                 recipient, refund_address, external_id, accepted_quote_id, \
+                                 metadata #>> '{request,output,asset_id}', env FROM b2b_orders \
                                  WHERE id = $1 AND merchant_id = $2";
 const LATEST_QUOTE_SIDES: &str = "SELECT exact, input_amount, output_amount FROM b2b_quotes \
                                   WHERE order_id = $1 ORDER BY created_at DESC LIMIT 1";
@@ -144,8 +156,13 @@ GROUP BY status ORDER BY status
 const ACCEPTED_ORDERS: &str = r#"
 WITH selected AS (
     SELECT id FROM b2b_orders
-    WHERE accepted_quote_id IS NOT NULL
-      AND status NOT IN ('paid','overpaid','refunded')
+    WHERE accepted_quote_id IS NOT NULL AND (
+        status NOT IN ('paid','overpaid','refunded')
+        OR (status IN ('paid','overpaid') AND updated_at > now() - interval '7 days'
+            AND EXISTS (SELECT 1 FROM b2b_quotes q WHERE q.id = b2b_orders.accepted_quote_id AND q.app_fee_bps > 0
+                        AND q.routing_pilot)
+            AND NOT EXISTS (SELECT 1 FROM b2b_fee_ledger f WHERE f.order_id = b2b_orders.id))
+    )
     ORDER BY last_polled_at ASC NULLS FIRST, created_at ASC, id ASC
     LIMIT 50
     FOR UPDATE SKIP LOCKED
@@ -155,7 +172,8 @@ WITH selected AS (
 )
 SELECT o.id, o.merchant_id, o.status, o.input_network, o.output_network,
        q.id, q.input_amount, q.output_amount, q.captured_bps, q.deposit_address,
-       q.expires_at, q.raw
+       q.expires_at, q.raw, o.metadata #>> '{request,output,asset_id}' IS NOT NULL, q.provider,
+       q.routing_pilot
 FROM polled o
 JOIN b2b_quotes q ON q.id = o.accepted_quote_id
 "#;
@@ -264,12 +282,13 @@ pub(crate) async fn insert_merchant<C>(
     client: &C,
     user_id: Uuid,
     name: &str,
+    status: &str,
 ) -> Result<Option<Uuid>>
 where
     C: Conn + Sync + ?Sized,
 {
     Ok(client
-        .query_opt(INSERT_MERCHANT, &[&user_id, &name])
+        .query_opt(INSERT_MERCHANT, &[&user_id, &name, &status])
         .await?
         .map(first))
 }
@@ -287,6 +306,8 @@ where
 pub(crate) async fn insert_quote<C>(
     client: &C,
     order_id: Uuid,
+    provider: &str,
+    routing_pilot: bool,
     provider_quote_id: &str,
     exact: &str,
     input_amount: &str,
@@ -307,6 +328,8 @@ where
             INSERT_QUOTE,
             &[
                 &order_id,
+                &provider,
+                &routing_pilot,
                 &provider_quote_id,
                 &exact,
                 &input_amount,
@@ -338,12 +361,12 @@ pub(crate) async fn insert_quoted_order<C>(
     refund_address: &str,
     metadata: &Value,
     idempotency_key: Option<&str>,
-) -> Result<Uuid>
+) -> Result<Option<Uuid>>
 where
     C: Conn + Sync + ?Sized,
 {
     let row = client
-        .query_one(
+        .query_opt(
             INSERT_QUOTED_ORDER,
             &[
                 &merchant_id,
@@ -360,7 +383,7 @@ where
             ],
         )
         .await?;
-    Ok(row.get(0))
+    Ok(row.map(|row| row.get(0)))
 }
 
 /// `(order_id, metadata request_hash, status)` of an idempotent replay.
@@ -572,12 +595,14 @@ pub(crate) async fn insert_checkout_order<C>(
     refund_address: &str,
     metadata: &Value,
     idempotency_key: Option<&str>,
-) -> Result<Uuid>
+    project_id: Option<Uuid>,
+    api_key_id: Option<Uuid>,
+) -> Result<Option<Uuid>>
 where
     C: Conn + Sync + ?Sized,
 {
     let row = client
-        .query_one(
+        .query_opt(
             INSERT_CHECKOUT_ORDER,
             &[
                 &merchant_id,
@@ -591,10 +616,48 @@ where
                 &refund_address,
                 &metadata,
                 &idempotency_key,
+                &project_id,
+                &api_key_id,
             ],
         )
         .await?;
-    Ok(row.get(0))
+    Ok(row.map(|row| row.get(0)))
+}
+
+pub(crate) async fn project_checkout_exists(
+    client: &impl Conn,
+    order_id: Uuid,
+    merchant_id: Uuid,
+    project_id: Uuid,
+    env: &str,
+) -> Result<bool> {
+    Ok(client
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM b2b_orders WHERE id = $1 AND merchant_id = $2 \
+         AND project_id = $3 AND env = $4 AND kind = 'checkout')",
+            &[&order_id, &merchant_id, &project_id, &env],
+        )
+        .await?
+        .get(0))
+}
+
+pub(crate) async fn project_checkout_ids(
+    client: &impl Conn,
+    merchant_id: Uuid,
+    project_id: Uuid,
+    env: &str,
+    limit: i64,
+) -> Result<Vec<Uuid>> {
+    Ok(client
+        .query(
+            "SELECT id FROM b2b_orders WHERE merchant_id = $1 AND project_id = $2 \
+         AND env = $3 AND kind = 'checkout' ORDER BY created_at DESC, id LIMIT $4",
+            &[&merchant_id, &project_id, &env, &limit],
+        )
+        .await?
+        .into_iter()
+        .map(first)
+        .collect())
 }
 
 pub(crate) async fn set_accepted_quote<C>(client: &C, order_id: Uuid, quote_id: Uuid) -> Result<()>
@@ -777,7 +840,7 @@ where
 
 /// `(order_id, merchant_id, status, input_network, output_network, quote_id,
 /// input_amount, output_amount, captured_bps, deposit_address, expires_at,
-/// deposit_memo)` per order ready to poll.
+/// deposit_memo, settlement_quote)` per order ready to poll.
 #[allow(clippy::type_complexity)]
 pub(crate) async fn accepted_orders<C>(
     client: &C,
@@ -795,6 +858,9 @@ pub(crate) async fn accepted_orders<C>(
         String,
         DateTime<Utc>,
         Option<String>,
+        Option<Value>,
+        String,
+        bool,
     )>,
 >
 where
@@ -805,6 +871,10 @@ where
         .iter()
         .map(|row| {
             let raw: Value = row.get(11);
+            let pinned: bool = row.get(12);
+            let provider: String = row.get(13);
+            let routing_pilot: bool = row.get(14);
+            let prove_settlement = pinned || routing_pilot;
             (
                 row.get(0),
                 row.get(1),
@@ -818,6 +888,9 @@ where
                 row.get(9),
                 row.get(10),
                 crate::b2b::deposit_memo(&raw),
+                prove_settlement.then_some(raw),
+                provider,
+                routing_pilot,
             )
         })
         .collect())

@@ -9,10 +9,12 @@ pub(crate) mod avatar;
 mod balances;
 mod booking;
 mod chain;
+pub(crate) use chain::ton::canonical_address as canonical_ton_address;
 pub(crate) mod chat;
 mod config;
 mod custody;
 mod error;
+pub(crate) use error::Error;
 mod escrow;
 mod everwallet;
 mod federation;
@@ -37,6 +39,10 @@ mod tests;
 mod transfers;
 mod volumes;
 mod wallet;
+pub(crate) use wallet::{
+    address as wallet_address, origin_host as wallet_origin_host, proof_wallet,
+    verify_evm as verify_evm_message, ProofRequest as WalletProofRequest,
+};
 mod workers;
 
 use crate::{
@@ -45,7 +51,7 @@ use crate::{
     route_engine::NearIntentsProvider,
 };
 use config::Config;
-use error::{Error, Result};
+use error::Result;
 use std::sync::Arc;
 
 /// Durable OTC application service. It never stores customer or desk login

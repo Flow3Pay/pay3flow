@@ -130,7 +130,7 @@ export function rate(terms: Terms): string {
   const usdt = BigInt(terms.fee_policy.basis_units);
   return decimal((usdt * 1_000_000_000n / ever).toString(), 6);
 }
-interface WalletChallenge {
+export interface WalletChallenge {
   id: string;
   message: string;
   everscale_data: string;
@@ -149,7 +149,7 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-async function walletProof(wallet: Awaited<ReturnType<typeof connectWallet>>, challenge: WalletChallenge, chain: string, expectedEvmChainId?: number) {
+export async function walletProof(wallet: Awaited<ReturnType<typeof connectWallet>>, challenge: WalletChallenge, chain: string, expectedEvmChainId?: number) {
   let signature: string, public_key: string | undefined, proof: Record<string, unknown> | undefined;
   if (wallet.family === "evm") {
     const chainId = expectedEvmChainId ?? chainIdForNetwork(chain);
