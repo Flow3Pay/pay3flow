@@ -205,9 +205,14 @@ async fn check_project_key(
     key: &keys::AuthenticatedKey,
     scope: keys::Scope,
 ) -> Result<(), AppError> {
-    if key.env != keys::KeyEnv::Test || !key.allows(scope) {
+    if key.env != state.b2b.project_key_environment() {
+        return Err(AppError::Forbidden(
+            "Project token environment does not match this Pay3Flow instance".into(),
+        ));
+    }
+    if !key.allows(scope) {
         return Err(AppError::Forbidden(format!(
-            "This operation requires a test token with {}",
+            "This operation requires a project token with {}",
             scope.as_str()
         )));
     }
@@ -400,6 +405,21 @@ pub async fn projects(
     Ok(private_json(
         StatusCode::OK,
         state.b2b.projects(owner).await.map_err(portal_error)?,
+    ))
+}
+
+pub async fn project_token_environment(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    let owner = portal_owner(&state, &headers).await?;
+    Ok(private_json(
+        StatusCode::OK,
+        state
+            .b2b
+            .token_environment(owner)
+            .await
+            .map_err(portal_error)?,
     ))
 }
 

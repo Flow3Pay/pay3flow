@@ -89,7 +89,6 @@
     <p class="lede">Authenticated API traffic of your project keys, aggregated from hourly usage buckets.</p>
   </div>
   <div class="context">
-    <span class="badge">Test environment</span>
     <span class="badge quiet">UTC</span>
   </div>
 </div>

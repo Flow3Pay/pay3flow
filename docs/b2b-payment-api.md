@@ -47,19 +47,21 @@ request by a moment. When a key passes its daily limit the next call answers
 `X-RateLimit-Reset`; the counter resets at 00:00 UTC and `0` means no limit.
 Lowering a limit below today's usage blocks further calls until the reset.
 
-Send the token as `Authorization: Bearer sk_test_…`. `orders:write` authorizes
-`POST /api/v1/payments` and previews for the merchant's test routing pilot.
-`orders:read` authorizes `GET /api/v1/transfers` and
-`GET /api/v1/transfers/{id}` for the project's test checkouts. A test token pins
-the order's environment to `test`. That label does not switch the configured
-quote provider to a sandbox. Project management accepts either a B2B wallet
-session or an existing Pay3Flow user JWT. Other authenticated B2B operations
-retain their user JWT requirements. Token permissions are limited to the
-issuing project. This dashboard issues test tokens only.
+Send `Authorization: Bearer sk_test_…` on the test instance or
+`Authorization: Bearer sk_live_…` on the production instance. Use
+`GET /api/b2b/project-token-environment` to get its environment and issuance
+permission. Pass `env` when creating a token. Omitting it requests a test token.
+Production keys require an active merchant. Project management accepts a B2B
+wallet session or a Pay3Flow user JWT.
+
+`orders:write` authorizes checkout creation and compatible route previews.
+`orders:read` authorizes receiving assets and transfers. A project token fixes
+the order environment and reads only transfers in its own project and mode.
+Other authenticated B2B operations retain their user JWT requirements.
 
 ### Receiving assets
 
-A test project token with `orders:read` can call `GET /api/v1/receiving-assets`
+A project token with `orders:read` can call `GET /api/v1/receiving-assets`
 for exact token IDs, networks, symbols, decimals, and contracts or mints. Submit
 the token's `asset_id` and an address to `POST /api/v1/receiving-assets/validate`
 to check the destination format. Use a receiving address that can accept funds

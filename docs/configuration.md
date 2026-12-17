@@ -177,6 +177,12 @@ back to `SHARE_API_URL`, then to `http://127.0.0.1:8080` in development or
 `http://pay3flow-backend:8080` on the built Node server. The dashboard holds the
 merchant session in an HTTP-only cookie and forwards it only to that backend.
 
+`b2b_project_token_environment` in `config.toml` defaults to `test`. A separate
+B2B installation with a production HTTPS quote provider and its own database
+can set it to `live` after the [B2B launch checks](b2b-launch-blockers.md).
+The dashboard offers only the environment of its backend. An active merchant
+is required to issue production keys.
+
 Use ignored `pay3low-svelte-frontend/.env.local` during local development. Local
 environment files are excluded from the frontend Docker context. The public
 Aurora widget key is delivered to the browser; backend credentials such as

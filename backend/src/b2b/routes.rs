@@ -142,6 +142,10 @@ impl Service {
         env: &str,
         target: &QuoteTarget,
     ) -> Result<PreparedQuote> {
+        if self.project_key_environment() == super::keys::KeyEnv::Live {
+            self.require_production_checkout(&self.client().await?, merchant, env)
+                .await?;
+        }
         if self.tidepool_checkout && env == "test" {
             if let Some(origin) = super::testnet::tidepool_origin(target) {
                 let mut target = target.clone();

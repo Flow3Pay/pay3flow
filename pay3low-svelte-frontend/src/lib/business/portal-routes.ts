@@ -6,6 +6,7 @@
 const uuid = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
 
 const resources: { method: string; pattern: RegExp }[] = [
+  { method: "GET", pattern: /^project-token-environment$/ },
   { method: "GET", pattern: /^projects$/ },
   { method: "POST", pattern: /^projects$/ },
   { method: "GET", pattern: new RegExp(`^projects/${uuid}/tokens$`, "i") },

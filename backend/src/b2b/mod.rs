@@ -132,6 +132,7 @@ pub struct Service {
     public_origin: String,
     wallet_origin: Option<String>,
     enabled: bool,
+    project_token_environment: keys::KeyEnv,
     tidepool_checkout: bool,
     pilot: Option<routes::Pilot>,
     relay: Option<relay::Relay>,
@@ -206,6 +207,7 @@ impl Service {
             public_origin: public_origin.trim_end_matches('/').to_string(),
             wallet_origin: None,
             enabled: false,
+            project_token_environment: keys::KeyEnv::Test,
             tidepool_checkout: false,
             pilot: None,
             relay: None,
@@ -233,6 +235,21 @@ impl Service {
     }
 
     pub fn with_route_pilot(mut self, config: &crate::config::Config) -> anyhow::Result<Self> {
+        self.project_token_environment = config.b2b_project_token_environment;
+        if self.project_token_environment == keys::KeyEnv::Live {
+            let provider = reqwest::Url::parse(&config.near_intents_url)?;
+            anyhow::ensure!(
+                provider.scheme() == "https"
+                    && provider
+                        .host_str()
+                        .is_some_and(|host| host != "usetidepool.tech"
+                            && !host.ends_with(".usetidepool.tech"))
+                    && !config.b2b_tidepool_checkout
+                    && !(config.b2b_route_pilot_merchant.is_some()
+                        && config.b2b_route_pilot_env == "test"),
+                "Production project keys require a production HTTPS quote provider"
+            );
+        }
         if config.b2b_tidepool_checkout {
             testnet::validate_provider(&config.near_intents_url)?;
             self.tidepool_checkout = true;
@@ -282,6 +299,10 @@ impl Service {
         self.enabled
     }
 
+    pub(crate) fn project_key_environment(&self) -> keys::KeyEnv {
+        self.project_token_environment
+    }
+
     pub fn margin_bps(&self) -> u32 {
         if self.fee_recipient.is_some() {
             self.margin_bps.min(self.margin_cap_bps)
@@ -307,7 +328,13 @@ impl Service {
             return Ok(merchant_id);
         }
         let name = format!("merchant-{user_id}");
-        if let Some(merchant_id) = repo::insert_merchant(&client, user_id, &name).await? {
+        let initial_status = match self.project_token_environment {
+            keys::KeyEnv::Test => "active",
+            keys::KeyEnv::Live => "draft",
+        };
+        if let Some(merchant_id) =
+            repo::insert_merchant(&client, user_id, &name, initial_status).await?
+        {
             return Ok(merchant_id);
         }
         let (merchant_id, status) = repo::merchant_status(&client, user_id).await?;
@@ -315,6 +342,35 @@ impl Service {
             return Err(Error::Unavailable("merchant account is suspended".into()));
         }
         Ok(merchant_id)
+    }
+
+    async fn require_production_checkout<C: GenericClient + Sync + ?Sized>(
+        &self,
+        client: &C,
+        merchant: Uuid,
+        env: &str,
+    ) -> Result<()> {
+        if self.project_token_environment != keys::KeyEnv::Live {
+            return Ok(());
+        }
+        if env != "live" {
+            return Err(Error::Invalid(
+                "Test payments require a separate Pay3Flow test instance".into(),
+            ));
+        }
+        let active: bool = client
+            .query_one(
+                "SELECT EXISTS(SELECT 1 FROM b2b_merchants WHERE id = $1 AND status = 'active')",
+                &[&merchant],
+            )
+            .await?
+            .get(0);
+        if !active {
+            return Err(Error::Unavailable(
+                "An active merchant account is required for production payments".into(),
+            ));
+        }
+        Ok(())
     }
 
     fn env_value(env: Option<&str>) -> Result<String> {
@@ -695,6 +751,8 @@ impl Service {
         else {
             return Err(Error::NotFound);
         };
+        self.require_production_checkout(&client, merchant_id, &env)
+            .await?;
         if let Some(existing_env) = request.env.as_deref() {
             if Self::env_value(Some(existing_env))? != env {
                 return Err(Error::Conflict("quote belongs to a different env".into()));

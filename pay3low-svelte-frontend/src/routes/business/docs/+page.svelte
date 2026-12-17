@@ -65,7 +65,7 @@
   <section class="panel quickStart" aria-labelledby="quick-start">
     <div>
       <h2 id="quick-start">Get started</h2>
-      <p>Use a project test token for hosted checkouts and transfer reads. Set <code>PAY3FLOW_API_URL</code> to your API base URL before running the examples.</p>
+      <p>Use a project token from your Pay3Flow environment for hosted checkouts and transfer reads. Set <code>PAY3FLOW_API_URL</code> to your API base URL before running the examples.</p>
     </div>
     <a class="button" href="/business/projects">{data.signedIn ? "Manage API tokens" : "Sign in for API tokens"}</a>
   </section>

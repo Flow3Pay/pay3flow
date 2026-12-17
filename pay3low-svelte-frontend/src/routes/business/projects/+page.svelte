@@ -9,6 +9,8 @@
   export let data: PageData;
 
   type Project = { id: string; name: string };
+  type Environment = "test" | "live";
+  type TokenEnvironment = { env: Environment; can_issue: boolean };
   type Token = {
     id: string;
     name: string;
@@ -47,6 +49,8 @@
   // `0` means "no limit" and the merchant picks it on purpose (§5.3.1), so the
   // field starts empty and the form refuses to submit until it is filled in.
   let dailyLimit = "";
+  let tokenEnvironment: TokenEnvironment | undefined;
+  let environment: Environment = "test";
   let nameInput: HTMLInputElement;
   let secretInput: HTMLInputElement;
   let revokeTarget: Token | undefined;
@@ -120,7 +124,9 @@
     loading = true;
     message = "";
     try {
-      projects = await api<Project[]>("projects");
+      [projects, tokenEnvironment] = await Promise.all([
+        api<Project[]>("projects"), api<TokenEnvironment>("project-token-environment"),
+      ]);
       if (projects[0]) await select(projects[0]);
     } catch (error) { failure(error); }
     finally { loading = false; }
@@ -140,6 +146,7 @@
     mode = next;
     name = "";
     scopes = permissions.map(({ value }) => value);
+    environment = tokenEnvironment?.env ?? "test";
     dailyLimit = "";
     message = "";
     await tick();
@@ -156,8 +163,10 @@
         projects = [project, ...projects];
         await select(project);
       } else if (current) {
+        if (!tokenEnvironment?.can_issue || environment !== tokenEnvironment.env) return;
         issued = await api<Issued>(`projects/${current.id}/tokens`, "POST", {
           name,
+          env: environment,
           scopes,
           daily_request_limit: Number(dailyLimit),
         });
@@ -232,7 +241,9 @@
             {#if current}<p class="section-label">{current.name}</p>{/if}
             <h2 id="tokens-title">API tokens</h2>
           </div>
-          <span class="environment">Test environment</span>
+          {#if tokenEnvironment}
+            <span class="environment">{tokenEnvironment.env === "live" ? "Production environment" : "Test environment"}</span>
+          {/if}
         </div>
 
         {#if message}<p role="alert" class="error">{message}</p>{/if}
@@ -252,6 +263,14 @@
             <label for="resource-name">{mode === "project" ? "Project name" : "Token name"}</label>
             <input id="resource-name" bind:this={nameInput} bind:value={name} minlength="2" maxlength="64" required disabled={busy} />
             {#if mode === "token"}
+              <label for="token-environment">Environment</label>
+              <select id="token-environment" bind:value={environment} disabled={busy || !tokenEnvironment?.can_issue} aria-describedby="token-environment-hint">
+                <option value="test" disabled={tokenEnvironment?.env !== "test"}>Test</option>
+                <option value="live" disabled={tokenEnvironment?.env !== "live"}>Production</option>
+              </select>
+              <p id="token-environment-hint" class="hint">{tokenEnvironment?.env === "live" && !tokenEnvironment.can_issue
+                ? "An active merchant account is required for production keys."
+                : "Each key works in the environment that issued it."}</p>
               <label for="daily-limit">Requests per day</label>
               <input id="daily-limit" type="number" inputmode="numeric" min="0" max="10000000" step="1"
                 bind:value={dailyLimit} required disabled={busy} aria-describedby="daily-limit-hint" />
@@ -264,7 +283,7 @@
               </fieldset>
             {/if}
             <div class="actions">
-              <button class="button primary" disabled={busy || (mode === "token" && (!scopes.length || dailyLimit === ""))}>{mode === "project" ? "Create project" : "Create API token"}</button>
+              <button class="button primary" disabled={busy || (mode === "token" && (!tokenEnvironment?.can_issue || !scopes.length || dailyLimit === ""))}>{mode === "project" ? "Create project" : "Create API token"}</button>
               <button type="button" class="button secondary" disabled={busy} on:click={() => { mode = undefined; message = ""; }}>Cancel</button>
             </div>
           </form>
@@ -363,7 +382,7 @@
   button:disabled { opacity: .65; cursor: default; }
   .environment { color: var(--color-text-soft); font-size: .875rem; white-space: nowrap; }
   .form, .reveal { border: 1px solid var(--color-border); border-radius: var(--radius-panel); padding: 16px; }
-  .form > input, .reveal > input { width: 100%; min-width: 0; min-height: 44px; padding: 8px 12px; border: 1px solid var(--color-border-strong); border-radius: 8px; background: var(--color-panel); color: var(--color-text); }
+  .form > input, .form > select, .reveal > input { width: 100%; min-width: 0; min-height: 44px; padding: 8px 12px; border: 1px solid var(--color-border-strong); border-radius: 8px; background: var(--color-panel); color: var(--color-text); }
   fieldset { border: 0; padding: 0; margin: 0; }
   .choice { display: flex; gap: 8px; min-height: 44px; align-items: center; }
   .choice input { accent-color: var(--color-accent-strong); }

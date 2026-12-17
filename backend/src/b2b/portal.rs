@@ -28,6 +28,8 @@ pub struct Project {
 pub struct CreateToken {
     pub name: String,
     pub scopes: Vec<String>,
+    #[serde(default)]
+    pub env: keys::KeyEnv,
     /// Requests per UTC day; `0` is "no limit" and the portal makes the
     /// merchant pick it explicitly (§5.3.1).
     #[serde(default)]
@@ -55,6 +57,12 @@ pub struct Token {
 pub struct NewToken {
     pub token: Token,
     pub secret: String,
+}
+
+#[derive(Serialize)]
+pub(crate) struct TokenEnvironment {
+    pub env: keys::KeyEnv,
+    pub can_issue: bool,
 }
 
 fn project(row: Row) -> Project {
@@ -149,6 +157,15 @@ pub(crate) struct MerchantOwner {
 }
 
 impl Service {
+    pub(crate) async fn token_environment(&self, owner: MerchantOwner) -> Result<TokenEnvironment> {
+        let env = self.project_key_environment();
+        let can_issue = self.client().await?.query_one(
+            "SELECT EXISTS(SELECT 1 FROM b2b_merchants WHERE id = $1 AND (status = 'active' OR (status = 'draft' AND $2 = 'test')))",
+            &[&owner.id, &env.as_str()],
+        ).await?.get(0);
+        Ok(TokenEnvironment { env, can_issue })
+    }
+
     pub(crate) async fn projects(&self, owner: MerchantOwner) -> Result<Vec<Project>> {
         let merchant_id = owner.id;
         Ok(self
@@ -222,20 +239,33 @@ impl Service {
         let limit = daily_limit(request.daily_request_limit)?;
         let merchant_id = owner.id;
         require_project(&self.client().await?, merchant_id, project_id).await?;
-        let key = tokio::task::spawn_blocking(|| keys::issue(keys::KeyEnv::Test))
+        let env = self.token_environment(owner).await?;
+        if request.env != env.env {
+            return Err(Error::Invalid(
+                "This Pay3Flow instance does not issue keys for the requested environment".into(),
+            ));
+        }
+        if !env.can_issue {
+            return Err(Error::Invalid(
+                "An active merchant account is required to issue production keys".into(),
+            ));
+        }
+        let key = tokio::task::spawn_blocking(move || keys::issue(request.env))
             .await
             .map_err(|error| Error::Internal(error.into()))??;
         let token = self.client().await?.query_opt(
             &format!(
                 "INSERT INTO b2b_api_keys \
                  (project_id, name, env, prefix, secret_hash, scopes, daily_request_limit, created_by) \
-                 SELECT id, $3, 'test', $4, $5, $6, $7, $8 FROM b2b_projects \
-                 WHERE id = $1 AND merchant_id = $2 AND status = 'active' \
+                 SELECT p.id, $3, $9, $4, $5, $6, $7, $8 FROM b2b_projects p \
+                 JOIN b2b_merchants m ON m.id = p.merchant_id \
+                 WHERE p.id = $1 AND p.merchant_id = $2 AND p.status = 'active' \
+                 AND (m.status = 'active' OR (m.status = 'draft' AND $9 = 'test')) \
                  ON CONFLICT (project_id, lower(name)) DO NOTHING \
                  RETURNING id, name, prefix, env, status, scopes, daily_request_limit, \
                      last_used_at, created_at, revoked_at, {NO_USAGE_YET}"
             ),
-            &[&project_id, &merchant_id, &name, &key.prefix, &key.secret_hash, &scopes, &limit, &owner.user_id],
+            &[&project_id, &merchant_id, &name, &key.prefix, &key.secret_hash, &scopes, &limit, &owner.user_id, &key.env.as_str()],
         ).await?.map(token).ok_or_else(|| Error::Conflict("A token with that name already exists in this project".into()))?;
         Ok(NewToken {
             token,

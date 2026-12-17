@@ -276,6 +276,10 @@ const server = createServer(async (request, response) => {
     response.end(JSON.stringify(projects));
     return;
   }
+  if (request.method === "GET" && url.pathname === "/api/b2b/project-token-environment") {
+    response.end(JSON.stringify({ env: "test", can_issue: true }));
+    return;
+  }
   if (request.method === "GET" && url.pathname === `/api/b2b/projects/${PROJECT}/tokens`) {
     response.end(JSON.stringify(tokens));
     return;

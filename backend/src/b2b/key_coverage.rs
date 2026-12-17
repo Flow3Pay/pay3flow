@@ -13,7 +13,7 @@ pub enum RouteClass {
     /// federation and provider webhooks.
     Keyless,
     /// Merchant business route; requires `Authorization: Bearer sk_…` with
-    /// this scope (and the matching environment once enforcement lands).
+    /// this scope and the matching environment.
     Protected(Scope),
     /// `/api/b2b/*` and `/api/v1/*` during the deprecation window: a project
     /// key or a merchant session is accepted. Merchant sessions use a user JWT
@@ -238,6 +238,11 @@ pub const ROUTES: &[RouteSpec] = &[
     RouteSpec {
         method: "GET",
         path: "/api/b2b/testnet",
+        class: RouteClass::MerchantSession,
+    },
+    RouteSpec {
+        method: "GET",
+        path: "/api/b2b/project-token-environment",
         class: RouteClass::MerchantSession,
     },
     RouteSpec {

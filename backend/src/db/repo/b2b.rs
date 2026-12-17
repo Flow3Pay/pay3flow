@@ -12,7 +12,7 @@ const MERCHANT_BY_USER: &str =
     "SELECT id FROM b2b_merchants WHERE user_id = $1 AND status <> 'suspended' \
                                 ORDER BY created_at LIMIT 1";
 const INSERT_MERCHANT: &str =
-    "INSERT INTO b2b_merchants (user_id, name, status) VALUES ($1, $2, 'active') \
+    "INSERT INTO b2b_merchants (user_id, name, status) VALUES ($1, $2, $3) \
                                ON CONFLICT (user_id) DO NOTHING RETURNING id";
 const MERCHANT_STATUS: &str = "SELECT id, status FROM b2b_merchants WHERE user_id = $1";
 
@@ -282,12 +282,13 @@ pub(crate) async fn insert_merchant<C>(
     client: &C,
     user_id: Uuid,
     name: &str,
+    status: &str,
 ) -> Result<Option<Uuid>>
 where
     C: Conn + Sync + ?Sized,
 {
     Ok(client
-        .query_opt(INSERT_MERCHANT, &[&user_id, &name])
+        .query_opt(INSERT_MERCHANT, &[&user_id, &name, &status])
         .await?
         .map(first))
 }

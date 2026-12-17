@@ -73,6 +73,7 @@ pub struct Config {
     pub wallet_execution_enabled: bool,
     /// Enables the separately gated, unfinished merchant payment API.
     pub b2b_enabled: bool,
+    pub b2b_project_token_environment: crate::b2b::keys::KeyEnv,
     pub b2b_tidepool_checkout: bool,
     /// B2B margin embedded in the quoted rate, in basis points. Capped below so
     /// a bad route can never be sold at a large markup.
@@ -143,6 +144,7 @@ struct FileConfig {
     symbiosis_execution_contracts: Vec<String>,
     wallet_execution_enabled: bool,
     b2b_enabled: bool,
+    b2b_project_token_environment: crate::b2b::keys::KeyEnv,
     b2b_tidepool_checkout: bool,
     b2b_margin_bps: u32,
     b2b_margin_cap_bps: u32,
@@ -209,6 +211,7 @@ impl Default for FileConfig {
             // default there; local config.toml keeps it explicitly disabled.
             wallet_execution_enabled: true,
             b2b_enabled: false,
+            b2b_project_token_environment: Default::default(),
             b2b_tidepool_checkout: false,
             b2b_margin_bps: 50,
             b2b_margin_cap_bps: 70,
@@ -284,6 +287,7 @@ impl Config {
             symbiosis_execution_contracts: file.symbiosis_execution_contracts,
             wallet_execution_enabled: file.wallet_execution_enabled,
             b2b_enabled: file.b2b_enabled,
+            b2b_project_token_environment: file.b2b_project_token_environment,
             b2b_tidepool_checkout: file.b2b_tidepool_checkout,
             b2b_margin_bps: file.b2b_margin_bps,
             b2b_margin_cap_bps: file.b2b_margin_cap_bps,
@@ -385,6 +389,19 @@ mod tests {
         assert!(!old.b2b_enabled);
         let enabled: FileConfig = toml::from_str("b2b_enabled = true").unwrap();
         assert!(enabled.b2b_enabled);
+    }
+
+    #[test]
+    fn project_token_environment_defaults_to_test_and_requires_an_exact_value() {
+        use crate::b2b::keys::KeyEnv;
+
+        assert_eq!(
+            FileConfig::default().b2b_project_token_environment,
+            KeyEnv::Test
+        );
+        let live: FileConfig = toml::from_str(r#"b2b_project_token_environment = "live""#).unwrap();
+        assert_eq!(live.b2b_project_token_environment, KeyEnv::Live);
+        assert!(toml::from_str::<FileConfig>(r#"b2b_project_token_environment = "prod""#).is_err());
     }
 
     #[test]

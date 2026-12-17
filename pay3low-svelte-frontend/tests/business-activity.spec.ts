@@ -217,6 +217,13 @@ test.describe("merchant dashboard with data", () => {
     }
   });
 
+  test("Projects offers only the configured key environment", async ({ page }) => {
+    await page.getByRole("button", { name: "Create API token" }).click();
+    const environment = page.getByLabel("Environment", { exact: true });
+    await expect(environment).toHaveValue("test");
+    await expect(environment.locator('option[value="live"]')).toBeDisabled();
+  });
+
   test("activity charts the request mix, latency and per-key limits", async ({ page }) => {
     const activityLink = page.getByRole("link", { name: "Activity", exact: true });
     await expect(activityLink).toHaveCount(1);

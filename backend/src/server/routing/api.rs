@@ -114,6 +114,10 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/b2b/session", delete(b2b::revoke_wallet_session))
         .route(
+            "/api/b2b/project-token-environment",
+            get(b2b::project_token_environment),
+        )
+        .route(
             "/api/b2b/projects",
             get(b2b::projects).post(b2b::create_project),
         )

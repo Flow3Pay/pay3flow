@@ -36,7 +36,7 @@ fn api_document(b2b_enabled: bool) -> Value {
             { "name": "HEX", "description": "Read-only GNK/USDT market, account and simulation data. Wallets publish trading intents directly." },
             { "name": "Routing", "description": "P2P search, route execution and route reputation." },
             { "name": "OTC", "description": "Wallet sessions, profile avatars, public advertisements and peer-to-peer settlements." },
-            { "name": "B2B", "description": "Crypto routing for businesses. Merchant sessions manage projects and issue scoped test tokens for hosted checkouts and transfer reads." },
+            { "name": "B2B", "description": "Crypto routing for businesses. Merchant sessions manage projects and issue scoped keys in the instance's payment environment." },
             { "name": "Administration", "description": "Protected operational controls. These endpoints require the configured admin bearer token." },
             { "name": "WebSockets", "description": "Real-time rates, payment events and route updates." },
             { "name": "ActivityPub", "description": "Federation and marketplace discovery endpoints." },
@@ -56,9 +56,9 @@ fn components() -> Value {
                 "bearerFormat": "JWT",
                 "description": "JWT returned by `/api/auth/register`, `/api/auth/login`, or an OTC wallet session proof."
             },
-            "b2bTestToken": {
-                "type": "http", "scheme": "bearer", "bearerFormat": "sk_test_…",
-                "description": "A scoped test token issued from B2B Projects. Its secret is available only in the creation response."
+            "b2bProjectToken": {
+                "type": "http", "scheme": "bearer", "bearerFormat": "sk_test_… or sk_live_…",
+                "description": "A scoped project key valid in the environment in which it was issued. Its secret is available only in the creation response."
             },
             "adminBearerAuth": {
                 "type": "http",
@@ -408,10 +408,18 @@ fn components() -> Value {
                 "type": "object", "additionalProperties": false, "required": ["name", "scopes"],
                 "properties": {
                     "name": { "type": "string", "minLength": 2, "maxLength": 64 },
+                    "env": { "type": "string", "enum": ["test", "live"], "default": "test", "description": "Must match the instance environment. Live keys require an active merchant." },
                     "scopes": { "type": "array", "minItems": 1, "uniqueItems": true,
                         "items": { "type": "string", "enum": ["orders:write", "orders:read"] } },
                     "daily_request_limit": { "type": "integer", "format": "int64", "minimum": 0, "maximum": 10000000,
                         "description": "Requests per UTC day. 0 means no limit and is the default." }
+                }
+            },
+            "B2BTokenEnvironment": {
+                "type": "object", "required": ["env", "can_issue"],
+                "properties": {
+                    "env": { "type": "string", "enum": ["test", "live"] },
+                    "can_issue": { "type": "boolean" }
                 }
             },
             "B2BToken": {
@@ -1860,7 +1868,7 @@ const OPERATIONS: &[Operation] = &[
         "/api/v1/payments",
         "post",
         "Create a hosted checkout",
-        "Quote and accept an order in one step, returning a public `/pay/{token}` URL. Uses the same route selection as the B2B quotes endpoint. Test tokens require `orders:write` and pin the order to their project and the test environment.",
+        "Quote and accept an order in one step, returning a public `/pay/{token}` URL. Project tokens require `orders:write` and pin the order to their project and environment.",
         "B2B",
         true,
         true,
@@ -1898,7 +1906,7 @@ const OPERATIONS: &[Operation] = &[
         "/api/v1/receiving-assets",
         "get",
         "List receiving assets",
-        "List exact receiving token IDs and their network and precision. Requires a test project token with orders:read.",
+        "List exact receiving token IDs and their network and precision. Requires a project token with orders:read.",
         "B2B",
         false,
         true,
@@ -1907,7 +1915,7 @@ const OPERATIONS: &[Operation] = &[
         "/api/v1/receiving-assets/validate",
         "post",
         "Validate a receiving address",
-        "Validate an address for the selected token and return the token metadata. Requires a test project token with orders:read.",
+        "Validate an address for the selected token and return the token metadata. Requires a project token with orders:read.",
         "B2B",
         true,
         true,
@@ -1970,10 +1978,11 @@ const OPERATIONS: &[Operation] = &[
     ("/api/b2b/session/challenge", "post", "Request a wallet sign-in challenge", "Get a five-minute, single-use sign-in challenge bound to a wallet address, network and dashboard origin.", "B2B", true, false),
     ("/api/b2b/session/proof", "post", "Sign in with a wallet", "Exchange a signed challenge for a one-hour B2B Projects session.", "B2B", true, false),
     ("/api/b2b/session", "delete", "Sign out of a wallet session", "Revoke the current B2B wallet session.", "B2B", false, true),
+    ("/api/b2b/project-token-environment", "get", "Read the project token environment", "Read the instance environment and whether the merchant can issue its keys.", "B2B", false, true),
     ("/api/b2b/projects", "get", "List projects", "List active projects for the signed-in merchant.", "B2B", false, true),
     ("/api/b2b/projects", "post", "Create a project", "Create a named project for the signed-in merchant.", "B2B", true, true),
     ("/api/b2b/projects/{project_id}/tokens", "get", "List project tokens", "List metadata for this merchant's project tokens.", "B2B", false, true),
-    ("/api/b2b/projects/{project_id}/tokens", "post", "Create a test token", "Create a scoped test token. The full secret appears only in this response.", "B2B", true, true),
+    ("/api/b2b/projects/{project_id}/tokens", "post", "Create a project token", "Create a scoped project token in the configured environment. The full secret appears only in this response.", "B2B", true, true),
     ("/api/b2b/projects/{project_id}/tokens/{token_id}", "delete", "Revoke a token", "Revoke a token in the merchant's project. Requests with the token will fail after revocation.", "B2B", false, true),
     ("/api/b2b/activity", "get", "API usage activity", "Requests, error classes, latency and per-key daily limit meters across the merchant's projects, aggregated from hourly usage buckets.", "B2B", false, true),
     ("/api/b2b/projects/{project_id}/activity", "get", "Project API usage activity", "The same usage series and limit meters scoped to one project.", "B2B", false, true),
@@ -2008,23 +2017,23 @@ fn add_operation(paths: &mut Map<String, Value>, operation: Operation) {
     }
     if requires_auth {
         operation["security"] = if path.starts_with("/api/v1/receiving-assets") {
-            json!([{ "b2bTestToken": [] }])
+            json!([{ "b2bProjectToken": [] }])
         } else if matches!(
             (path, method),
             ("/api/v1/payments" | "/api/b2b/routes/preview", "post")
                 | ("/api/v1/transfers" | "/api/v1/transfers/{id}", "get")
         ) {
-            operation["responses"]["403"] =
-                json!({"description": "The test token lacks the required scope"});
+            operation["responses"]["403"] = json!({"description": "The project token has the wrong environment or lacks the required scope"});
             operation["responses"]["429"] = json!({
-                "description": "The test token is over its daily request limit. `Retry-After` and the `X-RateLimit-*` headers carry the meter; the counter resets at 00:00 UTC."
+                "description": "The project token is over its daily request limit. `Retry-After` and the `X-RateLimit-*` headers carry the meter; the counter resets at 00:00 UTC."
             });
             if path == "/api/b2b/routes/preview" {
-                json!([{ "bearerAuth": [] }, { "b2bWalletSession": [] }, { "b2bTestToken": [] }])
+                json!([{ "bearerAuth": [] }, { "b2bWalletSession": [] }, { "b2bProjectToken": [] }])
             } else {
-                json!([{ "bearerAuth": [] }, { "b2bTestToken": [] }])
+                json!([{ "bearerAuth": [] }, { "b2bProjectToken": [] }])
             }
         } else if path.starts_with("/api/b2b/projects")
+            || path == "/api/b2b/project-token-environment"
             || path == "/api/b2b/activity"
             || path == "/api/b2b/testnet"
             || path.starts_with("/api/b2b/routes")
@@ -2183,6 +2192,7 @@ fn response_schema(path: &str, method: &str) -> Value {
         ("/api/b2b/session/chains", "get") => json!({"type": "array", "items": {"type": "string"}}),
         ("/api/b2b/session/challenge", "post") => schema_ref("B2BWalletChallenge"),
         ("/api/b2b/session/proof", "post") => schema_ref("B2BWalletSession"),
+        ("/api/b2b/project-token-environment", "get") => schema_ref("B2BTokenEnvironment"),
         ("/api/b2b/projects", "get") => array_schema("B2BProject"),
         ("/api/b2b/projects", "post") => schema_ref("B2BProject"),
         ("/api/b2b/projects/{project_id}/tokens", "get") => array_schema("B2BToken"),
