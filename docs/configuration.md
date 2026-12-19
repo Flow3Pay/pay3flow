@@ -169,7 +169,8 @@ Node server process, including when using a prebuilt Docker image:
 | Variable | Purpose |
 | --- | --- |
 | `PUBLIC_API_URL` | Backend origin; empty uses the site's same origin |
-| `PUBLIC_REOWN_PROJECT_ID` | Optional shared Reown wallet picker project ID |
+| `PUBLIC_REOWN_PROJECT_ID` | Optional Reown project ID for WalletConnect on EVM and Solana |
+| `PUBLIC_SOLANA_RPC_URL` | Browser-visible Solana mainnet RPC for SPL balances, associated token accounts and transfers. Deployment defaults to `https://solana-rpc.publicnode.com`. |
 | `PUBLIC_AURORA_INTENTS_API_KEY` | Aurora standalone NEAR Intents widget integration key |
 
 The B2B dashboard uses `B2B_API_URL` as a server-only backend origin. It falls
@@ -193,6 +194,12 @@ adapter-node server. See [widget integration](swap-widgets.md) and
 [deployment](../deploy/README.md).
 
 ## Wallet swaps
+
+For Solana, the provider must allow the site origin, JSON POST and the
+`solana-client` header. Verify that `getAccountInfo` returns a JSON-RPC result
+with the browser Origin header, since HTTP 200 can still contain a 403 error.
+Do not put a private API key in a public URL. The backend has its own
+[Solana RPC pair](../deploy/README.md#runtime-otc-configuration).
 
 The shared frontend menu connects injected/Reown EVM wallets, NEAR Wallet
 Selector, TronLink and EVER Wallet on their supported mainnets. Connections are

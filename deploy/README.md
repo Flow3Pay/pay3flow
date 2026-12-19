@@ -251,10 +251,19 @@ requires `HEX_TRADING_ENABLED=true` on the backend and a browser-compatible
 environment settings; the rendered manifest supplies an optional HOT Secret
 reference and defaults HEX execution to disabled.
 
-The optional `PUBLIC_REOWN_PROJECT_ID` (Reown/WalletConnect) is read from the
-same `pay3flow-secrets` Secret. Add the key there and the next rollout exposes
-the branded WalletConnect connector in the EVM wallet picker; without it the
-frontend falls back to injected wallets only.
+PowerShell, Nix and the rendered manifest default to
+`https://solana-rpc.publicnode.com` for browser Solana reads. Use
+`PAY3FLOW_PUBLIC_SOLANA_RPC_URL` to select another browser-compatible endpoint.
+Check existing overrides when upgrading.
+
+For WalletConnect on Solana and EVM, set `PAY3FLOW_PUBLIC_REOWN_PROJECT_ID`
+when rendering the manifest. The renderer omits the key for an empty value.
+For image-only rollouts, provision `PUBLIC_REOWN_PROJECT_ID` in the
+`pay3flow-secrets` Secret before deploying. Both rollout scripts reference
+that optional key. Use a project for this site and allow its exact origin
+in Reown. Restart the frontend after changing the Secret and check for
+WalletConnect alongside the installed Solana wallets. Without an ID,
+injected wallets remain available. Never commit a project ID.
 
 Live deployment uses [`frontend-runtime/Dockerfile`](frontend-runtime/Dockerfile) with the
 frontend directory as its build context. Its dependency and builder stages

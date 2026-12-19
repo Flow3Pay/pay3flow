@@ -102,7 +102,7 @@ else {
 
 # --- remote rollout: snapshot, patch, wait, verify, auto-restore ------------
 Write-Step "Rolling out on the host (with automatic restore on failure)"
-$solanaRpc  = $(if ($env:PAY3FLOW_PUBLIC_SOLANA_RPC_URL) { $env:PAY3FLOW_PUBLIC_SOLANA_RPC_URL } else { "https://api.mainnet-beta.solana.com" })
+$solanaRpc  = $(if ($env:PAY3FLOW_PUBLIC_SOLANA_RPC_URL) { $env:PAY3FLOW_PUBLIC_SOLANA_RPC_URL } else { "https://solana-rpc.publicnode.com" })
 $suiRpc     = $(if ($env:PAY3FLOW_PUBLIC_SUI_RPC_URL) { $env:PAY3FLOW_PUBLIC_SUI_RPC_URL } else { "https://fullnode.mainnet.sui.io:443" })
 $aptosRpc   = $(if ($env:PAY3FLOW_PUBLIC_APTOS_RPC_URL) { $env:PAY3FLOW_PUBLIC_APTOS_RPC_URL } else { "https://fullnode.mainnet.aptoslabs.com/v1" })
 $tonApi     = $(if ($env:PAY3FLOW_PUBLIC_TON_API_URL) { $env:PAY3FLOW_PUBLIC_TON_API_URL } else { "https://tonapi.io" })

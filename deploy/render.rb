@@ -68,7 +68,10 @@ module Pay3flow
         "PAY3FLOW_PUBLIC_TONCONNECT_MANIFEST_URL",
         "https://#{values.fetch("PAY3FLOW_INGRESS_HOST")}/tonconnect-manifest.json"
       )
-      # Leave a separately provisioned Secret key alone when no ID is supplied.
+      if values.fetch("PAY3FLOW_PUBLIC_SOLANA_RPC_URL").strip.empty?
+        values["PAY3FLOW_PUBLIC_SOLANA_RPC_URL"] = DEFAULTS.fetch("PAY3FLOW_PUBLIC_SOLANA_RPC_URL")
+      end
+      # Omit the optional key when operators manage it separately.
       reown = environment.fetch("PAY3FLOW_PUBLIC_REOWN_PROJECT_ID", "").strip
       values["PAY3FLOW_REOWN_SECRET_ENTRY"] =
         reown.empty? ? "" : "  PUBLIC_REOWN_PROJECT_ID: #{reown.to_json}"
