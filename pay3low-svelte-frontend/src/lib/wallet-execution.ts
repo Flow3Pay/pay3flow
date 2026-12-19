@@ -3,7 +3,7 @@ import type { RouteExecution, RouteExecutionAction } from "$lib/exchange";
 import type { EIP1193Provider } from "viem";
 import type { AppKitNetwork } from "@reown/appkit/networks";
 import { sei } from "viem/chains";
-import { injectedProviderAdapter } from "./injected-provider";
+import { injectedProviderAdapter, switchInjectedChain } from "./injected-provider";
 import { decimalToAtomic, atomicToDecimal, sameWalletAddress } from "./wallet-amount";
 import { TRON_CHAIN_ID, connectTronProvider, ensureTronMainnet, tronProvider, tronAddress, broadcastTron, type TronProvider } from "./tron-wallet";
 import { connectEverscale, restoreEverscale, observeEverscale, isEverscaleAddress, type EverscaleConnection } from "./everscale-wallet";
@@ -31,6 +31,7 @@ export type WalletFamily = ConnectedWallet["family"];
 
 export interface EvmConnection {
   family: "evm";
+  walletConnect?: boolean;
   address: Address;
   chainId: number;
   config: unknown;
@@ -55,6 +56,17 @@ let injectedEvmApp: Promise<{ config: unknown }> | null = null;
 
 const LEGACY_EVM_CONNECTOR_ID = "pay3flow-injected";
 const EVM_CONNECTOR_KEY = "pay3flow.evm-connector";
+
+let lastEvmConnector: string | null = null;
+function preferredEvmConnector() {
+  if (lastEvmConnector) return lastEvmConnector;
+  try { return localStorage.getItem(EVM_CONNECTOR_KEY); } catch { return null; }
+}
+
+function rememberEvmConnector(id: string) {
+  lastEvmConnector = id;
+  try { localStorage.setItem(EVM_CONNECTOR_KEY, id); } catch { /* Optional persistence. */ }
+}
 
 function injectedWalletTarget() {
   const provider = hasInjectedEvmProvider() ? (window as Window & { ethereum?: unknown }).ethereum : undefined;
@@ -211,10 +223,25 @@ export function chainIdForNetwork(network: string): number | null {
 
 // A browser wallet without `wallet_switchEthereumChain` cannot be moved by the page, so ask the trader to switch it by hand.
 async function switchEvmChain(config: unknown, chainId: number): Promise<void> {
-  const { switchChain } = await import("@wagmi/core");
+  const { getAccount, switchChain } = await import("@wagmi/core");
+  const wagmi = config as Parameters<typeof switchChain>[0];
+  const { connector } = getAccount(wagmi);
+  const chain = wagmi.chains.find(item => item.id === chainId);
   try {
-    await switchChain(config as Parameters<typeof switchChain>[0], { chainId });
+    if (connector?.type === "injected" && chain) {
+      const provider = await connector.getProvider() as EIP1193Provider;
+      await switchInjectedChain(provider, chain);
+      if (getAccount(wagmi).connector !== connector) throw new Error("Wallet changed during network switch");
+      if (getAccount(wagmi).chainId !== chainId) connector.onChainChanged(`0x${chainId.toString(16)}`);
+      return;
+    }
+    await switchChain(wagmi, { chainId });
   } catch (error) {
+    try {
+      if (localStorage.getItem("pay3flow.debug.wallet") === "1") {
+        console.debug("EVM switch failed", { chainId, connector: connector?.id, code: (error as { code?: number })?.code });
+      }
+    } catch { /* Storage is optional. */ }
     if ((error as { name?: string } | null)?.name === "SwitchChainNotSupportedError") throw new Error(`Switch your wallet to chain ${chainId} and retry.`);
     throw error;
   }
@@ -230,6 +257,8 @@ function hasInjectedEvmProvider(): boolean {
 
 export function usesAppKitEvm(): boolean {
   if (!walletConnectEvmAvailable()) return false;
+  const preferred = preferredEvmConnector();
+  if (preferred) return preferred === WALLETCONNECT_EVM_CONNECTOR_ID || preferred === "appkit";
   const mobile = matchMedia("(max-width: 980px)").matches
     && (navigator.maxTouchPoints > 0 || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent));
   return !(mobile && hasInjectedEvmProvider());
@@ -301,10 +330,9 @@ async function waitForEvmAddress(modal: import("@reown/appkit").AppKit, walletCo
 async function injectedApp() {
   if (!injectedEvmApp) {
     injectedEvmApp = (async () => {
-      const [{ createConfig, http }, { injected }, networks] = await Promise.all([
-        import("wagmi"),
-        import("wagmi/connectors"),
-        import("@reown/appkit/networks"),
+      const [{ createConfig, http, injected }, networks] = await Promise.all([
+        import("@wagmi/core"),
+        import("viem/chains"),
       ]);
       const supported = [networks.mainnet, networks.gnosis, networks.arbitrum, networks.base, networks.polygon, networks.avalanche, networks.bsc, networks.optimism, networks.linea, networks.plasma, networks.ink, sei] as const;
       // Wagmi discovers EIP-6963 announcements separately from this legacy
@@ -350,8 +378,7 @@ function evmConnectorOrder(config: unknown): EvmConnectorLike[] {
   const announced = connectors.filter(connector => connector.id !== LEGACY_EVM_CONNECTOR_ID);
   const legacy = connectors.filter(connector => connector.id === LEGACY_EVM_CONNECTOR_ID);
   const order = [...announced, ...legacy];
-  let preferred: string | null = null;
-  try { preferred = localStorage.getItem(EVM_CONNECTOR_KEY); } catch { /* Storage is optional. */ }
+  const preferred = preferredEvmConnector();
   const index = preferred ? order.findIndex(connector => connector.id === preferred) : -1;
   if (index > 0) order.unshift(...order.splice(index, 1));
   return order;
@@ -415,13 +442,15 @@ export async function extraExecutionWalletChoices(network: string) {
 async function connectInjectedEvm(config: unknown, chainId: number, connectorId?: string): Promise<EvmConnection> {
   const { connect, getAccount, getConnections, switchConnection } = await import("@wagmi/core");
   const wagmiConfig = config as Parameters<typeof getAccount>[0];
-  const account = getAccount(wagmiConfig);
-  if (account.isConnected && account.address && (!connectorId || account.connector?.id === connectorId)) {
-    if (account.chainId !== chainId) await switchEvmChain(config, chainId);
+  async function activate() {
+    if (getAccount(wagmiConfig).chainId !== chainId) await switchEvmChain(config, chainId);
     const active = getAccount(wagmiConfig);
-    if (!active.address || active.chainId !== chainId) throw new Error("Wallet did not switch to the selected network");
-    return { family: "evm", address: active.address, chainId, config };
+    if (!active.address || !active.connector || active.chainId !== chainId) throw new Error("Wallet did not switch to the selected network");
+    rememberEvmConnector(active.connector.id);
+    return { family: "evm" as const, address: active.address, chainId, config };
   }
+  const account = getAccount(wagmiConfig);
+  if (account.isConnected && account.address && (!connectorId || account.connector?.id === connectorId)) return activate();
   const available = evmConnectorOrder(config);
   const connectors = connectorId ? available.filter(connector => connector.id === connectorId) : available;
   if (!connectors.length) throw new Error("No injected EVM wallet was found in this browser");
@@ -437,11 +466,8 @@ async function connectInjectedEvm(config: unknown, chainId: number, connectorId?
         }),
       ]);
       if (!connected.accounts[0]) throw new Error("Injected wallet did not return an account");
-      try { localStorage.setItem(EVM_CONNECTOR_KEY, connector.id ?? ""); } catch { /* Storage is optional. */ }
-      if (connected.chainId !== chainId) await switchEvmChain(config, chainId);
-      const active = getAccount(wagmiConfig);
-      if (!active.address || active.chainId !== chainId) throw new Error("Wallet did not switch to the selected network");
-      return { family: "evm", address: active.address, chainId, config };
+      // Never try another extension when this wallet connected but could not switch.
+      return activate();
     } catch (error) {
       // A rejection means the trader declined this wallet: stop instead of
       // opening every other installed extension.
@@ -469,7 +495,9 @@ export async function connectEvm(network: string, connectorId?: string): Promise
     }
     const active = getAccount(config as Parameters<typeof getAccount>[0]);
     if (!active.address || active.chainId !== chainId) throw new Error("Wallet did not switch to the selected network");
-    return { family: "evm", address: active.address, chainId, config };
+    const relay = active.connector?.type === "walletConnect";
+    rememberEvmConnector(relay ? WALLETCONNECT_EVM_CONNECTOR_ID : "appkit");
+    return { family: "evm", address: active.address, chainId, config, walletConnect: relay };
   }
   const { config } = await injectedApp();
   return connectInjectedEvm(config, chainId, connectorId);
@@ -1116,11 +1144,18 @@ export async function restoreWallet(family: WalletFamily): Promise<ConnectedWall
     if (!web || !web.ready || !web.defaultAddress.base58) return null;
     return { family, address: web.defaultAddress.base58, chainId: TRON_CHAIN_ID, provider };
   }
-  const { config } = usesAppKitEvm() ? await appKit() : await injectedApp();
+  const useAppKit = usesAppKitEvm();
+  const { config } = useAppKit ? await appKit() : await injectedApp();
   const { reconnect, getAccount } = await import("@wagmi/core");
-  await reconnect(config as Parameters<typeof reconnect>[0]);
-  const account = getAccount(config as Parameters<typeof getAccount>[0]);
-  return account.isConnected && account.address && account.chainId ? { family, address: account.address, chainId: account.chainId, config } : null;
+  const wagmi = config as Parameters<typeof reconnect>[0];
+  const preferred = preferredEvmConnector();
+  const connectors = !useAppKit && preferred ? wagmi.connectors.filter(item => item.id === preferred) : undefined;
+  if (connectors?.length === 0) return null;
+  await reconnect(wagmi, { connectors });
+  const account = getAccount(wagmi);
+  return account.isConnected && account.address && account.chainId
+    ? { family, address: account.address, chainId: account.chainId, config, walletConnect: account.connector?.type === "walletConnect" }
+    : null;
 }
 
 export async function observeWallet(wallet: ConnectedWallet, changed: (value: ConnectedWallet | null) => void): Promise<() => void> {
@@ -1136,7 +1171,7 @@ export async function observeWallet(wallet: ConnectedWallet, changed: (value: Co
   if (wallet.family === "evm") {
     const { watchAccount } = await import("@wagmi/core");
     return watchAccount(wallet.config as Parameters<typeof watchAccount>[0], { onChange: account => {
-      changed(account.isConnected && account.address && account.chainId ? { ...wallet, address: account.address, chainId: account.chainId } : null);
+      changed(account.isConnected && account.address && account.chainId ? { ...wallet, address: account.address, chainId: account.chainId, walletConnect: account.connector?.type === "walletConnect" } : null);
     } });
   }
   let misses = 0;

@@ -72,3 +72,32 @@ export function injectedProviderAdapter(
     } satisfies EIP1193Provider,
   };
 }
+
+/** Adding a network does not imply that the wallet also activated it.
+ * Some providers omit chainChanged or update eth_chainId asynchronously. */
+export async function switchInjectedChain(provider: EIP1193Provider, chain: import("viem").Chain) {
+  const chainId = `0x${chain.id.toString(16)}` as const;
+  const active = async () => Number(await provider.request({ method: "eth_chainId" })) === chain.id;
+  const activate = () => provider.request({ method: "wallet_switchEthereumChain", params: [{ chainId }] });
+  try {
+    await activate();
+  } catch (error) {
+    const rpc = error as { code?: number; data?: { originalError?: { code?: number } } } | null;
+    if (rpc?.code === 4001 || (rpc?.code !== 4902 && rpc?.data?.originalError?.code !== 4902)) throw error;
+    await provider.request({
+      method: "wallet_addEthereumChain",
+      params: [{
+        chainId, chainName: chain.name, nativeCurrency: chain.nativeCurrency,
+        rpcUrls: [...chain.rpcUrls.default.http],
+        blockExplorerUrls: chain.blockExplorers ? [chain.blockExplorers.default.url] : undefined,
+      }],
+    });
+    if (await active()) return;
+    await activate();
+  }
+  for (let attempt = 0; attempt < 8; attempt++) {
+    if (attempt) await new Promise(resolve => setTimeout(resolve, 150));
+    if (await active()) return;
+  }
+  throw new Error(`Switch your wallet to ${chain.name} and retry.`);
+}

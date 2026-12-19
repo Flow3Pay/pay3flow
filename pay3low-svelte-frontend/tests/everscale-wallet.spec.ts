@@ -356,3 +356,82 @@ test("TON prompt takes focus above the picker and returns on cancel", async ({ p
   await cancel.click();
   await expect(page.locator("#wallet-connections")).toBeVisible();
 });
+
+test("direct Trust Wallet adds and switches every EVM network without falling back to Reown", async ({ page }, testInfo) => {
+  await page.addInitScript(() => {
+    const known = new Set(["0x1"]);
+    const state = { chain: "0x1", added: [] as string[], rejected: "", next: "", prompts: 0 };
+    Reflect.set(window, "trustState", state);
+    const provider = {
+      on() {}, removeListener() {},
+      async request({ method, params }: { method: string; params: any[] }) {
+        if (method === "eth_accounts" || method === "eth_requestAccounts") {
+          if (method === "eth_requestAccounts") state.prompts++;
+          return ["0x" + "b".repeat(40)];
+        }
+        if (method === "eth_chainId") {
+          const previous = state.chain;
+          // The provider returns a stale first read and omits chainChanged.
+          if (state.next) { state.chain = state.next; state.next = ""; }
+          return previous;
+        }
+        if (method === "wallet_switchEthereumChain") {
+          const id = params[0].chainId;
+          if (id === state.rejected) throw Object.assign(new Error("User rejected switch"), { code: 4001 });
+          if (!known.has(id)) throw Object.assign(new Error("Unknown chain"), { code: 4902 });
+          state.next = id;
+          return null;
+        }
+        if (method === "wallet_addEthereumChain") {
+          const chain = params[0];
+          if (!chain.chainName || !chain.nativeCurrency?.symbol || !chain.rpcUrls?.[0]?.startsWith("https://")) throw new Error("Missing network metadata");
+          known.add(chain.chainId);
+          state.added.push(chain.chainId);
+          return null;
+        }
+        throw new Error("Unsupported method " + method);
+      },
+    };
+    Reflect.set(window, "ethereum", provider);
+    window.addEventListener("eip6963:requestProvider", () => {
+      for (const [rdns, name] of [["com.trustwallet.app", "Trust Wallet"], ["io.metamask", "MetaMask"]]) {
+        window.dispatchEvent(new CustomEvent("eip6963:announceProvider", { detail: {
+          info: { name, rdns, uuid: crypto.randomUUID(), icon: "data:image/svg+xml,<svg/>" },
+          provider: name === "Trust Wallet" ? provider : { ...provider, request: async () => { throw new Error("Wrong connector"); } },
+        } }));
+      }
+    });
+  });
+  await setup(page, "missing");
+  const picker = page.locator("#wallet-connections");
+  await picker.getByRole("button", { name: "Select EVM network" }).click();
+  const networks = [
+    ["base", 8453], ["bnb-smart-chain", 56], ["optimism", 10], ["polygon-pos", 137],
+    ["avalanche-c", 43114], ["arbitrum-one", 42161], ["gnosis", 100], ["linea", 59144],
+    ["plasma", 9745], ["ink", 57073], ["sei", 1329], ["ethereum", 1],
+  ] as const;
+  const card = (network: string) => picker.locator(`[data-network="${network}"] .optionCard`);
+  for (const [network, chain] of networks) {
+    await card(network).click();
+    if (network === "base") {
+      await picker.getByRole("button", { name: "Connect with Trust Wallet" }).click();
+      await expect(picker.locator('[aria-label="Connected"], [role=alert]').first()).toBeVisible();
+      await page.screenshot({ path: testInfo.outputPath("evm-switch.png"), animations: "disabled" });
+    }
+    await expect(card(network)).toHaveAttribute("aria-label", "Connected");
+    expect(await page.evaluate(() => (window as any).trustState.chain)).toBe("0x" + chain.toString(16));
+  }
+  expect(await page.evaluate(() => (window as any).trustState.prompts)).toBe(1);
+  expect(await page.evaluate(() => (window as any).trustState.added)).toHaveLength(networks.length - 1);
+  await page.evaluate(() => { (window as any).trustState.rejected = "0x2105"; });
+  await card("base").click();
+  await expect(picker.getByRole("alert")).toBeVisible();
+  await expect(card("ethereum")).toHaveAttribute("aria-label", "Connected");
+  await page.evaluate(() => { (window as any).trustState.rejected = ""; });
+  await card("base").click();
+  await expect(card("base")).toHaveAttribute("aria-label", "Connected");
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Wallets (1)", exact: true })).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem("pay3flow.evm-connector"))).toBe("com.trustwallet.app");
+  expect(await page.evaluate(() => (window as any).trustState.prompts)).toBe(0);
+});

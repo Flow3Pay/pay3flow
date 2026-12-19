@@ -205,6 +205,13 @@ still lists installed extensions. Solana uses the WalletConnect Solana adapter
 for transaction and message signing. Solflare uses the local App-Icon.svg
 from https://www.solflare.com/wp-content/uploads/2024/11/App-Icon.svg.
 
+The EVM picker remembers the selected connector across reloads. When an
+injected wallet reports an unknown network, the picker asks it to add the
+chain, then checks the active chain and switches if necessary. To trace
+failed switches, set `localStorage.setItem("pay3flow.debug.wallet", "1")`
+in the browser console. This logs the connector ID, chain ID and error code.
+Remove the key to disable tracing.
+
 TON offers Trust Wallet directly when its TON Connect bridge is injected.
 NEAR Wallet Selector also lists an injected provider at `trustwallet.near`
 or `window.near` when it implements the selector's account and signing methods.
