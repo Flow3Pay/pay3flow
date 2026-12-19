@@ -373,6 +373,28 @@ manually with `kubectl -n pay3flow create configmap pay3flow-otc-wallet-config
 --from-file=otc-wallet.json=<file> --dry-run=client -o yaml | kubectl apply -f -`
 followed by `kubectl -n pay3flow rollout restart deployment/pay3flow-backend`.
 
+To replace the old Solana mainnet pair that differs only by
+`?client=secondary`, prepare a separate copy before applying it.
+
+```sh
+umask 077
+dir=$(mktemp -d)
+scripts/otc_config.sh get "$dir/original.json"
+scripts/otc_config.sh solana "$dir/original.json" "$dir/otc-wallet.json"
+# Review both providers and their quotas before the restart.
+scripts/otc_config.sh apply "$dir/otc-wallet.json"
+```
+
+The offline `solana` step copies only `p2p_chain_rpcs.solana` from
+[`otc.example.json`](../backend/otc.example.json). It refuses to overwrite a
+custom pair or an existing output file. Outside demo mode, `apply` requires
+two distinct HTTPS hosts when Solana is configured. Check that the operators
+are independent. Both must serve finalized mainnet transactions. The example
+uses Pocket Network first for `getTokenAccountsByOwner`. PublicNode serves
+account and transaction reads but requires a token for indexed owner queries.
+Use a server-side endpoint with indexed access for balance failover. Keep
+private URLs out of frontend variables and source control.
+
 The backend exposes Prometheus metrics at `/metrics`. The optional monitoring
 stack in [`monitoring.yaml`](monitoring.yaml) adds Prometheus, Grafana,
 PostgreSQL and Redis exporters, Loki, and Alloy. It provisions the Pay3Flow

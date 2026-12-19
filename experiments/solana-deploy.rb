@@ -1,6 +1,7 @@
 # Run from any directory with ruby experiments/solana-deploy.rb (requires jq).
 require "json"
 require "open3"
+require "tmpdir"
 require "yaml"
 require_relative "../deploy/render"
 
@@ -41,6 +42,25 @@ Dir.chdir(ROOT) do
     patch, status = Open3.capture2("jq", "-n", "--arg", "service", "frontend", "--arg", "solana_rpc", PUBLIC_RPC, *args, filter)
     raise "invalid patch in #{file}" unless status.success?
     check_frontend(JSON.parse(patch).dig("spec", "template", "spec", "containers", 0), PUBLIC_RPC)
+  end
+  Dir.mktmpdir do |dir|
+    script = "scripts/otc_config.sh"
+    original = File.join(dir, "original.json")
+    patched = File.join(dir, "patched.json")
+    old = "https://api.mainnet-beta.solana.com"
+    config = { "enabled" => true, "p2p_chain_rpcs" => { "near" => ["a", "b"], "solana" => [old, "#{old}?client=secondary"] } }
+    File.write(original, JSON.generate(config))
+    # A query parameter on the same host must fail before SSH runs.
+    output, status = Open3.capture2e({ "PAY3FLOW_DEPLOY_HOST" => "invalid.invalid" }, script, "apply", original)
+    raise "accepted duplicate hosts" unless !status.success? && output.include?("independent HTTPS")
+    system(script, "solana", original, patched, exception: true)
+    raise "overwrote input" unless JSON.parse(File.read(original)) == config
+    config["p2p_chain_rpcs"]["solana"] = ["https://solana.api.pocket.network", PUBLIC_RPC]
+    raise "unexpected config changes" unless JSON.parse(File.read(patched)) == config
+    config["p2p_chain_rpcs"]["solana"] = ["https://a.example", "https://b.example"]
+    File.write(original, JSON.generate(config))
+    _, status = Open3.capture2e(script, "solana", original, File.join(dir, "custom.json"))
+    raise "replaced custom endpoints" if status.success?
   end
   puts "Solana and Reown deployment checks passed"
 end

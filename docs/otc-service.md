@@ -317,6 +317,12 @@ when the finalized `ft_transfer` names the booked payer, token, recipient and
 amount. NEAR Intents is used for supported routed cross-network payments; direct
 same-network Sui and Aptos settlement is not implemented.
 
+For Solana, follow the [runtime config upgrade](../deploy/README.md#runtime-otc-configuration)
+to replace the duplicate mainnet RPC. Two URLs differing only by query string
+reach the same operator. The portfolio tries the first provider for finalized
+`getTokenAccountsByOwner` and falls back to the second on errors. Check indexed
+access on both endpoints when provisioning redundant balance reads.
+
 The deal stores the receiving network, exact catalog asset identity, token
 contract and EVM chain ID. Direct same-network settlement is enabled only when
 the exact source/destination asset IDs match and the required observer pair is
