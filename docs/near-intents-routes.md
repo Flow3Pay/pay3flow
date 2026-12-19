@@ -50,6 +50,11 @@ A conflicting catalog identity or precision blocks the payout. Only a
 successful 1Click quote with delivery on the destination chain can authorize
 a deposit. A balance on an internal Intents account would not pay a TON wallet.
 
+Run `python3 examples/near-intents-sol-ton.py` from the repository root to
+look up both asset IDs and request a public dry quote for delivery of 1 USDT.
+The example uses preview addresses, sends no credentials and never creates
+a deposit. On refusal it prints the HTTP status and 1Click correlation ID.
+
 During crypto cycle searches, a provider minimum-amount limit, 1Click's
 HTTP 400 `Quoting for this pair is not available` or Symbiosis's
 explicit unavailable-swap response excludes that path without marking the
