@@ -204,6 +204,19 @@ async fn ton_treasury_uses_the_wallet_method_and_confirms_the_stored_boc() {
 }
 
 #[tokio::test]
+async fn solana_balance_rejects_an_evm_owner_before_calling_rpc() {
+    let error = rpc_test_service()
+        .solana_token_balance(
+            &[],
+            &format!("0x{}", "a".repeat(40)),
+            "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "invalid SPL token owner");
+}
+
+#[tokio::test]
 async fn solana_requires_two_finalized_heights_past_expiry_before_checking_history() {
     use axum::{extract::Path, routing::post, Json, Router};
     use std::sync::{Arc, Mutex};
@@ -1691,6 +1704,16 @@ async fn balances_only_query_solana_with_a_verified_solana_owner() {
     assert_eq!(request["method"], "getTokenAccountsByOwner");
     assert_eq!(request["params"][0], owner);
     assert_eq!(request["params"][1]["mint"], mint);
+    client
+        .execute(
+            "UPDATE otc_wallets SET verified_at=now()-interval '1 year' WHERE actor=$1 AND chain='solana'",
+            &[&actor],
+        )
+        .await
+        .unwrap();
+    let expired = service.balances(&actor).await;
+    assert_eq!(expired["balances"][1]["state"], "unverified");
+    assert!(expired["balances"][1]["amount"].is_null());
     assert!(calls.try_recv().is_err());
     drop(client);
     rpc.abort();
