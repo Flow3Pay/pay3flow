@@ -622,6 +622,16 @@ impl Service {
                     .iter()
                     .map(|entry| entry.5.clone())
                     .collect::<Vec<_>>());
+                if cross_network {
+                    // A catalog match does not guarantee delivery on the destination chain.
+                    let net = amount::integer(
+                        body["fee_policy"]["net_units"]
+                            .as_str()
+                            .ok_or_else(|| invalid("deal fee terms are malformed"))?,
+                    )?;
+                    self.temp_intents_quote(&body, primary.1.id(), &primary.2, net, true)
+                        .await?;
+                }
                 Some(wallets)
             }
             _ => None,

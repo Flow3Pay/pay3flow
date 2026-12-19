@@ -15,6 +15,8 @@ pub(crate) enum Error {
     Disabled,
     #[error("OTC payment route is temporarily unavailable")]
     RouteUnavailable,
+    #[error("NEAR Intents cannot currently quote this payment pair")]
+    IntentsPairUnavailable,
     #[error("chain reader is not configured")]
     Unavailable,
     #[error("OTC authentication required")]
@@ -41,7 +43,7 @@ impl IntoResponse for Error {
             Self::Invalid(message) => (StatusCode::BAD_REQUEST, message),
             Self::Conflict(message) => (StatusCode::CONFLICT, message),
             Self::Disabled => (StatusCode::SERVICE_UNAVAILABLE, self.to_string()),
-            Self::RouteUnavailable | Self::Unavailable => {
+            Self::RouteUnavailable | Self::IntentsPairUnavailable | Self::Unavailable => {
                 (StatusCode::SERVICE_UNAVAILABLE, self.to_string())
             }
             Self::Unauthorized => (StatusCode::UNAUTHORIZED, self.to_string()),

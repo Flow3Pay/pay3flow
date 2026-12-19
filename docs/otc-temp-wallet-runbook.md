@@ -89,7 +89,7 @@ Do not enable the flag until every item holds on the target deployment:
 Inspect one deal:
 
 ```sql
-SELECT s.trade_id, s.state, s.attempts, s.last_error, s.reference,
+SELECT s.trade_id, s.state, s.attempts, s.quote_attempts, s.last_error, s.reference,
        s.fee_reference, s.deposit_reference, s.quote_id, s.deposit_address, s.deposit_memo,
        w.id AS wallet_id, w.chain, w.address, w.status, w.derivation_index
 FROM otc_temp_settlements s
@@ -218,7 +218,16 @@ Funds remain on the temporary address:
 
 ### 4.7 `stalled` (ten failures or reconciliation deadline)
 
-The worker increments `attempts` on every failure and moves the row to `stalled`
+If 1Click returns HTTP 400 `Quoting for this pair is not available` before
+a deposit is signed, the worker releases the claim to `awaiting_payment`.
+It waits two minutes between quotes and counts these refusals separately
+in `quote_attempts`. At ten refusals a P1 custody incident reports
+`intents_pair_unavailable` while the worker keeps retrying. Check both asset
+IDs, the recipient network and 1Click withdrawal availability. Leave an
+unsigned retrying payout alone. Recording the signed deposit clears the
+counter. A deployment never automatically resets an already stalled payout.
+
+The worker increments `attempts` on other failures and moves the row to `stalled`
 when the count reaches ten, so it stops being selected instead of freezing in a
 live state. Check `last_error`, `reference`, `deposit_reference` and
 `fee_reference`, and reconcile any submitted native transfer in

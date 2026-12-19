@@ -2799,3 +2799,223 @@ async fn stalled_custody_and_failed_gas_funding_page_the_operator() {
     drop(client);
     cleanup(service, task).await;
 }
+
+#[tokio::test]
+#[ignore = "requires OTC_TEST_DATABASE_URL"]
+async fn solana_usdt_to_ton_checks_delivery_before_accept_and_retries_before_signing() {
+    use super::repo::temp_wallets as wallets;
+    use axum::{
+        http::StatusCode,
+        routing::{get, post},
+        Json, Router,
+    };
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const SOL: &str = "nep141:sol-c800a4bd850783ccb82c2b2c7e84175443606352.omft.near";
+    const TON: &str =
+        "nep245:v2_1.omni.hot.tg:1117_3tsdfyziyc7EJbP2aULWSKU4toBaAcN4FdTgfm5W1mC4ouR";
+    const PAYEE: &str = "EQCDM_QGggZ3qMa_f3lRPk4_qLDnLTqdi6OkMAV2NB9r5TG3";
+    let (mut service, task, owner, taker) = p2p_fixture().await;
+    let available = Arc::new(AtomicBool::new(false));
+    let quoting = available.clone();
+    let (sent, mut quotes) = tokio::sync::mpsc::unbounded_channel();
+    let broadcast = Arc::new(AtomicBool::new(false));
+    let submitted = broadcast.clone();
+    let app = Router::new()
+        .route(
+            "/",
+            post(move |Json(body): Json<Value>| {
+                let result = match body["method"].as_str().unwrap() {
+                    "getBalance" => json!({"value": 500_000_000}),
+                    "getMinimumBalanceForRentExemption" => json!(2_039_280),
+                    "getTokenAccountsByOwner" => {
+                        let amount = if submitted.load(Ordering::SeqCst) { "0" } else { "1135000" };
+                        let account = json!({"data":{"parsed":{"info":{"tokenAmount":{"amount":amount}}}}});
+                        json!({"value":[{"account":account}]})
+                    }
+                    "getLatestBlockhash" => json!({"value":{
+                        "blockhash":bs58::encode([1;32]).into_string(), "lastValidBlockHeight":100
+                    }}),
+                    "sendTransaction" => {
+                        submitted.store(true, Ordering::SeqCst);
+                        json!("submitted")
+                    }
+                    _ => Value::Null,
+                };
+                async move { Json(json!({"jsonrpc":"2.0","id":body["id"],"result":result})) }
+            }),
+        )
+        .route(
+            "/v0/quote",
+            post(move |Json(body): Json<Value>| {
+                let ready = quoting.load(Ordering::SeqCst);
+                let dry = body["dry"] == true;
+                sent.send(body).unwrap();
+                async move {
+                    if !ready {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({"message":"Quoting for this pair is not available"})),
+                        );
+                    }
+                    let mut quote = json!({"quoteId":"sol-ton", "amountIn":"1020000", "amountOut":"1000000"});
+                    if !dry {
+                        quote["amountIn"] = json!("1135000");
+                        quote["deposit_address"] = json!(bs58::encode([2;32]).into_string());
+                    }
+                    (StatusCode::CREATED, Json(json!({"quote":quote})))
+                }
+            }),
+        )
+        .route(
+            "/v0/status",
+            get(|| async {
+                Json(json!({"status":"SUCCESS","swapDetails":{"recipient":PAYEE,"amountOut":"1000000"}}))
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let rpc = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let provider = crate::route_engine::NearIntentsProvider::new(&endpoint, None).unwrap();
+    provider.set_supported_tokens(
+        serde_json::from_value(json!([
+            {"assetId":SOL, "blockchain":"sol", "symbol":"USDT", "decimals":6,
+             "contractAddress":"Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"},
+            {"assetId":TON, "blockchain":"ton", "symbol":"USDT", "decimals":6,
+             "contractAddress":"EQCxE6mUtQJKFnGfaROTKOt1lZbDiiX1kCixRv7Nw2Id_sDs"}
+        ]))
+        .unwrap(),
+    );
+    service.near_intents = Some(provider);
+    let cfg = Arc::make_mut(&mut service.cfg);
+    cfg.temp_wallets = true;
+    cfg.fee_recipients.insert("ton".into(), PAYEE.into());
+    cfg.p2p_chain_rpcs
+        .insert("solana".into(), vec![endpoint.clone(), endpoint]);
+
+    let mut offer = draft(Direction::Sell, PAYEE);
+    offer.stablecoin_network = "ton".into();
+    offer.stablecoin_asset_id = Some(TON.into());
+    offer.usdt_amount = "1".into();
+    let offer = service
+        .post_public_offer(&owner, "sol-ton", offer)
+        .await
+        .unwrap();
+    let id = Uuid::parse_str(offer["id"].as_str().unwrap()).unwrap();
+    let source = || super::p2p::AcceptOfferRequest {
+        payment_source: Some("USDT@solana".into()),
+        payment_source_asset_id: Some(SOL.into()),
+        ..acceptance()
+    };
+    let error = service
+        .accept_offer(&taker, id, "accept", source())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, super::error::Error::IntentsPairUnavailable),
+        "{error:?}"
+    );
+    assert_eq!(quotes.try_recv().unwrap()["dry"], true);
+    assert_eq!(offer_state(&service, &owner).await, "open");
+
+    available.store(true, Ordering::SeqCst);
+    let deal = service
+        .accept_offer(&taker, id, "accept", source())
+        .await
+        .unwrap();
+    let trade = deal_id(&deal).await;
+    let preview = quotes.try_recv().unwrap();
+    assert_eq!(preview["dry"], true);
+    assert_eq!(preview["originAsset"], SOL);
+    assert_eq!(preview["destinationAsset"], TON);
+    assert_eq!(preview["recipient"], PAYEE);
+    assert_eq!(preview["amount"], "1000000");
+    assert_eq!(preview["swapType"], "EXACT_OUTPUT");
+
+    // Payment has arrived, but the pair closed again while the worker was offline.
+    let client = service.pool.get().await.unwrap();
+    client
+        .batch_execute(&format!(
+            "UPDATE otc_p2p_trades SET state='delivery_pending' WHERE id='{trade}';
+         UPDATE otc_temp_settlements SET state='payout_claim',ever_state='paid',attempts=2,quote_attempts=9
+         WHERE trade_id='{trade}';"
+        ))
+        .await
+        .unwrap();
+    let advance =
+        "UPDATE otc_temp_settlements SET updated_at=now()-interval '3 minutes' WHERE trade_id=$1";
+    client.execute(advance, &[&trade]).await.unwrap();
+    available.store(false, Ordering::SeqCst);
+    service.temp_settlement_tick().await.unwrap();
+    assert_eq!(
+        wallets::settlement_state(&client, &trade)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("awaiting_payment")
+    );
+    assert!(quotes.try_recv().is_err());
+    client.execute(advance, &[&trade]).await.unwrap();
+    service.temp_settlement_tick().await.unwrap();
+    let refused = quotes.try_recv().unwrap();
+    assert_eq!(refused["dry"], false);
+    assert_eq!(refused["refundTo"], preview["refundTo"]);
+    assert!(wallets::due_settlements(&client).await.unwrap().is_empty());
+    assert!(!wallets::claim_awaiting(&client, &trade).await.unwrap());
+    assert_eq!(
+        super::repo::workers::stalled_settlements(&client)
+            .await
+            .unwrap(),
+        vec![(trade, "intents_pair_unavailable".into())]
+    );
+    client.execute(advance, &[&trade]).await.unwrap();
+    let pending = wallets::due_settlements(&client)
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(pending.state, "awaiting_payment");
+    assert_eq!(pending.attempts, 2);
+    assert!(pending.payout_signed_transaction.is_none());
+    assert!(!broadcast.load(Ordering::SeqCst));
+
+    available.store(true, Ordering::SeqCst);
+    service.temp_settlement_tick().await.unwrap();
+    let fresh = quotes.try_recv().unwrap();
+    assert_eq!(fresh["dry"], false);
+    for field in [
+        "originAsset",
+        "destinationAsset",
+        "recipient",
+        "refundTo",
+        "amount",
+        "swapType",
+    ] {
+        assert_eq!(fresh[field], preview[field]);
+    }
+    // A delayed refusal must never release the signed deposit for a second send.
+    wallets::defer_intents_quote(&client, &trade).await.unwrap();
+    let stored = wallets::due_settlements(&client)
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(stored.state, "intents_submitted");
+    assert_eq!(stored.source_units.as_deref(), Some("1135000"));
+    assert!(stored.payout_signed_transaction.is_some());
+    assert!(broadcast.load(Ordering::SeqCst));
+    service.temp_settlement_tick().await.unwrap();
+    assert_eq!(
+        wallets::settlement_state(&client, &trade)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("payout_confirmed")
+    );
+    service.temp_settlement_tick().await.unwrap();
+    assert_eq!(trade_state(&service, trade).await, "completed");
+    assert!(quotes.try_recv().is_err());
+    drop(client);
+    rpc.abort();
+    cleanup(service, task).await;
+}

@@ -22,9 +22,15 @@ use crate::route_engine::{
     atomic_to_decimal, canonical_network_id, decimal_to_atomic, ensure_success, first_string,
     parse_near_quote_with_decimals, parse_network_addresses, truncate_decimal, Amount, Asset,
     NearQuote, NearQuoteRequest, NearSwapStatus, NearToken, PublicRouteProvider, PublicRouteQuote,
-    NearQuoteHttpError, QuoteProvider, QuoteUnavailable, DEFAULT_INTENTS_URL, DEFAULT_QUOTE_TTL,
+    NearPairUnavailable, NearQuoteHttpError, QuoteProvider, QuoteUnavailable, DEFAULT_INTENTS_URL, DEFAULT_QUOTE_TTL,
     DEFAULT_QUOTE_WAITING_TIME_MS, DEFAULT_SLIPPAGE_BPS,
 };
+
+// This jetton is distinct from the native TON (GRAM) asset ending in "1117_".
+// A booked exact-output payment can still ask 1Click for this precise ID when
+// the discovery feed omits it. Never add it to the list of discoverable tokens.
+const TON_USDT_ID: &str =
+    "nep245:v2_1.omni.hot.tg:1117_3tsdfyziyc7EJbP2aULWSKU4toBaAcN4FdTgfm5W1mC4ouR";
 
 impl NearToken {
     pub fn matches(&self, asset: &Asset) -> bool {
@@ -396,6 +402,14 @@ impl NearIntentsProvider {
         if !request.from.qualified() || !request.to.qualified() {
             bail!("NEAR Intents assets must include a blockchain location");
         }
+        let pinned_ton_usdt = exact_output
+            && request.origin_asset_id.is_some()
+            && request.destination_asset_id.as_deref() == Some(TON_USDT_ID)
+            && request.to.symbol == "USDT"
+            && request.to.location.as_deref() == Some("ton");
+        if pinned_ton_usdt && self.tokens.read().await.is_empty() {
+            self.load_supported_tokens().await?;
+        }
         let (origin_asset, origin_decimals, destination_asset, destination_decimals) = {
             let tokens = self.tokens.read().await;
             let origin = tokens
@@ -416,14 +430,19 @@ impl NearIntentsProvider {
                             .destination_asset_id
                             .as_deref()
                             .is_none_or(|asset_id| token.asset_id == asset_id)
-                })
-                .with_context(|| format!("unsupported NEAR Intents destination {}", request.to))?;
-            (
-                origin.asset_id.clone(),
-                origin.decimals,
-                destination.asset_id.clone(),
-                destination.decimals,
-            )
+                });
+            let (destination_id, decimals) = match destination {
+                Some(token) if pinned_ton_usdt && token.decimals != Some(6) => {
+                    bail!("unexpected TON USDT precision");
+                }
+                Some(token) => (token.asset_id.clone(), token.decimals),
+                None if pinned_ton_usdt && !tokens.iter().any(|t| t.asset_id == TON_USDT_ID) => {
+                    tracing::debug!("near_intents.pinned_ton_usdt_missing_from_catalog");
+                    (TON_USDT_ID.to_owned(), Some(6))
+                }
+                None => bail!("unsupported NEAR Intents destination {}", request.to),
+            };
+            (origin.asset_id.clone(), origin.decimals, destination_id, decimals)
         };
         let amount_decimals = if exact_output {
             destination_decimals
@@ -483,6 +502,16 @@ impl NearIntentsProvider {
             });
             if status == reqwest::StatusCode::BAD_REQUEST {
                 if let Some(message) = &message {
+                    if message == "Quoting for this pair is not available" {
+                        tracing::debug!(%origin_asset, %destination_asset, dry=request.dry,
+                            exact_output, "near_intents.pair_unavailable");
+                        let pair = NearPairUnavailable { from: request.from, to: request.to };
+                        let unavailable = QuoteUnavailable {
+                            provider: "near-intents",
+                            reason: pair.to_string(),
+                        };
+                        return Err(anyhow::Error::new(pair).context(unavailable));
+                    }
                     // 1Click rejects amounts below a chain minimum (BNB, TRON)
                     // and, separately, amounts below a bridge's fixed-fee floor.
                     // Both are valid answers for this exact amount, not provider

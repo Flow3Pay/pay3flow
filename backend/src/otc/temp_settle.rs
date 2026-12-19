@@ -9,12 +9,14 @@
 //! payer-to-payee transfer is required on those networks.
 use super::{
     amount,
-    error::{invalid, Result},
+    error::{invalid, Error, Result},
     repo,
     temp_wallet::{self, WalletMaterial},
     Service,
 };
-use crate::route_engine::{Amount, Asset, NearQuoteRequest, NearSwapStatus};
+use crate::route_engine::{
+    Amount, Asset, NearPairUnavailable, NearQuote, NearQuoteRequest, NearSwapStatus,
+};
 use serde_json::{json, Value};
 
 const FEE_SWEEP_THRESHOLD_UNITS: u128 = 1_000_000;
@@ -644,30 +646,7 @@ impl Service {
                     self.send_evm_temp_payout(&client, row, &material, &net, payee, payout)
                         .await
                 };
-                match result {
-                    Ok(Some(reference)) => {
-                        tracing::info!(trade=%row.trade_id, reference, "otc.temp.payout_sent");
-                    }
-                    Ok(None) => {
-                        repo::temp_wallets::set_state(
-                            &client,
-                            &row.trade_id,
-                            "awaiting_payment",
-                            Some("temporary wallet gas funding is in progress"),
-                        )
-                        .await?;
-                    }
-                    Err(error) => {
-                        // A broadcast error must keep the persisted envelope.
-                        repo::temp_wallets::release_payout_claim(
-                            &client,
-                            &row.trade_id,
-                            &error.to_string(),
-                        )
-                        .await?;
-                        return Err(error);
-                    }
-                }
+                finish_payout_attempt(&client, &row.trade_id, result).await?;
             }
             "payout_claim" => {
                 // Only stale claims reach this arm. The balance check in
@@ -783,8 +762,57 @@ impl Service {
         Ok(())
     }
 
-    /// Cross-network payout: Intents delivers the exact output to our separate
-    /// USD temp. A later worker step verifies and forwards it to the payee.
+    /// Acceptance and settlement must quote the same net amount, token IDs,
+    /// destination wallet and source-chain refund address.
+    pub(super) async fn temp_intents_quote(
+        &self,
+        body: &Value,
+        chain: &str,
+        refund_to: &str,
+        payout: u128,
+        dry: bool,
+    ) -> Result<(NearQuote, u128)> {
+        let provider = self.near_intents.as_ref().ok_or(Error::RouteUnavailable)?;
+        let output_network = body["stablecoin_network"]
+            .as_str()
+            .ok_or_else(|| invalid("deal network is missing"))?;
+        let symbol = body["stablecoin"].as_str().unwrap_or("USDT");
+        let from = Asset::new(symbol, Some(chain))?;
+        let to = Asset::new(symbol, Some(output_network))?;
+        let quote = provider
+            .request_quote(NearQuoteRequest {
+                from,
+                amount: Amount::new(amount::decimal(payout, 6), to.clone())?,
+                to,
+                origin_asset_id: body["temp_wallet"]["asset_id"].as_str().map(str::to_string),
+                destination_asset_id: body["stablecoin_asset_id"].as_str().map(str::to_string),
+                recipient: intents_recipient(body)?.to_string(),
+                refund_to: refund_to.to_string(),
+                slippage_bps: 100,
+                app_fees: Vec::new(),
+                dry,
+            })
+            .await
+            .map_err(|error| {
+                tracing::debug!(%chain, %output_network, dry, %error, "otc.temp.intents_quote_failed");
+                if error.is::<NearPairUnavailable>() {
+                    Error::IntentsPairUnavailable
+                } else {
+                    Error::RouteUnavailable
+                }
+            })?;
+        if !quote.available {
+            return Err(Error::RouteUnavailable);
+        }
+        if amount::units(&quote.output.value, 6)? != payout {
+            return Err(Error::Conflict(
+                "the cross-network quote does not deliver the exact deal amount".into(),
+            ));
+        }
+        let source_units = amount::units(&quote.input.value, 6)?;
+        Ok((quote, source_units))
+    }
+
     async fn temp_intents_payout(
         &self,
         client: &deadpool_postgres::Client,
@@ -793,54 +821,10 @@ impl Service {
         gross: u128,
         payout: u128,
     ) -> Result<Option<String>> {
-        let provider = self
-            .near_intents
-            .as_ref()
-            .ok_or(super::error::Error::RouteUnavailable)?;
-        let output_network = row.body["stablecoin_network"]
-            .as_str()
-            .ok_or_else(|| invalid("deal network is missing"))?;
-        // Direct delivery sends the output straight to the payee; the custodial
-        // route delivers to the output temporary wallet first.
-        let recipient = intents_recipient(&row.body)?;
-        let symbol = row.body["stablecoin"].as_str().unwrap_or("USDT");
-        let from = Asset::new(symbol, Some(&row.chain))?;
-        let to = Asset::new(symbol, Some(output_network))?;
-        let quote = provider
-            .executable_quote(NearQuoteRequest {
-                from,
-                to,
-                origin_asset_id: row.body["temp_wallet"]["asset_id"]
-                    .as_str()
-                    .map(str::to_string),
-                destination_asset_id: row.body["stablecoin_asset_id"].as_str().map(str::to_string),
-                amount: Amount::new(
-                    amount::decimal(payout, 6),
-                    Asset::new(symbol, Some(output_network))?,
-                )?,
-                recipient: recipient.to_string(),
-                refund_to: row.address.clone(),
-                slippage_bps: 100,
-                app_fees: Vec::new(),
-                dry: false,
-            })
-            .await
-            .map_err(|error| {
-                tracing::warn!(trade=%row.trade_id, error=%error, "otc.temp.intents_quote_failed");
-                super::error::Error::RouteUnavailable
-            })?;
-        if amount::units(&quote.output.value, 6)? != payout {
-            return Err(super::error::Error::Conflict(
-                "the cross-network quote does not deliver the exact deal amount".into(),
-            ));
-        }
-        let source_units = amount::units(&quote.input.value, 6)?;
+        let (quote, source_units) = self
+            .temp_intents_quote(&row.body, &row.chain, &row.address, payout, false)
+            .await?;
         let source_chain = TokenChain::parse(&row.chain);
-        if source_units == 0 {
-            return Err(super::error::Error::Conflict(
-                "the cross-network quote has no source amount".into(),
-            ));
-        }
         if source_units > gross {
             // The deal fee can be smaller than the fixed route cost on small
             // deals. A recycled temporary wallet may still hold enough to fund
@@ -1842,33 +1826,10 @@ impl Service {
                     row.body["stablecoin_network"].as_str().unwrap_or("") == row.chain;
                 if !same_network {
                     let material = self.material(row)?;
-                    match self
+                    let result = self
                         .temp_intents_payout(&client, row, &material, gross, payout)
-                        .await
-                    {
-                        Ok(Some(reference)) => {
-                            tracing::info!(trade=%row.trade_id, reference, "otc.temp.intents_sent");
-                        }
-                        Ok(None) => {
-                            repo::temp_wallets::set_state(
-                                &client,
-                                &row.trade_id,
-                                "awaiting_payment",
-                                Some("temporary wallet gas funding is in progress"),
-                            )
-                            .await?;
-                        }
-                        Err(error) => {
-                            repo::temp_wallets::release_payout_claim(
-                                &client,
-                                &row.trade_id,
-                                &error.to_string(),
-                            )
-                            .await?;
-                            return Err(error);
-                        }
-                    }
-                    return Ok(());
+                        .await;
+                    return finish_payout_attempt(&client, &row.trade_id, result).await;
                 }
                 let payee = row.body["usdt_payee"]
                     .as_str()
@@ -3199,6 +3160,37 @@ fn temp_token(body: &Value) -> Result<&str> {
         .or_else(|| body["stablecoin_contract"].as_str())
         .or_else(|| body["usdt_contract"].as_str())
         .ok_or_else(|| invalid("temporary wallet token is missing"))
+}
+
+async fn finish_payout_attempt(
+    client: &deadpool_postgres::Client,
+    trade: &uuid::Uuid,
+    result: Result<Option<String>>,
+) -> Result<()> {
+    match result {
+        Ok(Some(reference)) => tracing::info!(%trade, reference, "otc.temp.payout_sent"),
+        Ok(None) => {
+            repo::temp_wallets::set_state(
+                client,
+                trade,
+                "awaiting_payment",
+                Some("temporary wallet gas funding is in progress"),
+            )
+            .await?;
+        }
+        Err(Error::IntentsPairUnavailable) => {
+            // No deposit was signed. Back off without exhausting the ordinary
+            // settlement failure budget during a provider outage.
+            repo::temp_wallets::defer_intents_quote(client, trade).await?;
+            tracing::debug!(%trade, "otc.temp.intents_quote_deferred");
+        }
+        Err(error) => {
+            // A broadcast error must keep the persisted envelope.
+            repo::temp_wallets::release_payout_claim(client, trade, &error.to_string()).await?;
+            return Err(error);
+        }
+    }
+    Ok(())
 }
 
 /// Returns the withheld fee; the net must be positive and never exceed gross.

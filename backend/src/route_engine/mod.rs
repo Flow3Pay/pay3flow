@@ -466,6 +466,14 @@ pub(crate) struct QuoteUnavailable {
     pub reason: String,
 }
 
+/// 1Click declined the pair before issuing any deposit instructions.
+#[derive(Debug, thiserror::Error)]
+#[error("1Click cannot quote {from} -> {to}")]
+pub(crate) struct NearPairUnavailable {
+    pub from: Asset,
+    pub to: Asset,
+}
+
 #[derive(Debug, thiserror::Error)]
 #[error("request NEAR Intents quote failed with HTTP {status}: {detail}")]
 pub(crate) struct NearQuoteHttpError {
@@ -815,6 +823,11 @@ pub(crate) fn parse_near_quote_with_decimals(
     let expires_at = first_string(&raw, &["deadline", "expiresAt", "expires_at"])
         .and_then(|value| DateTime::parse_from_rfc3339(&value).ok())
         .map(|value| value.with_timezone(&Utc));
+    let deposit_address = raw
+        .get("depositAddress")
+        .or_else(|| raw.get("deposit_address"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
     Ok(NearQuote {
         quote_id: first_string(&raw, &["quoteId", "quote_id", "id"])
             .unwrap_or_else(|| Uuid::new_v4().to_string()),
@@ -830,12 +843,8 @@ pub(crate) fn parse_near_quote_with_decimals(
             .is_none_or(|status| {
                 status.eq_ignore_ascii_case("success") || status.eq_ignore_ascii_case("ok")
             })
-            && (dry || raw.get("depositAddress").is_some()),
-        deposit_address: raw
-            .get("depositAddress")
-            .or_else(|| raw.get("deposit_address"))
-            .and_then(Value::as_str)
-            .map(str::to_string),
+            && (dry || deposit_address.is_some()),
+        deposit_address,
         raw,
     })
 }
@@ -1376,6 +1385,70 @@ mod tests {
         server.abort();
     }
 
+    #[tokio::test]
+    async fn near_pinned_sol_to_ton_usdt_survives_an_incomplete_catalog() {
+        const SOL: &str = "nep141:sol-c800a4bd850783ccb82c2b2c7e84175443606352.omft.near";
+        const TON: &str =
+            "nep245:v2_1.omni.hot.tg:1117_3tsdfyziyc7EJbP2aULWSKU4toBaAcN4FdTgfm5W1mC4ouR";
+        let app = axum::Router::new()
+            .route("/v0/tokens", axum::routing::get(|| async {
+                axum::Json(json!([
+                    {"assetId":SOL, "blockchain":"sol", "symbol":"USDT", "decimals":6},
+                    {"assetId":"nep245:v2_1.omni.hot.tg:1117_", "blockchain":"ton", "symbol":"GRAM", "decimals":9}
+                ]))
+            }))
+            .route("/v0/quote", axum::routing::post(|axum::Json(body): axum::Json<Value>| async move {
+                assert_eq!(body["originAsset"], SOL);
+                assert_eq!(body["destinationAsset"], TON);
+                assert_eq!(body["amount"], "1000000");
+                assert_eq!(body["swapType"], "EXACT_OUTPUT");
+                assert_eq!(body["recipientType"], "DESTINATION_CHAIN");
+                assert_eq!(body["refundType"], "ORIGIN_CHAIN");
+                axum::Json(json!({"quote":{"amountIn":"1135000","amountOut":"1000000","depositAddress":"deposit"}}))
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let provider = NearIntentsProvider::new(format!("http://{address}"), None).unwrap();
+        let request = NearQuoteRequest {
+            from: asset("USDT@solana"),
+            to: asset("USDT@ton"),
+            origin_asset_id: Some(SOL.into()),
+            destination_asset_id: Some(TON.into()),
+            amount: Amount::new("1", asset("USDT@ton")).unwrap(),
+            recipient: "payee".into(),
+            refund_to: "temp".into(),
+            slippage_bps: 100,
+            app_fees: vec![],
+            dry: false,
+        };
+        let quote = provider.executable_quote(request.clone()).await.unwrap();
+        assert_eq!(quote.input.value, "1.135");
+        assert_eq!(quote.output.value, "1");
+        assert!(quote.available);
+        assert!(!provider.route_available(&request.from, &request.to).await);
+        for id in [
+            None,
+            Some("other".into()),
+            Some("nep245:v2_1.omni.hot.tg:1117_".into()),
+        ] {
+            let mut invalid = request.clone();
+            invalid.destination_asset_id = id;
+            assert!(provider.executable_quote(invalid).await.is_err());
+        }
+        let mut tokens = provider.supported_tokens().await;
+        tokens.push(NearToken {
+            asset_id: TON.into(),
+            symbol: "USDT".into(),
+            blockchain: "eth".into(),
+            decimals: Some(6),
+            contract_address: None,
+        });
+        provider.set_supported_tokens(tokens);
+        assert!(provider.executable_quote(request).await.is_err());
+        server.abort();
+    }
+
     #[test]
     fn graph_builds_direct_and_cross_chain_routes_with_stable_ids() {
         let edges = vec![
@@ -1811,6 +1884,18 @@ mod tests {
                 StatusCode::BAD_REQUEST,
                 true,
                 Some("minimum swap amount is 0.300001 TRX (1Click bridge limit; 300001 atomic units)"),
+            ),
+            (
+                "Quoting for this pair is not available",
+                StatusCode::BAD_REQUEST,
+                true,
+                Some("TRX@tron -> USDT@ethereum"),
+            ),
+            (
+                "Quoting for this pair is not available",
+                StatusCode::UNAUTHORIZED,
+                false,
+                None,
             ),
             ("refundTo is not valid", StatusCode::BAD_REQUEST, false, None),
             (

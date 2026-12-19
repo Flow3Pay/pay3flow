@@ -42,7 +42,21 @@ Executable quotes always use
 the wallet addresses supplied by the user. Credentials are read from
 `NEAR_INTENTS_JWT` and are not included in route capabilities or logs.
 
-During crypto cycle searches, a provider minimum-amount limit or Symbiosis's
+An exact-output payout with both asset IDs pinned can still request
+`USDT@ton` by its six-decimal jetton ID
+`nep245:v2_1.omni.hot.tg:1117_3tsdfyziyc7EJbP2aULWSKU4toBaAcN4FdTgfm5W1mC4ouR`
+when the token feed omits it. This exception leaves discovery unchanged.
+A conflicting catalog identity or precision blocks the payout. Only a
+successful 1Click quote with delivery on the destination chain can authorize
+a deposit. A balance on an internal Intents account would not pay a TON wallet.
+
+Run `python3 examples/near-intents-sol-ton.py` from the repository root to
+look up both asset IDs and request a public dry quote for delivery of 1 USDT.
+The example uses preview addresses, sends no credentials and never creates
+a deposit. On refusal it prints the HTTP status and 1Click correlation ID.
+
+During crypto cycle searches, a provider minimum-amount limit, 1Click's
+HTTP 400 `Quoting for this pair is not available` or Symbiosis's
 explicit unavailable-swap response excludes that path without marking the
 provider as failed. The reason remains in the provider status. Invalid
 requests, authentication errors, rate limits, and server errors remain
