@@ -5,7 +5,9 @@ use deadpool_postgres::GenericClient;
 use uuid::Uuid;
 
 const LOCK_WALLET: &str = "SELECT pg_advisory_xact_lock(hashtextextended($1,0))";
-const WALLET_OWNERS: &str = "SELECT actor FROM otc_login_wallets WHERE chain=$1 AND address=$2 UNION SELECT actor FROM otc_wallets WHERE chain=$1 AND lower(address)=$2";
+const WALLET_OWNERS: &str = "SELECT actor FROM otc_login_wallets WHERE chain=$1 AND address=$2 \
+    UNION SELECT actor FROM otc_wallets WHERE chain=$1 AND \
+    CASE WHEN chain IN ('ethereum','everscale') THEN lower(address) ELSE address END=$2";
 const BIND_LOGIN_WALLET: &str =
     "INSERT INTO otc_login_wallets(chain,address,actor) VALUES($1,$2,$3) ON CONFLICT DO NOTHING";
 const RECENT_CHALLENGES: &str =

@@ -204,6 +204,19 @@ async fn ton_treasury_uses_the_wallet_method_and_confirms_the_stored_boc() {
 }
 
 #[tokio::test]
+async fn solana_balance_rejects_an_evm_owner_before_calling_rpc() {
+    let error = rpc_test_service()
+        .solana_token_balance(
+            &[],
+            &format!("0x{}", "a".repeat(40)),
+            "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "invalid SPL token owner");
+}
+
+#[tokio::test]
 async fn solana_requires_two_finalized_heights_past_expiry_before_checking_history() {
     use axum::{extract::Path, routing::post, Json, Router};
     use std::sync::{Arc, Mutex};
@@ -1553,6 +1566,158 @@ async fn p2p_fixture() -> (Service, tokio::task::JoinHandle<()>, String, String)
         }
     }
     (service, task, owner, taker)
+}
+
+#[tokio::test]
+#[ignore = "requires OTC_TEST_DATABASE_URL"]
+async fn solana_proof_commits_avatar_and_preserves_identity_across_restart() {
+    use super::wallet::{hex, ChallengeRequest, ProofRequest, WalletProofData};
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use ed25519_dalek::{Signer, SigningKey};
+
+    let (service, task, actor, _) = p2p_fixture().await;
+    let client = service.pool.get().await.unwrap();
+    let session = Uuid::new_v4();
+    super::repo::login::insert_plain_session(
+        &client,
+        &session,
+        &actor,
+        "fixture",
+        &(Utc::now() + Duration::minutes(5)),
+    )
+    .await
+    .unwrap();
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let public = key.verifying_key().to_bytes();
+    let address = bs58::encode(public).into_string();
+    let challenge = service
+        .challenge(
+            session,
+            &actor,
+            ChallengeRequest {
+                chain: "solana".into(),
+                address: address.clone(),
+            },
+        )
+        .await
+        .unwrap();
+    let message = challenge["message"].as_str().unwrap().as_bytes();
+    let proof = ProofRequest {
+        challenge_id: challenge["id"].as_str().unwrap().parse().unwrap(),
+        signature: hex(&key.sign(message).to_bytes()),
+        public_key: Some(hex(&public)),
+        proof: Some(WalletProofData::Solana {
+            signed_message: STANDARD.encode(message),
+        }),
+    };
+    let result = service.prove(session, &actor, proof).await.unwrap();
+    assert_eq!(
+        result,
+        json!({"chain":"solana","address":address,"verified":true})
+    );
+    assert_eq!(
+        super::repo::avatar::avatar_for(&client, "solana", &address)
+            .await
+            .unwrap(),
+        Some(super::avatar::identicon(&address))
+    );
+    let custom = super::avatar::identicon("custom");
+    service.set_avatar(&actor, &custom).await.unwrap();
+    let avatars = super::repo::avatar::actor_avatars(&client, &actor)
+        .await
+        .unwrap();
+    assert_eq!(
+        avatars.get(&("solana".into(), address.clone())),
+        Some(&custom)
+    );
+    assert!(
+        super::repo::avatar::avatar_for(&client, "solana", &address.to_ascii_lowercase())
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    crate::db::apply_schema(&service.pool).await.unwrap();
+    let rows = client
+        .query(
+            "SELECT address FROM otc_login_wallets WHERE actor=$1 AND chain='solana'",
+            &[&actor],
+        )
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].get::<_, String>(0), address);
+    drop(client);
+    cleanup(service, task).await;
+}
+
+#[tokio::test]
+#[ignore = "requires OTC_TEST_DATABASE_URL"]
+async fn balances_only_query_solana_with_a_verified_solana_owner() {
+    use crate::route_engine::NearToken;
+    use axum::{routing::post, Json, Router};
+
+    let (mut service, task, actor, _) = p2p_fixture().await;
+    let mint = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB";
+    service
+        .near_intents
+        .as_ref()
+        .unwrap()
+        .set_supported_tokens(vec![NearToken {
+            asset_id: "nep141:sol-usdt.omft.near".into(),
+            blockchain: "solana".into(),
+            symbol: "USDT".into(),
+            decimals: Some(6),
+            contract_address: Some(mint.into()),
+        }]);
+    let (sender, mut calls) = tokio::sync::mpsc::unbounded_channel();
+    let app = Router::new().route(
+        "/",
+        post(move |Json(body): Json<Value>| {
+            sender.send(body).unwrap();
+            async {
+                let account =
+                    json!({"data":{"parsed":{"info":{"tokenAmount":{"amount":"1500000"}}}}});
+                Json(json!({"result":{"value":[{"account":account}]}}))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let rpc = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    Arc::make_mut(&mut service.cfg)
+        .p2p_chain_rpcs
+        .insert("solana".into(), vec![endpoint.clone(), endpoint]);
+
+    let before = service.balances(&actor).await;
+    assert_eq!(before["balances"][1]["state"], "unverified");
+    assert!(calls.try_recv().is_err());
+
+    let client = service.pool.get().await.unwrap();
+    let owner = bs58::encode([1; 32]).into_string();
+    super::repo::login::verify_wallet(&client, &actor, "solana", &owner)
+        .await
+        .unwrap();
+    let after = service.balances(&actor).await;
+    assert_eq!(after["balances"][1]["amount"], "1.5");
+    let request = calls.try_recv().unwrap();
+    assert_eq!(request["method"], "getTokenAccountsByOwner");
+    assert_eq!(request["params"][0], owner);
+    assert_eq!(request["params"][1]["mint"], mint);
+    client
+        .execute(
+            "UPDATE otc_wallets SET verified_at=now()-interval '1 year' WHERE actor=$1 AND chain='solana'",
+            &[&actor],
+        )
+        .await
+        .unwrap();
+    let expired = service.balances(&actor).await;
+    assert_eq!(expired["balances"][1]["state"], "unverified");
+    assert!(expired["balances"][1]["amount"].is_null());
+    assert!(calls.try_recv().is_err());
+    drop(client);
+    rpc.abort();
+    cleanup(service, task).await;
 }
 
 fn draft(direction: Direction, usdt_address: &str) -> super::public_offers::PublicOfferDraft {

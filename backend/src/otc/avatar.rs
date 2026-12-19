@@ -79,15 +79,15 @@ pub(crate) async fn record(
     address: &str,
     public_key: Option<&str>,
 ) -> Result<()> {
-    let address = address.trim().to_ascii_lowercase();
+    let address = address.trim();
     let public_key = public_key.map(|key| {
         key.trim()
             .strip_prefix("0x")
             .unwrap_or(key.trim())
             .to_ascii_lowercase()
     });
-    let avatar = identicon(&address);
-    repo::avatar::record_avatar(client, chain, &address, &public_key, &avatar).await?;
+    let avatar = identicon(address);
+    repo::avatar::record_avatar(client, chain, address, &public_key, &avatar).await?;
     Ok(())
 }
 

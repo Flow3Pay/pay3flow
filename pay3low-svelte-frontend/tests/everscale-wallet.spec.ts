@@ -309,9 +309,12 @@ test("Solana uses the local Solflare icon and offers a configured WalletConnect 
   await expect(picker.locator('img[src="/icons/wallets/solflare.svg"]')).toBeVisible();
   await expect(picker.getByRole("button", { name: "Connect with Trust Wallet" })).toBeVisible();
   await expect(picker.getByRole("button", { name: "Connect with MetaMask" })).toBeVisible();
-  if (process.env.PUBLIC_REOWN_PROJECT_ID) {
-    await expect(picker.getByRole("button", { name: "Connect with WalletConnect" })).toBeVisible();
-  }
+  const relay = picker.getByRole("button", { name: "Connect with WalletConnect" });
+  if (process.env.PUBLIC_REOWN_PROJECT_ID?.trim()) await expect(relay).toBeVisible();
+  else await expect(relay).toHaveCount(0);
+  await expect.poll(() => picker.locator(".optionLogo img").evaluateAll(images =>
+    images.length >= 3 && images.every(image => (image as HTMLImageElement).naturalWidth > 0),
+  )).toBe(true);
   await page.screenshot({ path: testInfo.outputPath("solana-choices.png") });
 });
 

@@ -3,6 +3,7 @@
 #
 # Usage:
 #   scripts/otc_config.sh get [output.json]
+#   scripts/otc_config.sh solana <config.json> <output.json>
 #   scripts/otc_config.sh apply <config.json>
 #
 # The backend mounts pay3flow-otc-wallet-config at /app/otc-wallet.json. A
@@ -36,6 +37,7 @@ remote_run() {
 
 usage() {
   echo "usage: $0 get [output.json]" >&2
+  echo "       $0 solana <config.json> <output.json>" >&2
   echo "       $0 apply <config.json>" >&2
   exit 2
 }
@@ -51,10 +53,45 @@ case "${1:-}" in
     validate_json "$out"
     echo "wrote $out"
     ;;
+  solana)
+    [[ $# == 3 && -f "$2" ]] || usage
+    # Prepare the ConfigMap locally. Keep the original file for rollback.
+    umask 077
+    python3 - "$2" "$3" "$(dirname "$0")/../backend/otc.example.json" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1]) as source, open(sys.argv[3]) as example:
+    config = json.load(source)
+    pair = json.load(example)["p2p_chain_rpcs"]["solana"]
+rpcs = config.setdefault("p2p_chain_rpcs", {})
+old = "https://api.mainnet-beta.solana.com"
+if "solana" in rpcs and rpcs["solana"] not in ([old, old + "?client=secondary"], pair):
+    sys.exit("Custom Solana RPCs found. Review them manually.")
+rpcs["solana"] = pair
+with open(sys.argv[2], "x") as output:
+    json.dump(config, output, indent=2, ensure_ascii=False)
+    output.write("\n")
+PY
+    echo "wrote $3"
+    ;;
   apply)
     file="${2:-}"
     [[ -n "$file" && -f "$file" ]] || usage
-    validate_json "$file"
+    python3 - "$file" <<'PY'
+import json
+import sys
+from urllib.parse import urlsplit
+
+with open(sys.argv[1]) as source:
+    config = json.load(source)
+urls = config.get("p2p_chain_rpcs", {}).get("solana")
+if urls is not None and not config.get("demo"):
+    pair = [urlsplit(url) for url in urls[:2]]
+    if (len(pair) != 2 or any(url.scheme != "https" or not url.hostname for url in pair)
+            or pair[0].hostname.rstrip(".") == pair[1].hostname.rstrip(".")):
+        sys.exit("Configure two independent HTTPS Solana RPC hosts before applying.")
+PY
     remote_run "sudo $kubectl -n $namespace create configmap $configmap --from-file=$key=/dev/stdin --dry-run=client -o yaml | sudo $kubectl apply -f -" <"$file"
     remote_run "sudo $kubectl -n $namespace rollout restart deployment/pay3flow-backend"
     remote_run "sudo $kubectl -n $namespace rollout status --timeout=5m deployment/pay3flow-backend"

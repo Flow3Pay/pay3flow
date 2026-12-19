@@ -148,6 +148,13 @@ address is attached to the account:
   recognized standard wallet version and public key. Custom wallet contracts
   or non-default wallet IDs are not accepted.
 
+A successful ownership proof records the wallet and its avatar in one
+transaction. Startup applies `otc_wallet_chain_checks.sql` after the P2P UI
+schema to align the avatar, inventory and login challenge checks with the
+custody migration. Existing rows are preserved. This does not enable new
+sign-in methods or inventory observers. Solana addresses retain their case
+when binding wallets and when replaying the schema.
+
 The frontend exposes proof-capable networks from `wallet_proof_chains` and
 lets a verified connected wallet read/update its preference. Missing
 preference is non-custodial. The saved setting is for subsequent accepted
@@ -310,6 +317,12 @@ when the finalized `ft_transfer` names the booked payer, token, recipient and
 amount. NEAR Intents is used for supported routed cross-network payments; direct
 same-network Sui and Aptos settlement is not implemented.
 
+For Solana, follow the [runtime config upgrade](../deploy/README.md#runtime-otc-configuration)
+to replace the duplicate mainnet RPC. Two URLs differing only by query string
+reach the same operator. The portfolio tries the first provider for finalized
+`getTokenAccountsByOwner` and falls back to the second on errors. Check indexed
+access on both endpoints when provisioning redundant balance reads.
+
 The deal stores the receiving network, exact catalog asset identity, token
 contract and EVM chain ID. Direct same-network settlement is enabled only when
 the exact source/destination asset IDs match and the required observer pair is
@@ -405,6 +418,7 @@ All mutations use the isolated OTC bearer session; private reads are participant
 | `POST /api/otc/avatar` | Validate and store the studio SVG for every wallet on the session actor |
 | `POST /api/otc/session` | Existing LF owner session for operator onboarding and compatibility |
 | `POST /api/otc/session/revoke` | Revoke the application session |
+| `GET /api/otc/balances` | EVM reads share the verified Ethereum wallet. Solana, TON and TRON reads require their own verified wallet. A missing or expired proof yields `unverified` and a null amount without sending an RPC request. |
 | `POST /api/otc/wallet/challenge`, `/wallet/proof` | Single-use wallet ownership proof |
 | `POST /api/otc/rfqs` | Exact customer input; requires `Idempotency-Key` |
 | `GET /api/otc/trades`, `/trades/:id` | Participant history, fixed terms, attempts, evidence and customer updates |

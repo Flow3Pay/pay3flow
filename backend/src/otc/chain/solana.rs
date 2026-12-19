@@ -172,6 +172,8 @@ impl Service {
         owner: &str,
         mint: &str,
     ) -> Result<u128> {
+        Pubkey::from_str(owner).map_err(|_| invalid("invalid SPL token owner"))?;
+        Pubkey::from_str(mint).map_err(|_| invalid("invalid SPL token mint"))?;
         if endpoints.is_empty() {
             return Err(invalid("no Solana endpoint configured for balance reads"));
         }

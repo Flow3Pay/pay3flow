@@ -251,10 +251,19 @@ requires `HEX_TRADING_ENABLED=true` on the backend and a browser-compatible
 environment settings; the rendered manifest supplies an optional HOT Secret
 reference and defaults HEX execution to disabled.
 
-The optional `PUBLIC_REOWN_PROJECT_ID` (Reown/WalletConnect) is read from the
-same `pay3flow-secrets` Secret. Add the key there and the next rollout exposes
-the branded WalletConnect connector in the EVM wallet picker; without it the
-frontend falls back to injected wallets only.
+PowerShell, Nix and the rendered manifest default to
+`https://solana-rpc.publicnode.com` for browser Solana reads. Use
+`PAY3FLOW_PUBLIC_SOLANA_RPC_URL` to select another browser-compatible endpoint.
+Check existing overrides when upgrading.
+
+For WalletConnect on Solana and EVM, set `PAY3FLOW_PUBLIC_REOWN_PROJECT_ID`
+when rendering the manifest. The renderer omits the key for an empty value.
+For image-only rollouts, provision `PUBLIC_REOWN_PROJECT_ID` in the
+`pay3flow-secrets` Secret before deploying. Both rollout scripts reference
+that optional key. Use a project for this site and allow its exact origin
+in Reown. Restart the frontend after changing the Secret and check for
+WalletConnect alongside the installed Solana wallets. Without an ID,
+injected wallets remain available. Never commit a project ID.
 
 Live deployment uses [`frontend-runtime/Dockerfile`](frontend-runtime/Dockerfile) with the
 frontend directory as its build context. Its dependency and builder stages
@@ -363,6 +372,28 @@ Deployment so the new pod mounts the updated file. The same change can be made
 manually with `kubectl -n pay3flow create configmap pay3flow-otc-wallet-config
 --from-file=otc-wallet.json=<file> --dry-run=client -o yaml | kubectl apply -f -`
 followed by `kubectl -n pay3flow rollout restart deployment/pay3flow-backend`.
+
+To replace the old Solana mainnet pair that differs only by
+`?client=secondary`, prepare a separate copy before applying it.
+
+```sh
+umask 077
+dir=$(mktemp -d)
+scripts/otc_config.sh get "$dir/original.json"
+scripts/otc_config.sh solana "$dir/original.json" "$dir/otc-wallet.json"
+# Review both providers and their quotas before the restart.
+scripts/otc_config.sh apply "$dir/otc-wallet.json"
+```
+
+The offline `solana` step copies only `p2p_chain_rpcs.solana` from
+[`otc.example.json`](../backend/otc.example.json). It refuses to overwrite a
+custom pair or an existing output file. Outside demo mode, `apply` requires
+two distinct HTTPS hosts when Solana is configured. Check that the operators
+are independent. Both must serve finalized mainnet transactions. The example
+uses Pocket Network first for `getTokenAccountsByOwner`. PublicNode serves
+account and transaction reads but requires a token for indexed owner queries.
+Use a server-side endpoint with indexed access for balance failover. Keep
+private URLs out of frontend variables and source control.
 
 The backend exposes Prometheus metrics at `/metrics`. The optional monitoring
 stack in [`monitoring.yaml`](monitoring.yaml) adds Prometheus, Grafana,

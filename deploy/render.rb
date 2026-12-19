@@ -1,6 +1,7 @@
 #!/usr/bin/env ruby
 
 require "optparse"
+require "json"
 
 module Pay3flow
   module Render
@@ -38,7 +39,7 @@ module Pay3flow
       "PAY3FLOW_FMATCH_INBOX" => "https://lefine.pro/inbox/actra",
       "PAY3FLOW_FMATCH_ACTOR_ID" => "https://lefine.pro/actors/actra",
       "PAY3FLOW_PUBLIC_API_URL" => "",
-      "PAY3FLOW_PUBLIC_SOLANA_RPC_URL" => "https://api.mainnet-beta.solana.com",
+      "PAY3FLOW_PUBLIC_SOLANA_RPC_URL" => "https://solana-rpc.publicnode.com",
       "PAY3FLOW_PUBLIC_SUI_RPC_URL" => "https://fullnode.mainnet.sui.io:443",
       "PAY3FLOW_PUBLIC_APTOS_RPC_URL" => "https://fullnode.mainnet.aptoslabs.com/v1",
       "PAY3FLOW_PUBLIC_TON_API_URL" => "https://tonapi.io",
@@ -67,6 +68,13 @@ module Pay3flow
         "PAY3FLOW_PUBLIC_TONCONNECT_MANIFEST_URL",
         "https://#{values.fetch("PAY3FLOW_INGRESS_HOST")}/tonconnect-manifest.json"
       )
+      if values.fetch("PAY3FLOW_PUBLIC_SOLANA_RPC_URL").strip.empty?
+        values["PAY3FLOW_PUBLIC_SOLANA_RPC_URL"] = DEFAULTS.fetch("PAY3FLOW_PUBLIC_SOLANA_RPC_URL")
+      end
+      # Omit the optional key when operators manage it separately.
+      reown = environment.fetch("PAY3FLOW_PUBLIC_REOWN_PROJECT_ID", "").strip
+      values["PAY3FLOW_REOWN_SECRET_ENTRY"] =
+        reown.empty? ? "" : "  PUBLIC_REOWN_PROJECT_ID: #{reown.to_json}"
 
       if values.fetch("PAY3FLOW_DATABASE_MODE") == "external"
         require_value!(values, "PAY3FLOW_DATABASE_URL")

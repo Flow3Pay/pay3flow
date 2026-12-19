@@ -87,6 +87,10 @@ pub async fn apply_schema(pool: &DbPool) -> Result<()> {
         .await
         .context("apply OTC P2P UI migration")?;
     client
+        .batch_execute(include_str!("../../migrations/otc_wallet_chain_checks.sql"))
+        .await
+        .context("align OTC wallet chain constraints")?;
+    client
         .batch_execute(include_str!("../../migrations/otc_p2p_chat.sql"))
         .await
         .context("apply OTC P2P chat migration")?;

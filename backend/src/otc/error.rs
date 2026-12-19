@@ -58,6 +58,16 @@ impl IntoResponse for Error {
                 )
             }
             other => {
+                if let Self::Database(error) = &other {
+                    if let Some(db) = error.as_db_error() {
+                        tracing::debug!(
+                            sqlstate = db.code().code(),
+                            table = db.table(),
+                            constraint = db.constraint(),
+                            "otc.database.failed"
+                        );
+                    }
+                }
                 tracing::error!(error = %other, "otc.operation.failed");
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,

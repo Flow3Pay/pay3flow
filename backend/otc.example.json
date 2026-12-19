@@ -18,7 +18,12 @@
       "https://sei-evm-rpc.publicnode.com"
     ]
   },
-  "p2p_chain_rpcs": {},
+  "p2p_chain_rpcs": {
+    "solana": [
+      "https://solana.api.pocket.network",
+      "https://solana-rpc.publicnode.com"
+    ]
+  },
   "origin": "https://app.example",
   "relay_origin": "https://relay.example",
   "matcher_actor": "https://relay.example/actors/fmatch",
