@@ -129,7 +129,7 @@ function Invoke-Remote {
         # stdin; without this the native command reads the console and hangs.
         if ($Bash) {
             $text = ($Script -join "`n")
-            $text | & $ssh @sshArgs "bash -s" | ForEach-Object { Write-Host $_ }
+            $text | & $ssh @sshArgs "tr -d '\r' | bash -s" | ForEach-Object { Write-Host $_ }
             return [int]$LASTEXITCODE
         }
         & $ssh @sshArgs @Arguments | ForEach-Object { Write-Host $_ }
