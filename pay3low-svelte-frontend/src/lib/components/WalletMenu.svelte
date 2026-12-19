@@ -345,6 +345,7 @@
     busy = family;
     error = "";
     providerHandoff = family === "near" || family === "ton"
+      || (family === "solana" && connectorId === "walletconnect")
       || (family === "evm" && (connectorId === WALLETCONNECT_EVM_CONNECTOR_ID || (!connectorId && usesAppKitEvm())));
     try {
       if (context && canVerifyWallet(context, network)) {

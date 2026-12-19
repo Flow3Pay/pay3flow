@@ -78,7 +78,7 @@ async function setup(page: Page, options: { signedIn?: boolean; lostResponse?: b
         response = { balances: [...rows, ...networks] };
       }
     }
-    else if (path === "/config") response = { enabled: false, available: false, public_offers_available: true, public_offer_directions: ["buy","sell"], p2p_available: !!options.deals, wallet_login_available: true, wallet_login_chains: ["everscale", "ethereum"], demo: false, desk: "", desk_name: "", ever_resource: "", usdt_resource: "" };
+    else if (path === "/config") response = { enabled: false, available: false, public_offers_available: true, public_offer_directions: ["buy","sell"], p2p_available: !!options.deals, p2p_fee: { connection_fee_units: "500000" }, wallet_login_available: true, wallet_login_chains: ["everscale", "ethereum"], demo: false, desk: "", desk_name: "", ever_resource: "", usdt_resource: "" };
     else if (path === "/session/challenge") response = { id: "challenge", message: "Sign in only; no transfer", everscale_data: btoa("sign-in") };
     else if (path === "/p2p/assets") response = { assets: [], destination_assets: options.destinationAssets || [], buy_destination_assets: options.destinationAssets || [], min_stablecoin_amount: options.minStablecoinAmount ?? "0.000001" };
     else if (path === "/session/proof" || path === "/session") response = session;
@@ -109,12 +109,12 @@ async function fill(page: Page) {
   await page.getByTestId("otc-offer-ever").fill("10.000000001");
   await page.getByTestId("otc-offer-usdt").fill("1.000001");
 }
-async function setConnectedWallet(page: Page, family: "evm" | "near", address: string) {
-  await page.evaluate(async ({ family, address }) => {
+async function setConnectedWallet(page: Page, family: "evm" | "near", address: string, walletConnect = false) {
+  await page.evaluate(async ({ family, address, walletConnect }) => {
     const walletSessionModule = "/src/lib/wallet-session.ts";
     const { wallets } = await import(walletSessionModule);
-    wallets.update((current: object) => ({ ...current, [family]: { family, address } }));
-  }, { family, address });
+    wallets.update((current: object) => ({ ...current, [family]: { family, address, walletConnect } }));
+  }, { family, address, walletConnect });
 }
 async function useCustomPrice(page: Page, price?: string) {
   const market = page.getByRole("button", { name: "Market price", exact: true });
@@ -122,6 +122,30 @@ async function useCustomPrice(page: Page, price?: string) {
   await expect(page.getByTestId("otc-offer-price")).toHaveJSProperty("readOnly", false);
   if (price !== undefined) await page.getByTestId("otc-offer-price").fill(price);
 }
+
+test("a buy offer quotes and preserves the payment connector on publication retry", async ({ page }) => {
+  const { calls } = await setup(page, { signedIn: true, verifiedEthereum: true, lostResponse: true });
+  await page.locator(".bridgeForm .sideTabs").getByRole("button", { name: "Buy EVER", exact: true }).click();
+  await setConnectedWallet(page, "evm", eth);
+  await page.getByTestId("otc-offer-ever").fill("10");
+  await page.getByTestId("otc-offer-usdt").fill("1");
+  const total = page.getByTestId("otc-offer-payment-total");
+  await expect(total).toContainText("Total including fees 1.03 USDT");
+  await setConnectedWallet(page, "evm", eth, true);
+  await expect(total).toContainText("Total including fees 1.53 USDT");
+  await expect(total).toContainText("WalletConnect 0.5 USDT");
+  const publish = page.getByTestId("otc-publish-offer");
+  await publish.click();
+  await expect(page.getByText("Publication response lost", { exact: false }).first()).toBeVisible();
+  await setConnectedWallet(page, "evm", eth);
+  await expect(total).toContainText("Total including fees 1.53 USDT");
+  await publish.click();
+  const publications = () => calls.filter(call => call.path === "/offers" && call.method === "POST");
+  await expect.poll(() => publications().length).toBe(2);
+  const [first, retry] = publications();
+  expect(first.body).toMatchObject({ direction: "buy", payment_walletconnect: true, usdt_amount: "1" });
+  expect(retry).toEqual(first);
+});
 
 test("seller signs in with EVER, connects their Ethereum wallet, and publishes, restores, and cancels an offer", async ({ page, isMobile }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });

@@ -259,6 +259,13 @@
     </div>
   </div>
   {#if sale}
+    {#if sale.paymentFee}
+      {@const fee = sale.paymentFee}
+      <p class="priceHint" data-testid="otc-offer-payment-total">
+        {say("Total including fees", "Сумма с комиссией")} {fee.basis} {sale.stablecoin}
+        ({say("service fee", "комиссия сервиса")} {fee.serviceFee} USDT{fee.connectionFee !== "0" ? ` + WalletConnect ${fee.connectionFee} USDT` : ""})
+      </p>
+    {/if}
     {#if sale.priceRounded}<p class="priceHint">{sale.roundingAsset === "EVER" ? say("The EVER amount is rounded down to 9 decimals. Review the exact amounts before publishing.", "Сумма EVER округлена вниз до 9 знаков. Проверьте точные суммы перед публикацией.") : say(`The total is rounded down to 6 ${sale.stablecoin} decimal places. Review the exact amount before publishing.`, `Общая сумма округлена вниз до 6 знаков ${sale.stablecoin}. Проверьте точную сумму перед публикацией.`)}</p>{/if}
     {#if sale.amountFloored}<p class="priceHint">{sale.amountFloored === "EVER" ? say("EVER has 9 decimals, so the extra digits you typed were dropped. Review the exact amount before publishing.", "У EVER 9 знаков после запятой, лишние введённые цифры отброшены. Проверьте точную сумму перед публикацией.") : say(`${sale.stablecoin} has 6 decimals, so the extra digits you typed were dropped. Review the exact amount before publishing.`, `У ${sale.stablecoin} 6 знаков после запятой, лишние введённые цифры отброшены. Проверьте точную сумму перед публикацией.`)}</p>{/if}
   {/if}

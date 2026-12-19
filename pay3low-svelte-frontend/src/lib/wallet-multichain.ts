@@ -150,7 +150,7 @@ function isAptosMainnet(network: Awaited<ReturnType<NonNullable<AptosProvider["n
 }
 
 export type ExtraWallet =
-  | { family: "solana"; address: string; provider: SolanaProvider }
+  | { family: "solana"; address: string; provider: SolanaProvider; walletConnect?: boolean }
   | { family: "sui"; address: string; wallet: SuiWallet; account: StandardAccount }
   | { family: "aptos"; address: string; provider: AptosProvider }
   | { family: "ton"; address: string; chainId: -239; ui: TonConnect };
@@ -437,7 +437,10 @@ let relayWallet: Extract<ExtraWallet, { family: "solana" }> | null = null;
 async function connectSolanaRelay(): Promise<ExtraWallet> {
   const projectId = env.PUBLIC_REOWN_PROJECT_ID?.trim();
   if (!projectId) throw new Error("PUBLIC_REOWN_PROJECT_ID is not configured");
-  if (relayWallet) return relayWallet;
+  if (relayWallet) {
+    rememberWallet("solana", "walletconnect");
+    return relayWallet;
+  }
   const [{ WalletConnectWalletAdapter }, { WalletAdapterNetwork }] = await Promise.all([
     import("@walletconnect/solana-adapter"), import("@solana/wallet-adapter-base"),
   ]);
@@ -457,12 +460,11 @@ async function connectSolanaRelay(): Promise<ExtraWallet> {
     signTransaction: transaction => adapter.signTransaction(transaction as import("@solana/web3.js").Transaction),
   };
   rememberWallet("solana", "walletconnect");
-  return relayWallet = { family: "solana", address: publicKey.toBase58(), provider };
+  return relayWallet = { family: "solana", walletConnect: true, address: publicKey.toBase58(), provider };
 }
 
 export async function connectExtraWallet(network: string, connectorId?: string): Promise<ExtraWallet> {
   if (network === "solana") {
-    if (!connectorId && relayWallet) return relayWallet;
     const choices = await extraWalletChoices(network);
     const remembered = rememberedWallet("solana");
     const selected = connectorId ?? (choices.length === 1

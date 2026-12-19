@@ -5,11 +5,11 @@
   import { wallets } from "$lib/wallet-session";
   import { requestWalletConnection } from "$lib/wallet-dialog";
   import { sameWalletAddress } from "$lib/wallet-amount";
-  import { isValidWalletAddress } from "$lib/wallet-address";
+  import { isValidWalletAddress, paymentUsesWalletConnect } from "$lib/wallet-address";
   import { walletFamily } from "$lib/wallet-execution";
 import { fetchMarketPrices } from "$lib/exchange";
 import { otcNetworkAllowed } from "$lib/otc/p2p";
-  import { saleRate, offerDecimal, offerTotal, offerEver, offerUnits, offerFloored, balanceUnits, offerShortfall, marketUsdtPerEver, marketUsdPerEver, walletNetworkBalance, MAX_OFFER_EVER_UNITS, MAX_OFFER_USDT_UNITS, type PublicOffer as Offer, type OfferHistoryPoint, type SaleTicketState, type Stablecoin } from "$lib/otc/public-offers";
+  import { p2pFeeSplit, saleRate, offerDecimal, offerTotal, offerEver, offerUnits, offerFloored, balanceUnits, offerShortfall, marketUsdtPerEver, marketUsdPerEver, walletNetworkBalance, MAX_OFFER_EVER_UNITS, MAX_OFFER_USDT_UNITS, type PublicOffer as Offer, type OfferHistoryPoint, type SaleTicketState, type Stablecoin } from "$lib/otc/public-offers";
   import { balanceInputValue, resolveWalletToken } from "$lib/token-catalog";
   import { readExtraTokenBalance } from "$lib/wallet-multichain";
   export let session: Session | null;
@@ -18,12 +18,14 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
   export let enabled = false;
   export let direction: Direction = "sell";
   export let posting = false;
+  export let connectionFeeUnits = "0";
   export let onPublished: (side: Direction) => void = () => {};
   let offers: Offer[] = [], mine: Offer[] = [], history: OfferHistoryPoint[] = [], error = "";
   let amountSource: "ever" | "usdt" = "ever";
   let stablecoin: Stablecoin = "USDT";
   let priceInput = "", priceMode = false, loadedDirection: Direction = "sell";
   let marketRate = "", marketUsdRate = "", marketPrice = true;
+  let savedWalletConnect = false;
   let everAmount = "", usdtAmount = "", savedAddress = "", key = "";
   let stablecoinNetwork = "ethereum";
   let stablecoinAssets: Array<{ asset: string; symbol: Stablecoin; network: string; asset_id: string }> = [];
@@ -43,6 +45,7 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
     try {
       const draft = JSON.parse(localStorage.getItem(draftKey) || "null");
       if (draft && (draft.direction || "sell") === direction && [draft.ever_amount, draft.usdt_amount, draft.usdt_address, draft.key].every(value => typeof value === "string")) {
+        savedWalletConnect = draft.payment_walletconnect === true;
         everAmount = draft.ever_amount; usdtAmount = draft.usdt_amount; savedAddress = draft.usdt_address; key = draft.key; priceMode = !!draft.price_mode; priceInput = typeof draft.price_input === "string" ? draft.price_input : ""; amountSource = draft.amount_source === "usdt" ? "usdt" : "ever";
         stablecoin = draft.stablecoin === "USDC" ? "USDC" : "USDT";
         const OTC_COMING_SOON = new Set(["avalanche-c", "polygon-pos", "aptos"]);
@@ -103,6 +106,8 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
   // An unresolved publication must retry the exact address associated with its key.
   $: connectedAddress = stablecoinFamily ? $wallets[stablecoinFamily]?.address ?? "" : "";
   $: receivingAddress = key ? savedAddress : connectedAddress;
+  $: paymentWalletConnect = direction === "buy" && (key ? savedWalletConnect : paymentUsesWalletConnect(stablecoinNetwork, $wallets));
+  $: paymentFee = direction === "buy" ? p2pFeeSplit(usdtAmount, paymentWalletConnect ? connectionFeeUnits : "0") : null;
   $: walletReady = isValidWalletAddress(stablecoinNetwork, receivingAddress);
   $: selectedNetworkBalance = walletNetworkBalance(balances, stablecoin, networkLabels[stablecoinNetwork] ?? stablecoinNetwork);
   let payerBalance = "", payerBalanceKey = "";
@@ -204,11 +209,14 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
       error = say("That network is no longer available. Select it again.", "Эта сеть больше недоступна. Выберите её снова.");
       return;
     }
-    const body = { direction, stablecoin, ever_amount: offerDecimal(everAmount,9)!, usdt_amount: offerDecimal(usdtAmount,6)!, usdt_address: receivingAddress.trim(), stablecoin_network: stablecoinNetwork, stablecoin_asset_id: selectedAsset?.asset_id };
+    const body = { direction, stablecoin, ever_amount: offerDecimal(everAmount,9)!, usdt_amount: offerDecimal(usdtAmount,6)!, usdt_address: receivingAddress.trim(), stablecoin_network: stablecoinNetwork, stablecoin_asset_id: selectedAsset?.asset_id,
+      ...(paymentWalletConnect ? { payment_walletconnect: true } : {}),
+    };
     const publicationKey = key || crypto.randomUUID();
     try {
       localStorage.setItem(draftKey, JSON.stringify({ ...body, key: publicationKey, price_mode: priceMode, price_input: priceInput, amount_source: amountSource, market_price: marketPrice }));
     } catch { error = say("Enable browser storage to publish and safely retry an offer.", "Разрешите хранение данных в браузере для безопасной публикации и повторной проверки."); return; }
+    savedWalletConnect = paymentWalletConnect;
     savedAddress = body.usdt_address;
     key = publicationKey;
     posting = true; error = "";
@@ -309,7 +317,7 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
     edited();
   }
   $: ticket = {
-    direction, stablecoin, price, priceRounded, roundingAsset, amountFloored, shortfall, fundedBalance, blockingReason, belowMinimum, everAmount, usdtAmount, walletReady, stablecoinNetwork, swapMinimum, swapFee, swapOptions, supportedStablecoinAssets: stablecoinAssets.map(({ symbol, network }) => ({ symbol, network })), seller, askingRate, valid,
+    direction, stablecoin, paymentFee, price, priceRounded, roundingAsset, amountFloored, shortfall, fundedBalance, blockingReason, belowMinimum, everAmount, usdtAmount, walletReady, stablecoinNetwork, swapMinimum, swapFee, swapOptions, supportedStablecoinAssets: stablecoinAssets.map(({ symbol, network }) => ({ symbol, network })), seller, askingRate, valid,
     marketPrice, marketRate, marketUsdRate, usdtApprox, everApprox, error,
     onPrice: changePrice,
     onEver: changeEver,

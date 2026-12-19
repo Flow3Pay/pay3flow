@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isTonAddress, isValidWalletAddress } from "../src/lib/wallet-address.ts";
+import { isTonAddress, isValidWalletAddress, paymentUsesWalletConnect } from "../src/lib/wallet-address.ts";
 
 test("OTC receiving addresses are validated per network", () => {
   const valid: Array<[string, string]> = [
@@ -38,4 +38,15 @@ test("TON accepts both the raw and the user-friendly form with a valid checksum"
   assert.equal(isTonAddress(`-1:${"b".repeat(63)}`), false);
   assert.equal(isTonAddress(`2:${"b".repeat(64)}`), false);
   assert.equal(isTonAddress("EQC4PWxCucg-jsDID6jHrvaEFQL0CY9N3Nq4jpLSBXanotqc"), false);
+});
+
+test("the payment network and verified account determine WalletConnect eligibility", () => {
+  const evm = { address: "0x" + "a".repeat(40), family: "evm", walletConnect: true };
+  const solana = { address: "GPcpfFvrycKRemZR4DHKAFVenxtoRhTVjJ5S4AxUjhBU", family: "solana" };
+  assert.equal(paymentUsesWalletConnect("ethereum", { evm }, evm.address.toUpperCase()), true);
+  assert.equal(paymentUsesWalletConnect("base", { evm }, "0x" + "b".repeat(40)), false);
+  assert.equal(paymentUsesWalletConnect("solana", { evm, solana }), false);
+  assert.equal(paymentUsesWalletConnect("solana", { solana: { ...solana, walletConnect: true } }), true);
+  assert.equal(paymentUsesWalletConnect("near", { evm }), false);
+  assert.equal(paymentUsesWalletConnect("ethereum", {}), false);
 });

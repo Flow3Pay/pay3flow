@@ -14,6 +14,7 @@ export interface PublicOffer {
   expires_at: string;
   terms: {
     direction?: Direction; stablecoin?: Stablecoin; ever_amount: string; usdt_amount: string; usdt_address: string;
+    fee_policy?: import("./p2p").P2pFeePolicy;
     stablecoin_network?: string; stablecoin_asset_id?: string | null;
     ethereum_chain_id?: number; usdt_contract?: string; stablecoin_contract?: string;
   };
@@ -37,6 +38,7 @@ export interface SaleTicketState {
   direction: Direction;
   stablecoin: Stablecoin;
   price: string;
+  paymentFee: ReturnType<typeof import("./offer-amount").p2pFeeSplit>;
   priceRounded: boolean;
   roundingAsset: "USDT" | "EVER" | null;
   amountFloored: "USDT" | "EVER" | null;
