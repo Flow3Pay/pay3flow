@@ -14,7 +14,7 @@ const custodyAddresses = {
   ton: "UQC4PWxCucg-jsDID6jHrvaEFQL0CY9N3Nq4jpLSBXanotqc",
 };
 
-type Fixture = { confirmation?: "direct" | "legacy"; takerEver: string | null; takerUsdt: string | null; acceptError?: string; offerDirection?: "sell" | "buy"; offerNetwork?: string; sessionEver?: boolean; sessionEthereum?: boolean; bookedNearSource?: boolean; custodyNetwork?: keyof typeof custodyAddresses };
+type Fixture = { receivingNetworks?: string[]; confirmation?: "direct" | "legacy"; takerEver: string | null; takerUsdt: string | null; acceptError?: string; offerDirection?: "sell" | "buy"; offerNetwork?: string; sessionEver?: boolean; sessionEthereum?: boolean; bookedNearSource?: boolean; custodyNetwork?: keyof typeof custodyAddresses };
 
 async function setup(page: Page, options: Fixture) {
   const session = {
@@ -99,7 +99,9 @@ async function setup(page: Page, options: Fixture) {
           { symbol: "USDT", network: "near", asset_id: `nep141:${nearToken}` },
         ],
       } : { assets: [] }),
-      buy_destination_assets: [
+      buy_destination_assets: options.receivingNetworks?.map(network => ({
+        symbol: "USDT", network, asset_id: "nep141:" + network + "-usdt",
+      })) ?? [
         { symbol: "USDT", network: "ethereum", asset_id: "nep141:eth-usdt" },
         { symbol: "USDT", network: "polygon-pos", asset_id: "nep141:pol-usdt" },
         { symbol: "USDT", network: "near", asset_id: `nep141:${nearToken}` },
@@ -334,7 +336,7 @@ test("a buy offer names the seller's actual stablecoin network and warns about t
   await expect(dialog.getByTestId("otc-accept-offer")).toBeDisabled();
 });
 
-test("the receiving network picker excludes TRON and keeps the verified EVM address", async ({ page }, testInfo) => {
+test("the receiving network picker excludes TRON and keeps the verified EVM address", async ({ page }) => {
   await setup(page, { takerEver: "500", takerUsdt: "500", offerDirection: "buy" });
   const dialog = await openOffer(page, "buy");
   const choices = dialog.getByTestId("otc-buy-destination-network");
@@ -347,7 +349,6 @@ test("the receiving network picker excludes TRON and keeps the verified EVM addr
   const address = dialog.getByTestId("otc-buy-destination-wallet-filled");
   await expect(address).toHaveText(eth);
   await expect(dialog.getByTestId("otc-accept-offer")).toBeEnabled();
-  await page.screenshot({ path: testInfo.outputPath("recipient.png"), animations: "disabled" });
   await choices.nth(1).click();
   await expect(choices.nth(1)).toHaveAttribute("aria-pressed", "true");
   await expect(address).toHaveText(eth);
@@ -423,3 +424,36 @@ async function mockNearWallet(page: Page) {
     `,
   }));
 }
+
+test("the original four receiving networks open the Solana picker and return the selected account", async ({ page }, testInfo) => {
+  await page.addInitScript(address => {
+    window.addEventListener("wallet-standard:app-ready", event => {
+      for (const name of ["Trust Wallet", "MetaMask"]) {
+        const account = { address, chains: ["solana:mainnet"] };
+        (event as CustomEvent).detail.register({
+          name, chains: account.chains, accounts: [],
+          features: { "standard:connect": { connect: async () => ({ accounts: [account] }) } },
+        });
+      }
+    });
+  }, custodyAddresses.solana);
+  const { calls } = await setup(page, {
+    takerEver: "500", takerUsdt: null, offerDirection: "buy",
+    receivingNetworks: ["ethereum", "near", "solana", "ton"],
+  });
+  const dialog = await openOffer(page, "buy");
+  await expect(dialog.getByTestId("otc-buy-destination-network")).toHaveText(["Ethereum", "NEAR", "Solana", "TON"]);
+  await expect(dialog.getByRole("textbox")).toHaveCount(0);
+  await dialog.getByTestId("otc-accept-offer").scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath("recipient.png"), animations: "disabled" });
+  await dialog.getByRole("button", { name: "Solana", exact: true }).click();
+  const picker = page.locator("#wallet-connections");
+  await expect(picker.getByRole("button", { name: "Connect with MetaMask" })).toBeVisible();
+  await picker.getByRole("button", { name: "Connect with Trust Wallet" }).click();
+  await expect(dialog.getByTestId("otc-buy-destination-wallet-filled")).toHaveText(custodyAddresses.solana);
+  await dialog.getByTestId("otc-accept-offer").click();
+  await expect(page.getByTestId("otc-p2p-deal-id")).toBeVisible();
+  expect(calls.find(call => call.path === "/offers/offer-foreign/accept")?.body).toEqual({
+    stablecoin_network: "solana", stablecoin_asset_id: "nep141:solana-usdt", stablecoin_address: custodyAddresses.solana,
+  });
+});

@@ -435,3 +435,70 @@ test("direct Trust Wallet adds and switches every EVM network without falling ba
   expect(await page.evaluate(() => localStorage.getItem("pay3flow.evm-connector"))).toBe("com.trustwallet.app");
   expect(await page.evaluate(() => (window as any).trustState.prompts)).toBe(0);
 });
+
+test("the TON Trust Wallet shortcut connects its injected mainnet bridge", async ({ page }) => {
+  await page.addInitScript(() => {
+    Reflect.set(window, "trustwallet", { tonconnect: { connect() {} } });
+  });
+  await page.route(/\/(?:@tonconnect_ui\.js|@tonconnect\/ui\/lib\/index\.mjs)(?:\?|$)/, route => route.fulfill({
+    contentType: "application/javascript",
+    body: `
+      export class TonConnectUI {
+        setConnectionNetwork() {}
+        onStatusChange(callback) { this.notify = callback; return () => {}; }
+        connector = { connect: ({ jsBridgeKey }) => {
+          if (jsBridgeKey !== "trustwallet") throw new Error("Wrong TON bridge");
+          this.account = { address: "0:" + "a".repeat(64), chain: "-239" };
+          this.connected = true;
+          this.notify({ account: this.account });
+        } };
+      }
+    `,
+  }));
+  await setup(page, "missing");
+  await page.getByRole("button", { name: "Connect TON wallet", exact: true }).click();
+  await page.getByRole("button", { name: "Connect with Trust Wallet", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Disconnect TON wallet", exact: true })).toBeVisible();
+});
+
+test("Solana WalletConnect hands off to the adapter and releases the session on disconnect", async ({ page }) => {
+  test.skip(!process.env.PUBLIC_REOWN_PROJECT_ID, "A configured Reown project enables the relay choice");
+  await page.route(/\/(?:@solana_wallet-adapter-base\.js|@solana\/wallet-adapter-base\/lib\/esm\/index\.js)(?:\?|$)/, route => route.fulfill({
+    contentType: "application/javascript", body: 'export const WalletAdapterNetwork = { Mainnet: "mainnet-beta" };',
+  }));
+  await page.route(/\/(?:@walletconnect_solana-adapter\.js|@walletconnect\/solana-adapter\/dist\/adapter\.js)(?:\?|$)/, route => route.fulfill({
+    contentType: "application/javascript",
+    body: `
+      export class WalletConnectWalletAdapter {
+        constructor({ network, options }) {
+          if (network !== "mainnet-beta" || !options.projectId) throw new Error("Missing Solana config");
+        }
+        on(event, handler) { if (event === "disconnect") this.closed = handler; }
+        async connect() {
+          await new Promise(resolve => {
+            const prompt = document.createElement("button");
+            prompt.textContent = "Approve Solana relay";
+            prompt.onclick = () => { prompt.remove(); resolve(); };
+            prompt.style.cssText = "position:fixed;top:50%;left:30%;z-index:5000";
+            document.body.append(prompt);
+          });
+          this.publicKey = { toBase58: () => "GPcpfFvrycKRemZR4DHKAFVenxtoRhTVjJ5S4AxUjhBU" };
+        }
+        async disconnect() { this.closed(); }
+      }
+    `,
+  }));
+  await setup(page, "missing");
+  await page.getByRole("button", { name: "Connect Solana wallet", exact: true }).click();
+  await page.getByRole("button", { name: "Connect with WalletConnect", exact: true }).click();
+  const approve = page.getByRole("button", { name: "Approve Solana relay" });
+  await expect(approve).toBeVisible();
+  await expect(page.locator(".walletBackdrop")).toBeHidden();
+  await approve.click();
+  const disconnect = page.getByRole("button", { name: "Disconnect Solana wallet", exact: true });
+  await expect(disconnect).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem("pay3flow.extra-wallet.solana"))).toBe("walletconnect");
+  await disconnect.click();
+  await expect(page.getByRole("button", { name: "Connect Solana wallet", exact: true })).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem("pay3flow.extra-wallet.solana"))).toBeNull();
+});
