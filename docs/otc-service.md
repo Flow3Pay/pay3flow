@@ -114,6 +114,13 @@ before offering a custody preference, rather than treating every connected
 wallet family as proof-capable or every proven address as an eligible receiving
 network.
 
+For cross-network temporary-wallet deals, acceptance checks a dry 1Click
+`EXACT_OUTPUT` quote before reserving the offer. The check uses the booked net,
+asset IDs, actual destination and temporary source wallet for refunds. A pair
+refusal returns HTTP 503 and leaves the offer open. A preview never authorizes
+a transfer or locks a price. After payment the worker requests a fresh quote
+and checks the amount and available balance before signing.
+
 The preference decides how a cross-network NEAR Intents payout is delivered.
 With it off or absent (the default), the Intents recipient is the payee address
 itself, no output temporary wallet is created, and the worker finishes the deal

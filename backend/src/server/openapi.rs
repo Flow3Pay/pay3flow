@@ -1344,8 +1344,8 @@ const OPERATIONS: &[Operation] = &[
     (
         "/api/otc/p2p/assets",
         "get",
-        "List executable OTC stablecoin routes",
-        "Return USDT/USDC routes available from the current token catalog and NEAR Intents provider; excludes TRON. Each paying asset lists its compatible destination_asset_ids. min_stablecoin_amount is the operator-configured min_usdt product floor; each asset includes effective_minimum and swap_minimums reports route technical floors. custody.readiness reports native balance thresholds and treasury readiness for configured EVM, NEAR, Solana, and TON networks. The worker funds only a deal wallet's native gas shortfall and persists the signed transfer before broadcast. On EVM the funding target covers the signed transfer's maximum gas cost. On TON the worker confirms the recipient's native credit through both indexers. A Solana replacement requires two finalized height and history checks against the stored expiry. The worker checks the deal wallet's token balance before payout and uses a fresh quote for an Intents deposit.",
+        "List candidate OTC stablecoin routes",
+        "Return USDT/USDC routes available from the current token catalog and NEAR Intents provider; excludes TRON. Each paying asset lists its compatible destination_asset_ids. min_stablecoin_amount is the operator-configured min_usdt product floor; each asset includes effective_minimum and swap_minimums reports route technical floors. custody.readiness reports native balance thresholds and treasury readiness for configured EVM, NEAR, Solana, and TON networks. The worker funds only a deal wallet's native gas shortfall and persists the signed transfer before broadcast. On EVM the funding target covers the signed transfer's maximum gas cost. On TON the worker confirms the recipient's native credit through both indexers. A Solana replacement requires two finalized height and history checks against the stored expiry. A catalog match does not guarantee a current quote. The worker checks the deal wallet's token balance before payout and uses a fresh quote for an Intents deposit. If 1Click declines the pair before signing, the worker retries after two minutes.",
         "Catalogs",
         false,
         false,
@@ -1363,7 +1363,7 @@ const OPERATIONS: &[Operation] = &[
         "/api/otc/offers/{id}/accept",
         "post",
         "Accept an OTC offer",
-        "Reserve an open offer and create a deal. A Buy offer requires a verified EVER wallet to send EVER. An explicit stablecoin_address is sufficient to receive stablecoin; non-Ethereum destinations also require stablecoin_asset_id. With no Ethereum receiving address, the taker's verified Ethereum address is the fallback. A Sell offer uses the offer's stablecoin receiving terms and accepts taker_ever as an EVER receiving address. The taker needs a verified Ethereum wallet when the booked payment source is EVM. For a non-EVM source, terms.usdt_payer may be null before transfer preparation.",
+        "Reserve an open offer and create a deal. A Buy offer requires a verified EVER wallet to send EVER. An explicit stablecoin_address is sufficient to receive stablecoin; non-Ethereum destinations also require stablecoin_asset_id. With no Ethereum receiving address, the taker's verified Ethereum address is the fallback. A Sell offer uses the offer's stablecoin receiving terms and accepts taker_ever as an EVER receiving address. The taker needs a verified Ethereum wallet when the booked payment source is EVM. For a non-EVM source, terms.usdt_payer may be null before transfer preparation. Cross-network temporary-wallet payments require a dry exact-output quote for the booked recipient and amount before the offer is reserved.",
         "OTC",
         true,
         true,
@@ -2018,6 +2018,12 @@ fn add_operation(paths: &mut Map<String, Value>, operation: Operation) {
         }
     });
 
+    if path == "/api/otc/offers/{id}/accept" && method == "post" {
+        operation["responses"]["503"] = json!({
+            "description": "Payment route unavailable. The offer remains open if the dry quote fails.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+        });
+    }
     if request_body {
         operation["requestBody"] = json!({
             "required": path != "/api/otc/offers/{id}/accept",

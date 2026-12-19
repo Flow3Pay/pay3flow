@@ -823,6 +823,11 @@ pub(crate) fn parse_near_quote_with_decimals(
     let expires_at = first_string(&raw, &["deadline", "expiresAt", "expires_at"])
         .and_then(|value| DateTime::parse_from_rfc3339(&value).ok())
         .map(|value| value.with_timezone(&Utc));
+    let deposit_address = raw
+        .get("depositAddress")
+        .or_else(|| raw.get("deposit_address"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
     Ok(NearQuote {
         quote_id: first_string(&raw, &["quoteId", "quote_id", "id"])
             .unwrap_or_else(|| Uuid::new_v4().to_string()),
@@ -838,12 +843,8 @@ pub(crate) fn parse_near_quote_with_decimals(
             .is_none_or(|status| {
                 status.eq_ignore_ascii_case("success") || status.eq_ignore_ascii_case("ok")
             })
-            && (dry || raw.get("depositAddress").is_some()),
-        deposit_address: raw
-            .get("depositAddress")
-            .or_else(|| raw.get("deposit_address"))
-            .and_then(Value::as_str)
-            .map(str::to_string),
+            && (dry || deposit_address.is_some()),
+        deposit_address,
         raw,
     })
 }

@@ -37,7 +37,7 @@ const EXPIRE_QUOTES: &str =
 /// Custody stalls and failed gas funding are terminal for the worker, so an
 /// operator must be paged; only live deals qualify, otherwise resolved trades
 /// would page forever.
-const STALLED_SETTLEMENTS: &str = "SELECT s.trade_id,s.state FROM otc_temp_settlements s JOIN otc_p2p_trades t ON t.id=s.trade_id WHERE s.state IN ('stalled','failed','intents_refunded') AND t.state IN ('delivery_pending','expired','cancelled') ORDER BY s.updated_at LIMIT 50";
+const STALLED_SETTLEMENTS: &str = "SELECT s.trade_id,CASE WHEN s.state='awaiting_payment' THEN 'intents_pair_unavailable' ELSE s.state END FROM otc_temp_settlements s JOIN otc_p2p_trades t ON t.id=s.trade_id WHERE (s.state IN ('stalled','failed','intents_refunded') OR (s.state='awaiting_payment' AND s.quote_attempts>=10)) AND t.state IN ('delivery_pending','expired','cancelled') ORDER BY s.updated_at LIMIT 50";
 const FAILED_GAS_FUNDING: &str = "SELECT g.trade_id,g.role,g.state FROM otc_temp_gas g JOIN otc_p2p_trades t ON t.id=g.trade_id WHERE (g.state='failed' OR (g.state='submitted' AND g.submitted_at<now()-interval '30 minutes')) AND t.state IN ('delivery_pending','expired','cancelled') ORDER BY g.updated_at LIMIT 50";
 
 pub(crate) async fn open_trades(client: &(impl GenericClient + Sync)) -> Result<i64> {
