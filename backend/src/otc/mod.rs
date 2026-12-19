@@ -26,6 +26,7 @@ mod model;
 mod multisig;
 mod operations;
 mod p2p;
+mod p2p_fee;
 mod protocol;
 mod public_offers;
 pub(crate) mod repo;

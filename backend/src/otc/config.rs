@@ -99,12 +99,12 @@ fn default_temp_gas_low_threshold() -> String {
 fn default_temp_gas_target() -> String {
     "0.005".into()
 }
-/// Flat per-deal connection supplement, in six-decimal USDT. Reown bills the
+/// WalletConnect payer supplement, in six-decimal USDT. Reown bills the
 /// project per monthly active user and RPC call rather than per transfer, so
 /// this is the operator's per-deal recovery amount, shown as a separate line
 /// in the frozen fee policy. Set `0` to disable it.
 fn default_connection_fee_usdt() -> String {
-    "0".into()
+    "0.50".into()
 }
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -125,7 +125,7 @@ pub(crate) struct Config {
     /// How much native token to buy per automatic top-up swap.
     #[serde(default = "default_temp_gas_target")]
     pub temp_gas_target: String,
-    /// Flat per-deal connection supplement in USDT, six decimals. Covers the
+    /// WalletConnect payer supplement in USDT, six decimals. Covers the
     /// Reown/WalletConnect project cost and is withheld with the service fee.
     #[serde(default = "default_connection_fee_usdt")]
     pub connection_fee_usdt: String,
@@ -509,7 +509,7 @@ impl Config {
         super::amount::units(&self.min_usdt, 6)
     }
 
-    /// Flat per-deal connection supplement in six-decimal USDT. `0` disables it.
+    /// WalletConnect payer supplement in six-decimal USDT. `0` disables it.
     pub(crate) fn connection_fee_units(&self) -> Result<u128> {
         super::amount::units_or_zero(&self.connection_fee_usdt, 6)
     }

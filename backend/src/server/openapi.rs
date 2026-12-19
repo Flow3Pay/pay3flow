@@ -345,7 +345,7 @@ fn components() -> Value {
                 },
                 "p2p_fee": {
                     "type": "object",
-                    "description": "Per-deal fee terms for public offers and temporary-wallet settlement. fee_units in a frozen deal equals the 3% service fee plus an optional operator supplement (default zero for every connector); the supplement recovers the Reown/WalletConnect project cost, which is billed per monthly active user and RPC rather than per transfer.",
+                    "description": "The stablecoin payer pays 3% plus the configured supplement only when booking payment through WalletConnect. The default WalletConnect supplement is 0.50 USDT. Direct and unspecified connections pay only 3%. Accepted amounts are frozen.",
                     "properties": {
                         "rate": { "type": "string", "example": "0.03" },
                         "payer": { "type": "string", "example": "stablecoin_sender" },
@@ -2106,6 +2106,7 @@ fn request_schema(path: &str, method: &str) -> Value {
             "usdt_amount":{"type":"string"},
             "usdt_address":{"type":"string","description":"Stablecoin paying address for a Buy offer or receiving address for a Sell offer, on stablecoin_network. The web ticket uses the connected wallet and reuses the saved address for an idempotent retry."},
             "stablecoin_network":{"type":"string","default":"ethereum"},
+            "payment_walletconnect":{"type":"boolean","default":false,"description":"Buy offer only. The stablecoin payer selected WalletConnect at publication and accepts its configured supplement."},
             "stablecoin_asset_id":{"type":"string","nullable":true}
         }});
     }
@@ -2114,6 +2115,7 @@ fn request_schema(path: &str, method: &str) -> Value {
             "stablecoin_network":{"type":"string","default":"ethereum"},
             "stablecoin_asset_id":{"type":"string","description":"Required when accepting a Buy offer on a non-Ethereum receiving network."},
             "stablecoin_address":{"type":"string","description":"The taker's receiving address. Required when accepting a Buy offer on a non-Ethereum receiving network."},
+            "payment_walletconnect":{"type":"boolean","default":false,"description":"Sell offer only. The stablecoin payer selected WalletConnect at acceptance and accepts its configured supplement."},
             "payment_source":{"type":"string","description":"Source asset for the taker of a Sell offer, written as SYMBOL@network."},
             "payment_source_asset_id":{"type":"string"},
             "taker_ever":{"type":"string","description":"EVER receiving address for the taker of a Sell offer."}

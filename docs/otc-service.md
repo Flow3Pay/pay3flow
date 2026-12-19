@@ -236,17 +236,24 @@ payouts. Same-network deals use the exact booked token.
 
 Each P2P deal accrues a service fee exactly once from the gross USDT
 leg (`otc_p2p_fees`; startup also applies `backend/migrations/otc_p2p_fees.sql`).
-The fee is the 3% service component plus a flat per-deal connection
-supplement (`OTC_CONNECTION_FEE_USDT`, default `0`). New offers for 1 USDT therefore require 1.03 USDT before any routing costs. An explicit nonzero setting applies to all connectors. The supplement recovers the
-Reown/WalletConnect project cost, which Reown bills per monthly active
-user and RPC rather than per transfer, so the platform passes a flat
-share of that bill to every deal. It is the platform's own fee, not a
-network cost owed to Reown by the end user. The `otc_p2p_fee_basis.sql` migration records whether the deal basis was USDT
-or USDC.
-The policy is frozen into the deal body at acceptance (version
-`p2p-3pct-usdt-v2`), so republishing the offer cannot change it; old
-policies without `connection_fee_units` are upgraded to the current
-amount when the offer is accepted. The stablecoin payment sends `gross - fee` to the seller; the
+The stablecoin payer pays 3%, rounded up to six decimals. Only a payer
+booking WalletConnect adds the operator's `OTC_CONNECTION_FEE_USDT`
+supplement (default `0.50`, set `0` to disable). For a permitted 1 USDT order
+the gross is 1.03 USDT with a direct wallet and 1.53 USDT with WalletConnect
+at this rate, before any provider costs. USDC counts at 1:1 for the USDT fee.
+
+The payer declares `payment_walletconnect: true` on publication of a Buy
+offer or acceptance of a Sell offer. This is a client declaration of the
+connection used at booking. A blockchain signature cannot prove the transport.
+The server computes all amounts. The other party's connector, a Reown project
+ID, missing declarations and old open offers with an unmarked blanket fee
+cannot add a supplement. The maker's explicit Buy rate survives later
+configuration changes. Acceptance freezes the policy (`p2p-3pct-usdt-v2`).
+Reconnecting or retrying never reprices an existing deal. For an unpaid
+legacy deal with a fixed supplement, check its terms and cancel and rebook
+if still eligible. Never send less than a prepared instruction requires.
+
+The stablecoin payment sends `gross - fee` to the seller; the
 fee payer separately authorizes an exact USDT transfer to the configured
 recipient. The fee is not a network cost. It is recorded as `accrued` only after
 payment verification, and the EVER payout remains blocked until fee collection

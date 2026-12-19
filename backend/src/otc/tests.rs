@@ -1564,6 +1564,7 @@ fn draft(direction: Direction, usdt_address: &str) -> super::public_offers::Publ
         usdt_address: usdt_address.into(),
         stablecoin_network: "ethereum".into(),
         stablecoin_asset_id: None,
+        payment_walletconnect: false,
     }
 }
 
