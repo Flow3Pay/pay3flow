@@ -1555,6 +1555,72 @@ async fn p2p_fixture() -> (Service, tokio::task::JoinHandle<()>, String, String)
     (service, task, owner, taker)
 }
 
+#[tokio::test]
+#[ignore = "requires OTC_TEST_DATABASE_URL"]
+async fn solana_proof_commits_avatar_and_preserves_identity_across_restart() {
+    use super::wallet::{hex, ChallengeRequest, ProofRequest, WalletProofData};
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use ed25519_dalek::{Signer, SigningKey};
+
+    let (service, task, actor, _) = p2p_fixture().await;
+    let client = service.pool.get().await.unwrap();
+    let session = Uuid::new_v4();
+    super::repo::login::insert_plain_session(
+        &client,
+        &session,
+        &actor,
+        "fixture",
+        &(Utc::now() + Duration::minutes(5)),
+    )
+    .await
+    .unwrap();
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let public = key.verifying_key().to_bytes();
+    let address = bs58::encode(public).into_string();
+    let challenge = service
+        .challenge(
+            session,
+            &actor,
+            ChallengeRequest {
+                chain: "solana".into(),
+                address: address.clone(),
+            },
+        )
+        .await
+        .unwrap();
+    let message = challenge["message"].as_str().unwrap().as_bytes();
+    let proof = ProofRequest {
+        challenge_id: challenge["id"].as_str().unwrap().parse().unwrap(),
+        signature: hex(&key.sign(message).to_bytes()),
+        public_key: Some(hex(&public)),
+        proof: Some(WalletProofData::Solana {
+            signed_message: STANDARD.encode(message),
+        }),
+    };
+    let result = service.prove(session, &actor, proof).await.unwrap();
+    assert_eq!(
+        result,
+        json!({"chain":"solana","address":address,"verified":true})
+    );
+    assert!(super::repo::avatar::avatar_for(&client, "solana", &address)
+        .await
+        .unwrap()
+        .is_some());
+
+    crate::db::apply_schema(&service.pool).await.unwrap();
+    let rows = client
+        .query(
+            "SELECT address FROM otc_login_wallets WHERE actor=$1 AND chain='solana'",
+            &[&actor],
+        )
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].get::<_, String>(0), address);
+    drop(client);
+    cleanup(service, task).await;
+}
+
 fn draft(direction: Direction, usdt_address: &str) -> super::public_offers::PublicOfferDraft {
     super::public_offers::PublicOfferDraft {
         direction,

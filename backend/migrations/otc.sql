@@ -123,8 +123,11 @@ CREATE TABLE IF NOT EXISTS otc_login_wallets (
  actor TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
  PRIMARY KEY(chain,address)
 );
+-- Only the original two networks need the legacy case-insensitive backfill.
+-- Multichain proofs already bind their canonical (potentially case-sensitive) address.
 INSERT INTO otc_login_wallets(chain,address,actor)
  SELECT chain,lower(address),min(actor) FROM otc_wallets
+ WHERE chain IN ('ethereum','everscale')
  GROUP BY chain,lower(address) HAVING count(DISTINCT actor)=1
  ON CONFLICT DO NOTHING;
 CREATE TABLE IF NOT EXISTS otc_login_challenges (

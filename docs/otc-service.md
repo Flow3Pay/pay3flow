@@ -148,6 +148,13 @@ address is attached to the account:
   recognized standard wallet version and public key. Custom wallet contracts
   or non-default wallet IDs are not accepted.
 
+A successful ownership proof records the wallet and its avatar in one
+transaction. Startup applies `otc_wallet_chain_checks.sql` after the P2P UI
+schema to align the avatar, inventory and login challenge checks with the
+custody migration. Existing rows are preserved. This does not enable new
+sign-in methods or inventory observers. Solana addresses retain their case
+when binding wallets and when replaying the schema.
+
 The frontend exposes proof-capable networks from `wallet_proof_chains` and
 lets a verified connected wallet read/update its preference. Missing
 preference is non-custodial. The saved setting is for subsequent accepted
