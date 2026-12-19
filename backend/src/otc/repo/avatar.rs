@@ -12,14 +12,16 @@ const SET_AVATAR: &str =
              avatar=EXCLUDED.avatar,updated_at=now()";
 const ACTOR_WALLETS: &str =
     "SELECT DISTINCT chain,address FROM otc_wallets WHERE actor=$1 ORDER BY chain,address";
-// SQL callers store proven wallet addresses lowercase. Compare case-insensitively
-// so a checksummed EVM address still finds the row written at sign-in.
+// Only legacy wallets need case folding. Proofs supply canonical addresses
+// for the other chains, including case-sensitive Solana and TRON keys.
 const ACTOR_AVATARS: &str = "SELECT w.chain,w.address,a.avatar FROM otc_wallets w \
-             JOIN otc_avatars a ON a.chain=w.chain AND lower(a.address)=lower(w.address) WHERE w.actor=$1";
+             JOIN otc_avatars a ON a.chain=w.chain AND a.address=\
+             CASE WHEN w.chain IN ('ethereum','everscale') THEN lower(w.address) ELSE w.address END \
+             WHERE w.actor=$1";
 const AVATARS_FOR: &str =
     "SELECT address,avatar FROM otc_avatars WHERE chain=$1 AND address = ANY($2)";
-const AVATAR_FOR: &str =
-    "SELECT avatar FROM otc_avatars WHERE chain=$1 AND lower(address)=lower($2)";
+const AVATAR_FOR: &str = "SELECT avatar FROM otc_avatars WHERE chain=$1 AND address=\
+     CASE WHEN $1 IN ('ethereum','everscale') THEN lower($2) ELSE $2 END";
 
 /// Record a login-proven wallet. Existing custom avatars are deliberately kept:
 /// re-proving ownership is not a request to reset the chosen image.
@@ -93,7 +95,10 @@ pub(crate) async fn set_avatar(
     address: &str,
     avatar: &str,
 ) -> Result<()> {
-    let address = address.trim().to_ascii_lowercase();
+    let address = match chain {
+        "ethereum" | "everscale" => address.trim().to_ascii_lowercase(),
+        _ => address.trim().to_string(),
+    };
     client
         .execute(SET_AVATAR, &[&chain, &address, &avatar])
         .await?;

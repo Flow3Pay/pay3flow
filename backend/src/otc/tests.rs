@@ -1602,10 +1602,27 @@ async fn solana_proof_commits_avatar_and_preserves_identity_across_restart() {
         result,
         json!({"chain":"solana","address":address,"verified":true})
     );
-    assert!(super::repo::avatar::avatar_for(&client, "solana", &address)
+    assert_eq!(
+        super::repo::avatar::avatar_for(&client, "solana", &address)
+            .await
+            .unwrap(),
+        Some(super::avatar::identicon(&address))
+    );
+    let custom = super::avatar::identicon("custom");
+    service.set_avatar(&actor, &custom).await.unwrap();
+    let avatars = super::repo::avatar::actor_avatars(&client, &actor)
         .await
-        .unwrap()
-        .is_some());
+        .unwrap();
+    assert_eq!(
+        avatars.get(&("solana".into(), address.clone())),
+        Some(&custom)
+    );
+    assert!(
+        super::repo::avatar::avatar_for(&client, "solana", &address.to_ascii_lowercase())
+            .await
+            .unwrap()
+            .is_none()
+    );
 
     crate::db::apply_schema(&service.pool).await.unwrap();
     let rows = client
