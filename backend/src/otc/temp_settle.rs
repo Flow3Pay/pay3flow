@@ -835,10 +835,41 @@ impl Service {
             ));
         }
         let source_units = amount::units(&quote.input.value, 6)?;
-        if source_units == 0 || source_units > gross {
+        let source_chain = TokenChain::parse(&row.chain);
+        if source_units == 0 {
             return Err(super::error::Error::Conflict(
-                "the cross-network route costs exceed the withheld service fee".into(),
+                "the cross-network quote has no source amount".into(),
             ));
+        }
+        if source_units > gross {
+            // The deal fee can be smaller than the fixed route cost on small
+            // deals. A recycled temporary wallet may still hold enough to fund
+            // the route; never sign more than the wallet actually holds.
+            let balance = if let Some(chain) = source_chain {
+                let rpcs = self
+                    .cfg
+                    .p2p_chain_endpoints(chain.id())
+                    .ok_or_else(|| invalid("temporary-wallet RPC endpoints are not configured"))?;
+                let token = token_contract(&row.body)?;
+                self.token_custody_balance(chain, rpcs, &row.address, token)
+                    .await?
+            } else {
+                let net = self.temp_net(&row.chain, &row.body)?;
+                self.erc20_balance_of(&net, &row.address, &json!("latest"))
+                    .await?
+            };
+            if source_units > balance {
+                return Err(super::error::Error::Conflict(
+                    "the cross-network route costs exceed the withheld service fee".into(),
+                ));
+            }
+            tracing::info!(
+                trade = %row.trade_id,
+                source_units,
+                gross,
+                balance,
+                "otc.temp.intents_route_cost_covered_by_wallet_balance"
+            );
         }
         let deposit = quote
             .deposit_address
@@ -847,7 +878,6 @@ impl Service {
             .ok_or(super::error::Error::RouteUnavailable)?;
         let memo = crate::route_engine::first_string(&quote.raw, &["depositMemo", "deposit_memo"]);
         let token = temp_token(&row.body)?;
-        let source_chain = TokenChain::parse(&row.chain);
         let (reference, signed) = if let Some(chain) = source_chain {
             let rpcs = self
                 .cfg
