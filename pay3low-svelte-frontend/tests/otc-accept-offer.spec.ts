@@ -14,7 +14,7 @@ const custodyAddresses = {
   ton: "UQC4PWxCucg-jsDID6jHrvaEFQL0CY9N3Nq4jpLSBXanotqc",
 };
 
-type Fixture = { takerEver: string | null; takerUsdt: string | null; acceptError?: string; offerDirection?: "sell" | "buy"; offerNetwork?: string; sessionEver?: boolean; sessionEthereum?: boolean; bookedNearSource?: boolean; custodyNetwork?: keyof typeof custodyAddresses };
+type Fixture = { receivingNetworks?: string[]; confirmation?: "direct" | "legacy"; takerEver: string | null; takerUsdt: string | null; acceptError?: string; offerDirection?: "sell" | "buy"; offerNetwork?: string; sessionEver?: boolean; sessionEthereum?: boolean; bookedNearSource?: boolean; custodyNetwork?: keyof typeof custodyAddresses };
 
 async function setup(page: Page, options: Fixture) {
   const session = {
@@ -31,7 +31,7 @@ async function setup(page: Page, options: Fixture) {
     id: "offer-foreign", seller_ever: sellerEver, seller_avatar: "", state: "open",
     created_at: new Date().toISOString(), expires_at: "2099-01-01T00:00:00Z",
     terms: {
-      direction: options.offerDirection ?? "sell", stablecoin: "USDT", ever_amount: "100", usdt_amount: "10",
+      direction: options.offerDirection ?? "sell", stablecoin: "USDT", ever_amount: options.confirmation ? "10" : "100", usdt_amount: options.confirmation ? "1" : "10",
       usdt_address: options.bookedNearSource ? nearPayer : sellerEth,
       stablecoin_network: options.bookedNearSource ? "near" : options.offerNetwork ?? "ethereum",
       stablecoin_asset_id: options.bookedNearSource ? `nep141:${nearToken}` : undefined,
@@ -41,10 +41,16 @@ async function setup(page: Page, options: Fixture) {
   const deals: any[] = options.custodyNetwork ? [{
     id: "deal-1", offer_id: offer.id, state: "payment_pending", role: options.offerDirection === "buy" ? "owner" : "taker", counterparty: offer.seller_ever,
     my_leg: "payment", counterparty_leg: "payout", my_ever: ever, counterparty_ever: sellerEver,
-    my_confirmed: true, counterparty_confirmed: true, owner_confirmed: true, taker_confirmed: true, attempts: [],
+    my_confirmed: !options.confirmation, counterparty_confirmed: true, owner_confirmed: true, taker_confirmed: !options.confirmation, attempts: [],
+    fee_policy: options.confirmation ? {
+      precision: 6, net_units: "1000000", service_fee_units: "30000",
+      connection_fee_units: options.confirmation === "direct" ? "0" : "500000",
+      fee_units: options.confirmation === "direct" ? "30000" : "530000",
+      gross_units: options.confirmation === "direct" ? "1030000" : "1530000",
+    } : undefined,
     terms: {
       ...offer.terms, stablecoin_asset_id: `nep141:${offer.terms.stablecoin_network}-usdt`,
-      usdt_payer: eth, usdt_payee: options.offerNetwork === "near" ? "recipient.near" : sellerEth,
+      usdt_payer: eth, usdt_payee: options.confirmation ? custodyAddresses.solana : options.offerNetwork === "near" ? "recipient.near" : sellerEth,
       ever_payer: sellerEver, ever_payee: ever,
       payer_network: options.custodyNetwork,
       temp_wallet: { chain: options.custodyNetwork, role: "usd_in", address: custodyAddresses[options.custodyNetwork] },
@@ -66,7 +72,7 @@ async function setup(page: Page, options: Fixture) {
     let response: any = [], status = 200;
     if (path === "/config") response = {
       enabled: false, available: false, public_offers_available: true, public_offer_directions: ["buy", "sell"],
-      p2p_available: true, wallet_login_available: true, wallet_login_chains: ["everscale", "ethereum"],
+      p2p_available: true, p2p_fee: { connection_fee_units: "500000" }, wallet_login_available: true, wallet_login_chains: ["everscale", "ethereum"],
       demo: false, desk: "", desk_name: "", ever_resource: "", usdt_resource: "", ethereum_chain_id: 1,
     };
     else if (path === "/session" || path === "/session/proof") response = session;
@@ -93,7 +99,9 @@ async function setup(page: Page, options: Fixture) {
           { symbol: "USDT", network: "near", asset_id: `nep141:${nearToken}` },
         ],
       } : { assets: [] }),
-      buy_destination_assets: [
+      buy_destination_assets: options.receivingNetworks?.map(network => ({
+        symbol: "USDT", network, asset_id: "nep141:" + network + "-usdt",
+      })) ?? [
         { symbol: "USDT", network: "ethereum", asset_id: "nep141:eth-usdt" },
         { symbol: "USDT", network: "polygon-pos", asset_id: "nep141:pol-usdt" },
         { symbol: "USDT", network: "near", asset_id: `nep141:${nearToken}` },
@@ -161,13 +169,14 @@ async function openOffer(page: Page, direction: "buy" | "sell" = "sell") {
   return dialog;
 }
 
-test("a taker without USDT is warned before accepting and cannot book an unpayable deal", async ({ page }) => {
+test("a taker without USDT is warned before accepting and cannot book an unpayable deal", async ({ page }, testInfo) => {
   await setup(page, { takerEver: "2", takerUsdt: "0" });
   const dialog = await openOffer(page);
   await expect(dialog.locator(".addressRow").nth(1)).toContainText("USDT receiving wallet · Ethereum");
   const warning = dialog.getByTestId("otc-accept-shortfall");
   await expect(warning).toContainText("Not enough USDT");
   await expect(warning).toContainText("0 USDT available on Ethereum");
+  await page.screenshot({ path: testInfo.outputPath("fee-preview.png"), animations: "disabled" });
   await expect(warning).toContainText("10.3 USDT needed");
   await expect(dialog.getByTestId("otc-accept-offer")).toBeDisabled();
 });
@@ -194,6 +203,36 @@ for (const [network, label] of [["near", "NEAR"], ["solana", "Solana"], ["ton", 
   });
 }
 
+test("only the payer using WalletConnect opts into the configured supplement", async ({ page }) => {
+  const { calls } = await setup(page, { takerEver: "2", takerUsdt: "500" });
+  const dialog = await openOffer(page);
+  await expect(dialog.locator(".feeSummary")).toContainText("Total including fees 10.3 USDT");
+  await page.evaluate(async address => {
+    const path = "/src/lib/wallet-session.ts";
+    const { wallets } = await import(path);
+    wallets.set({ evm: { family: "evm", address, chainId: 1, walletConnect: true } });
+  }, eth);
+  await expect(dialog.locator(".feeSummary")).toContainText("WalletConnect 0.5 USDT");
+  await expect(dialog.locator(".feeSummary")).toContainText("Total including fees 10.8 USDT");
+  await dialog.getByTestId("otc-accept-offer").click();
+  await expect(page.getByTestId("otc-p2p-deal-id")).toBeVisible();
+  expect(calls.find(call => call.path === "/offers/offer-foreign/accept")?.body).toEqual({ taker_ever: ever, payment_walletconnect: true });
+});
+
+for (const confirmation of ["direct", "legacy"] as const) {
+  test(`the ${confirmation} custody deal explains its booked fees before confirmation`, async ({ page }, testInfo) => {
+    await setup(page, { takerEver: "2", takerUsdt: "500", custodyNetwork: "solana", offerNetwork: "solana", confirmation });
+    const modal = page.getByTestId("otc-p2p-modal");
+    await expect(modal.locator(".token.usdt b")).toHaveText(confirmation === "direct" ? "1.03" : "1.53");
+    const fee = modal.getByTestId("otc-p2p-fee");
+    await expect(fee).toContainText("service fee 0.03 USDT");
+    if (confirmation === "legacy") await expect(fee).toContainText("connection fee 0.5 USDT");
+    else await expect(fee).not.toContainText("connection fee");
+    await expect(fee.getByRole("button")).toHaveCount(0);
+    await page.screenshot({ path: testInfo.outputPath(confirmation + "-fee.png"), animations: "disabled" });
+  });
+}
+
 test("a direct NEAR payment lets a disconnected payer use and dismiss the wallet selector", async ({ page }, testInfo) => {
   const { calls } = await setup(page, { takerEver: "2", takerUsdt: "500", custodyNetwork: "near", offerNetwork: "near" });
   const modal = page.getByTestId("otc-p2p-modal");
@@ -202,6 +241,7 @@ test("a direct NEAR payment lets a disconnected payer use and dismiss the wallet
 
   const selector = page.locator("#near-wallet-selector-modal .nws-modal-wrapper.open");
   await expect(selector).toBeVisible({ timeout: 15_000 });
+  await expect(modal).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("near-wallet-selector.png"), animations: "disabled" });
   await selector.locator(".close-button").click({ timeout: 5_000 });
   await expect(selector).toHaveCount(0);
@@ -211,33 +251,24 @@ test("a direct NEAR payment lets a disconnected payer use and dismiss the wallet
   expect(calls.filter(call => call.path === "/p2p/trades/deal-1/prepare")).toHaveLength(0);
 });
 
-test("one direct NEAR payment click prepares the deposit, signs once and submits its reference", async ({ page }) => {
+test("one direct NEAR payment click prepares the deposit, signs once and submits its reference", async ({ page }, testInfo) => {
   await page.addInitScript(() => { Reflect.set(window, "nearPaymentSignatures", 0); });
-  await page.route(/\/node_modules\/\.vite\/deps\/@near-wallet-selector_core\.js(?:\?|$)/, route => route.fulfill({
-    contentType: "application/javascript",
-    body: `
-      export async function setupWalletSelector() {
-        return {
-          store: {
-            getState: () => ({ accounts: [{ active: true, accountId: ${JSON.stringify(nearPayer)} }] }),
-            observable: { subscribe: () => ({ unsubscribe() {} }) },
-          },
-          wallet: async () => ({
-            signAndSendTransaction: async () => {
-              window.nearPaymentSignatures += 1;
-              return { transaction: { hash: ${JSON.stringify(nearHash)} } };
-            },
-          }),
-        };
-      }
-    `,
-  }));
+  await mockNearWallet(page);
   await page.route("https://rpc.mainnet.near.org/", route => route.fulfill({
     json: { result: { result: [...new TextEncoder().encode('{"total":"1000000000000000000000","available":"0"}')] } },
   }));
   const { calls } = await setup(page, { takerEver: "2", takerUsdt: "500", custodyNetwork: "near", offerNetwork: "near" });
   const modal = page.getByTestId("otc-p2p-modal");
   await modal.getByRole("button", { name: "Send directly", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => typeof Reflect.get(window, "finishSigning"))).toBe("function");
+  await expect(modal).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("order-signing.png"), animations: "disabled" });
+  await modal.getByRole("button", { name: "Close window", exact: true }).click();
+  await page.getByRole("tab", { name: /^My orders/ }).click();
+  await page.getByTestId("otc-open-active-deal").click();
+  await expect(modal).toBeVisible();
+  await expect(modal.getByTestId("otc-p2p-confirm")).toBeDisabled();
+  await page.evaluate(() => Reflect.get(window, "finishSigning")());
   await expect.poll(() => calls.filter(call => call.path === "/p2p/attempts/near-payment/reference").map(call => call.body))
     .toEqual([{ reference: nearHash }]);
   expect(calls.filter(call => call.path === "/p2p/trades/deal-1/prepare").map(call => call.body))
@@ -247,7 +278,9 @@ test("one direct NEAR payment click prepares the deposit, signs once and submits
 });
 
 test("an Ethereum payer can fund a deal with a NEAR recipient using only MetaMask", async ({ page }) => {
-  await page.addInitScript(({ address, hash }) => {
+  await page.addInitScript(({ address, hash, reown }) => {
+    // With Reown enabled, resume the direct browser wallet chosen earlier.
+    if (reown) localStorage.setItem("pay3flow.evm-connector", "pay3flow-injected");
     const transactions: object[] = [];
     Reflect.set(window, "ethPaymentTransactions", transactions);
     Reflect.set(window, "ethereum", {
@@ -266,7 +299,7 @@ test("an Ethereum payer can fund a deal with a NEAR recipient using only MetaMas
         }
       },
     });
-  }, { address: eth, hash: ethHash });
+  }, { address: eth, hash: ethHash, reown: !!process.env.PUBLIC_REOWN_PROJECT_ID?.trim() });
   const { calls } = await setup(page, {
     takerEver: null, takerUsdt: "500", custodyNetwork: "ethereum", offerNetwork: "near",
     offerDirection: "buy", sessionEver: false,
@@ -314,22 +347,24 @@ test("the receiving network picker excludes TRON and keeps the verified EVM addr
   await expect(choices.nth(1)).toHaveText("Polygon");
   await expect(choices.nth(0)).toHaveAttribute("aria-pressed", "true");
   expect(await choices.nth(0).locator("img").getAttribute("src")).toContain("eth");
-  const address = dialog.getByTestId("otc-buy-destination-address");
-  await expect(address).toHaveValue(eth);
+  await expect(dialog.getByTestId("otc-buy-destination-address")).toHaveCount(0);
+  const address = dialog.getByTestId("otc-buy-destination-wallet-filled");
+  await expect(address).toHaveText(eth);
   await expect(dialog.getByTestId("otc-accept-offer")).toBeEnabled();
   await choices.nth(1).click();
   await expect(choices.nth(1)).toHaveAttribute("aria-pressed", "true");
-  await expect(address).toHaveValue(eth);
+  await expect(address).toHaveText(eth);
   await expect(choices.getByText("TRON")).toHaveCount(0);
 });
 
 test("an EVER payer accepts a buy offer with a NEAR receiving address and only an EVER session", async ({ page }) => {
+  await mockNearWallet(page);
   const { calls } = await setup(page, {
     takerEver: "500", takerUsdt: null, offerDirection: "buy", sessionEthereum: false,
   });
   const dialog = await openOffer(page, "buy");
   await dialog.getByRole("button", { name: "NEAR", exact: true }).click();
-  await dialog.getByTestId("otc-buy-destination-address").fill(nearPayer);
+  await expect(dialog.getByTestId("otc-buy-destination-wallet-filled")).toHaveText(nearPayer);
   await dialog.getByTestId("otc-accept-offer").click();
   await expect(page.getByTestId("otc-p2p-deal-id")).toBeVisible();
   expect(calls.find(call => call.path === "/offers/offer-foreign/accept")?.body).toEqual({
@@ -342,6 +377,7 @@ test("an EVER payer accepts a buy offer with a NEAR receiving address and only a
 });
 
 test("a buy offer shows only destinations available from its booked stablecoin source", async ({ page }) => {
+  await mockNearWallet(page);
   const { calls } = await setup(page, {
     takerEver: "500", takerUsdt: null, offerDirection: "buy", bookedNearSource: true,
   });
@@ -350,7 +386,8 @@ test("a buy offer shows only destinations available from its booked stablecoin s
   await expect(networks).toHaveCount(1);
   await expect(networks.first()).toHaveText("NEAR");
   await expect(networks.first()).toHaveAttribute("aria-pressed", "true");
-  await dialog.getByTestId("otc-buy-destination-address").fill("taker.near");
+  await networks.first().click();
+  await expect(dialog.getByTestId("otc-buy-destination-wallet-filled")).toHaveText(nearPayer);
   await dialog.getByTestId("otc-accept-offer").click();
   await expect(page.getByTestId("otc-p2p-deal-id")).toBeVisible();
   expect(calls.find(call => call.path === "/offers/offer-foreign/accept")?.body).toMatchObject({
@@ -365,4 +402,60 @@ test("a rejected acceptance reports why instead of closing silently", async ({ p
   await dialog.getByTestId("otc-accept-offer").click();
   await expect(page.getByTestId("otc-error")).toHaveText("offer is no longer open");
   await expect(page.getByTestId("otc-p2p-deal-id")).toHaveCount(0);
+});
+
+async function mockNearWallet(page: Page) {
+  await page.route(/\/node_modules\/\.vite\/deps\/@near-wallet-selector_core\.js(?:\?|$)/, route => route.fulfill({
+    contentType: "application/javascript",
+    body: `
+      export async function setupWalletSelector() {
+        return {
+          store: {
+            getState: () => ({ accounts: [{ active: true, accountId: ${JSON.stringify(nearPayer)} }] }),
+            observable: { subscribe: () => ({ unsubscribe() {} }) },
+          },
+          wallet: async () => ({
+            signAndSendTransaction: async () => {
+              window.nearPaymentSignatures += 1;
+              await new Promise(resolve => { window.finishSigning = resolve; });
+              return { transaction: { hash: ${JSON.stringify(nearHash)} } };
+            },
+          }),
+        };
+      }
+    `,
+  }));
+}
+
+test("the original four receiving networks open the Solana picker and return the selected account", async ({ page }, testInfo) => {
+  await page.addInitScript(address => {
+    window.addEventListener("wallet-standard:app-ready", event => {
+      for (const name of ["Trust Wallet", "MetaMask"]) {
+        const account = { address, chains: ["solana:mainnet"] };
+        (event as CustomEvent).detail.register({
+          name, chains: account.chains, accounts: [],
+          features: { "standard:connect": { connect: async () => ({ accounts: [account] }) } },
+        });
+      }
+    });
+  }, custodyAddresses.solana);
+  const { calls } = await setup(page, {
+    takerEver: "500", takerUsdt: null, offerDirection: "buy",
+    receivingNetworks: ["ethereum", "near", "solana", "ton"],
+  });
+  const dialog = await openOffer(page, "buy");
+  await expect(dialog.getByTestId("otc-buy-destination-network")).toHaveText(["Ethereum", "NEAR", "Solana", "TON"]);
+  await expect(dialog.getByRole("textbox")).toHaveCount(0);
+  await dialog.getByTestId("otc-accept-offer").scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath("recipient.png"), animations: "disabled" });
+  await dialog.getByRole("button", { name: "Solana", exact: true }).click();
+  const picker = page.locator("#wallet-connections");
+  await expect(picker.getByRole("button", { name: "Connect with MetaMask" })).toBeVisible();
+  await picker.getByRole("button", { name: "Connect with Trust Wallet" }).click();
+  await expect(dialog.getByTestId("otc-buy-destination-wallet-filled")).toHaveText(custodyAddresses.solana);
+  await dialog.getByTestId("otc-accept-offer").click();
+  await expect(page.getByTestId("otc-p2p-deal-id")).toBeVisible();
+  expect(calls.find(call => call.path === "/offers/offer-foreign/accept")?.body).toEqual({
+    stablecoin_network: "solana", stablecoin_asset_id: "nep141:solana-usdt", stablecoin_address: custodyAddresses.solana,
+  });
 });

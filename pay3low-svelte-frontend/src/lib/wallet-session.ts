@@ -33,7 +33,7 @@ async function retain(wallet: ConnectedWallet, generation: number) {
     if (generations.get(family) !== generation) return;
     const current = get(wallets)[family];
     if (current && value && sameWalletAddress(family, current.address, value.address)
-      && (current.family !== "evm" || (value.family === "evm" && current.chainId === value.chainId))
+      && (current.family !== "evm" || (value.family === "evm" && current.chainId === value.chainId && current.walletConnect === value.walletConnect))
       && (current.family !== "everscale" || (value.family === "everscale" && current.networkId === value.networkId))) return;
     wallets.update(state => {
       const next = { ...state };
@@ -56,6 +56,7 @@ export async function connectWallet(network: string, connectorId?: string): Prom
     throw new Error("Another wallet connection is in progress. Finish it and try again.");
   }
   const generation = (generations.get(family) ?? 0) + 1;
+  const previousGeneration = generations.get(family);
   generations.set(family, generation);
   const promise = (async () => {
     const wallet = await withConnectTimeout(connectForNetwork(network, connectorId));
@@ -64,7 +65,14 @@ export async function connectWallet(network: string, connectorId?: string): Prom
     return wallet;
   })();
   pending.set(family, { network, connectorId, promise });
-  try { return await promise; } finally { pending.delete(family); }
+  try { return await promise; }
+  catch (error) {
+    // A rejected chain switch leaves the existing wallet and its observer active.
+    if (subscriptions.has(family) && previousGeneration !== undefined && generations.get(family) === generation) {
+      generations.set(family, previousGeneration);
+    }
+    throw error;
+  } finally { pending.delete(family); }
 }
 
 export async function disconnectFamily(family: WalletFamily) {

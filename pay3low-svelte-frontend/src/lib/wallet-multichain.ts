@@ -65,6 +65,7 @@ export interface ExtraWalletChoice { id: string; name: string; icon?: string }
 const EXTRA_WALLET_ICONS: { match: RegExp; icon: string }[] = [
   { match: /metamask/i, icon: "/icons/wallets/metamask.png" },
   { match: /^trust(\s*wallet)?$/i, icon: "/icons/wallets/trustwallet.png" },
+  { match: /^solflare$/i, icon: "/icons/wallets/solflare.svg" },
   { match: /rainbow/i, icon: "/icons/wallets/rainbow.png" },
 ];
 
@@ -99,10 +100,11 @@ interface TonConnect {
   account: TonAccount | null;
   connectionRestored: Promise<boolean>;
   setConnectionNetwork(network?: string): void;
-  onStatusChange(callback: (wallet: { account?: TonAccount } | null) => void): () => void;
+  onStatusChange(callback: (wallet: { account?: TonAccount } | null) => void, onError?: (error: Error) => void): () => void;
   // TonConnect UI reports the wallets modal as `{ status: "opened" | "closed" }`
   // in current releases and as `{ open: boolean }` in older ones.
   onModalStateChange?(callback: (state: { open?: boolean; status?: string }) => void): () => void;
+  connector: { connect(source: { jsBridgeKey: string }): void };
   openModal(): Promise<void>;
   closeModal?(): void;
   sendTransaction(input: {
@@ -148,7 +150,7 @@ function isAptosMainnet(network: Awaited<ReturnType<NonNullable<AptosProvider["n
 }
 
 export type ExtraWallet =
-  | { family: "solana"; address: string; provider: SolanaProvider }
+  | { family: "solana"; address: string; provider: SolanaProvider; walletConnect?: boolean }
   | { family: "sui"; address: string; wallet: SuiWallet; account: StandardAccount }
   | { family: "aptos"; address: string; provider: AptosProvider }
   | { family: "ton"; address: string; chainId: -239; ui: TonConnect };
@@ -227,11 +229,20 @@ function rememberWallet(family: "solana" | "sui", id: string): void {
 }
 
 export async function extraWalletChoices(network: string): Promise<ExtraWalletChoice[]> {
+  if (network === "ton") {
+    const trust = record((window as Window & { trustwallet?: unknown }).trustwallet);
+    const choices = [{ id: "tonconnect", name: "TON Connect", icon: "/icons/wallets/tonconnect.png" }];
+    if (record(trust?.tonconnect)) choices.unshift({ id: "trustwallet", name: "Trust Wallet", icon: "/icons/wallets/trustwallet.png" });
+    return choices;
+  }
   if (network === "solana") {
     const choices: ExtraWalletChoice[] = [];
     if (legacySolanaProvider()) choices.push({ id: "injected-solana", name: "Injected Solana wallet", icon: "/icons/ui/wallet-connect.svg" });
     const wallets = await solanaStandardWallets();
     choices.push(...wallets.map((wallet, index) => ({ id: standardWalletId(wallet, index), name: walletBrandName(wallet.name), icon: extraWalletIcon(wallet.name) })));
+    if (env.PUBLIC_REOWN_PROJECT_ID?.trim()) {
+      choices.push({ id: "walletconnect", name: "WalletConnect", icon: "/icons/wallets/walletconnect.svg" });
+    }
     return choices;
   }
   if (network === "sui") {
@@ -360,7 +371,7 @@ async function tonUi(): Promise<TonConnect> {
           includeWallets: [{
             name: "Trust Wallet",
             appName: "trustwallet",
-            imageUrl: "/icons/wallets/tonconnect.png",
+            imageUrl: new URL("/icons/wallets/trustwallet.png", location.origin).href,
             aboutUrl: "https://trustwallet.com",
             platforms: ["chrome", "brave", "edge", "ios", "android"],
             features: [{ name: "SendTransaction", maxMessages: 4, extraCurrencySupported: false }],
@@ -421,15 +432,46 @@ async function connectSui(connectorId?: string): Promise<ExtraWallet> {
   return { family: "sui", address: account.address, wallet, account };
 }
 
+let relayWallet: Extract<ExtraWallet, { family: "solana" }> | null = null;
+
+async function connectSolanaRelay(): Promise<ExtraWallet> {
+  const projectId = env.PUBLIC_REOWN_PROJECT_ID?.trim();
+  if (!projectId) throw new Error("PUBLIC_REOWN_PROJECT_ID is not configured");
+  if (relayWallet) {
+    rememberWallet("solana", "walletconnect");
+    return relayWallet;
+  }
+  const [{ WalletConnectWalletAdapter }, { WalletAdapterNetwork }] = await Promise.all([
+    import("@walletconnect/solana-adapter"), import("@solana/wallet-adapter-base"),
+  ]);
+  const adapter = new WalletConnectWalletAdapter({
+    network: WalletAdapterNetwork.Mainnet,
+    options: { projectId, metadata: { name: "Pay3Flow", description: "Pay3Flow", url: location.origin, icons: [new URL("/favicon.ico", location.origin).href] } },
+  });
+  await adapter.connect();
+  const publicKey = adapter.publicKey;
+  if (!publicKey) throw new Error("Solana wallet did not return an account");
+  adapter.on("disconnect", () => { relayWallet = null; });
+  const provider: SolanaProvider = {
+    publicKey,
+    connect: async () => ({ publicKey }),
+    disconnect: () => adapter.disconnect(),
+    signMessage: async message => ({ signature: await adapter.signMessage(message), publicKey }),
+    signTransaction: transaction => adapter.signTransaction(transaction as import("@solana/web3.js").Transaction),
+  };
+  rememberWallet("solana", "walletconnect");
+  return relayWallet = { family: "solana", walletConnect: true, address: publicKey.toBase58(), provider };
+}
+
 export async function connectExtraWallet(network: string, connectorId?: string): Promise<ExtraWallet> {
   if (network === "solana") {
-    if (connectorId && connectorId !== "injected-solana") return connectSolanaStandard(connectorId);
     const choices = await extraWalletChoices(network);
     const remembered = rememberedWallet("solana");
     const selected = connectorId ?? (choices.length === 1
       ? choices[0].id
       : choices.find(choice => choice.id === remembered)?.id);
     if (choices.length > 1 && !selected) throw new Error("Choose one of the available Solana wallets");
+    if (selected === "walletconnect") return connectSolanaRelay();
     if (selected !== "injected-solana") return connectSolanaStandard(selected ?? undefined);
     const provider = legacySolanaProvider();
     if (!provider) throw new Error("The selected Solana wallet is no longer available. Choose another wallet.");
@@ -457,6 +499,7 @@ export async function connectExtraWallet(network: string, connectorId?: string):
   }
   if (network === "ton") {
     const ui = await tonUi();
+    await ui.connectionRestored;
     if (ui.connected && ui.account?.chain === "-239") {
       return { family: "ton", address: normalizedTonAddress(ui.account.address), chainId: -239, ui };
     }
@@ -470,6 +513,11 @@ export async function connectExtraWallet(network: string, connectorId?: string):
         ui.closeModal?.();
         reject(new Error("TON wallet connection timed out"));
       }, 120_000);
+      const fail = (error: Error) => {
+        window.clearTimeout(timeout);
+        cleanup();
+        reject(error);
+      };
       unsubscribe = ui.onStatusChange(wallet => {
         if (!wallet?.account) return;
         window.clearTimeout(timeout);
@@ -479,7 +527,13 @@ export async function connectExtraWallet(network: string, connectorId?: string):
           return;
         }
         resolve();
-      });
+      }, fail);
+      if (connectorId === "trustwallet") {
+        // The SDK's single-wallet modal only discovers remote wallets.
+        try { ui.connector.connect({ jsBridgeKey: "trustwallet" }); }
+        catch (error) { fail(error as Error); }
+        return;
+      }
       // Closing the wallet modal without connecting must release the dialog
       // instead of leaving the page waiting behind a hidden overlay. TonConnect
       // UI exposes the state as `{ status: "opened" | "closed" }`; older
@@ -494,11 +548,7 @@ export async function connectExtraWallet(network: string, connectorId?: string):
         ui.closeModal?.();
         reject(new Error("TON wallet connection was cancelled"));
       }) ?? (() => {});
-      void ui.openModal().catch(error => {
-        window.clearTimeout(timeout);
-        cleanup();
-        reject(error);
-      });
+      void ui.openModal().catch(fail);
     });
     const account = ui.account;
     if (!account || account.chain !== "-239") throw new Error("TON wallet did not connect to mainnet");
@@ -510,6 +560,7 @@ export async function connectExtraWallet(network: string, connectorId?: string):
 export async function restoreExtraWallet(family: ExtraWallet["family"]): Promise<ExtraWallet | null> {
   if (family === "solana") {
     const provider = legacySolanaProvider();
+    if (rememberedWallet("solana") === "walletconnect") return relayWallet;
     if (provider && rememberedWallet("solana") === "injected-solana") {
       // Some injected providers keep `publicKey` populated while reporting
       // `isConnected` false (or never update the flag). Treat the exposed

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { injectedProviderAdapter, providerMember } from "../src/lib/injected-provider.ts";
+import { injectedProviderAdapter, providerMember, switchInjectedChain } from "../src/lib/injected-provider.ts";
 
 /**
  * Brave and several extensions expose a provider whose `get` trap returns a
@@ -68,4 +68,35 @@ test("a browser without a usable injected wallet falls back to wagmi detection",
   assert.equal(injectedProviderAdapter(null, "id", "name"), undefined);
   assert.equal(injectedProviderAdapter({}, "id", "name"), undefined);
   assert.equal(injectedProviderAdapter({ request: "not callable" }, "id", "name"), undefined);
+});
+
+test("an injected wallet may switch automatically after adding a missing network", async () => {
+  const calls: string[] = [];
+  const { base } = await import("viem/chains");
+  const target = injectedProviderAdapter({
+    async request({ method }: { method: string }) {
+      calls.push(method);
+      if (method === "wallet_switchEthereumChain") throw { code: -32603, data: { originalError: { code: 4902 } } };
+      if (method === "eth_chainId") return "0x2105";
+    },
+  }, "test", "Test");
+  assert.ok(target);
+  await switchInjectedChain(target.provider, base);
+  assert.deepEqual(calls, ["wallet_switchEthereumChain", "wallet_addEthereumChain", "eth_chainId"]);
+});
+
+test("rejection and unsupported methods never open an add-network prompt", async () => {
+  const { base } = await import("viem/chains");
+  for (const code of [4001, 4200, -32601]) {
+    const calls: string[] = [];
+    const target = injectedProviderAdapter({
+      async request({ method }: { method: string }) {
+        calls.push(method);
+        throw Object.assign(new Error("Switch failed"), { code });
+      },
+    }, "test", "Test");
+    assert.ok(target);
+    await assert.rejects(switchInjectedChain(target.provider, base), { code });
+    assert.deepEqual(calls, ["wallet_switchEthereumChain"]);
+  }
 });

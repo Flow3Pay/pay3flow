@@ -38,7 +38,7 @@
   let deals: P2pDeal[] = [];
   let selectedId = "";
   let busy = false;
-  let walletInteraction = false;
+  export let walletDealId = "";
   let error = "";
   let loadedActor = "";
   let configReady = false;
@@ -370,7 +370,7 @@
 
   async function present() {
     await tick();
-    if (dialog && !dialog.open && !walletInteraction) {
+    if (dialog && !dialog.open && !walletDealId) {
       unlockPageScroll?.();
       unlockPageScroll = lockPageScroll();
       dialog.showModal();
@@ -388,16 +388,16 @@
     const activeDealId = selectedId;
     const activeToken = session?.token;
     // Wallet SDKs can mount their own prompts beside the native deal dialog.
-    // Closing it releases the browser's modal layer while the prompt is active.
-    walletInteraction = true;
+    // Keep the order visible outside the top layer while the SDK is active.
+    walletDealId = activeDealId;
     activeDialog.close();
-    unlockPageScroll?.();
-    unlockPageScroll = undefined;
+    activeDialog.show();
     try {
       return await work();
     } finally {
-      walletInteraction = false;
-      if (activeDialog.isConnected && dialog === activeDialog && selectedId === activeDealId && session?.token === activeToken) {
+      walletDealId = "";
+      if (activeDialog.open && activeDialog.isConnected && dialog === activeDialog && selectedId === activeDealId && session?.token === activeToken) {
+        activeDialog.close();
         await present();
       }
     }
@@ -553,7 +553,19 @@
   }
 
   export async function openDeal(id: string, paymentSource?: string) {
-    if (walletInteraction) return;
+    if (walletDealId) {
+      if (id === walletDealId && dialog && !dialog.open && deals.some(item => item.id === id)) {
+        dismissed.delete(id);
+        saveDismissed(session?.actor || "");
+        selectedId = id;
+        await tick();
+        if (walletDealId === id && !dialog.open) {
+          unlockPageScroll = lockPageScroll();
+          dialog.show();
+        }
+      }
+      return;
+    }
     if (paymentSource) preferredSources[id] = paymentSource;
     dismissed.delete(id);
     saveDismissed(session?.actor || "");
@@ -567,7 +579,7 @@
   }
 
   export async function openActive() {
-    if (walletInteraction || !session || !config?.p2p_available) return;
+    if (walletDealId || !session || !config?.p2p_available) return;
     autoOpen = true;
     await refresh();
     const active = deals.filter(p2pActive);
@@ -882,40 +894,48 @@
       </div>
     </div>
 
-    {#if deal.fee_accrued}
+    {#if deal.fee_accrued || deal.fee_policy}
       <section class="feeBox" data-testid="otc-p2p-fee">
-        <strong>{say(`Seller receives ${netAmount} ${deal.terms.stablecoin || "USDT"}; service fee ${serviceFeeAmount} USDT${connectionFeeAmount && connectionFeeAmount !== "0" ? ` + connection fee ${connectionFeeAmount} USDT` : ""}`, `Продавец получает ${netAmount} ${deal.terms.stablecoin || "USDT"}; комиссия сервиса ${serviceFeeAmount} USDT${connectionFeeAmount && connectionFeeAmount !== "0" ? ` + комиссия подключения ${connectionFeeAmount} USDT` : ""}`, `Վաճառողը ստանում է ${netAmount} ${deal.terms.stablecoin || "USDT"}; ծառայության միջնորդավճար ${serviceFeeAmount} USDT${connectionFeeAmount && connectionFeeAmount !== "0" ? ` + կապի միջնորդավճար ${connectionFeeAmount} USDT` : ""}`)}</strong>
-        {#if feeStatus === "collected"}
-          <small>{say(`Payment confirmed on ${outputNetwork}.`, `Платёж подтверждён в сети ${outputNetwork}.`, `Վճարումը հաստատվեց ${outputNetwork} ցանցում։`)}</small>
-        {:else if isFeePayer && feeAttempt?.state === "prepared"}
-          {#if feeAttempt.instructions.source_asset}
-            <small>{feeAttempt.instructions.source_amount} {feeAttempt.instructions.source_asset} → {feeAttempt.instructions.minimum_output} {feeAttempt.instructions.destination_asset}</small>
-            {#if feeAttempt.instructions.expected_fee}
-              <small>{say("Route fee", "Комиссия маршрута", "Երթուղու միջնորդավճար")}: {feeAttempt.instructions.expected_fee.amount} {feeAttempt.instructions.expected_fee.asset}</small>
-            {/if}
-            {#if feeAttempt.instructions.quote_expires_at}
-              <small>{say("Quote expires", "Котировка действует до", "Գնանշումն ավարտվում է")}: {new Date(feeAttempt.instructions.quote_expires_at).toLocaleString($locale === "ru" ? "ru-RU" : "en-US", { hour12: false })}</small>
-            {/if}
-          {:else}
-            <small>{`USDT, ${outputNetwork}`}</small>
+        <strong>
+          {say("Seller receives", "Продавец получает", "Վաճառողը ստանում է")} {netAmount} {deal.terms.stablecoin || "USDT"}
+          · {say("service fee", "комиссия сервиса", "ծառայության միջնորդավճար")} {serviceFeeAmount} USDT
+          {#if connectionFeeAmount && connectionFeeAmount !== "0"}
+            + {deal.fee_policy?.payment_walletconnect ? "WalletConnect" : say("connection fee", "комиссия подключения", "կապի միջնորդավճար")} {connectionFeeAmount} USDT
           {/if}
-          <small>{feeAttempt.instructions.source_asset ? say("Route deposit address", "Адрес депозита маршрута", "Երթուղու դեպոզիտի հասցե") : say("Fee recipient", "Получатель комиссии", "Միջնորդավճարի ստացող")}</small>
-          <code>{feeAttempt.instructions.leg.recipient}</code>
-          <button type="button" class="confirmButton" disabled={busy || locked} on:click={() => void sendFee()}>
-            {say(`Send ${feeAmount} USDT`, `Отправить ${feeAmount} USDT`, `Ուղարկել ${feeAmount} USDT`)}
-          </button>
-        {:else if tempWalletDeal}
-          <small>{say("The service fee is withheld on the temporary wallet and will be settled automatically.", "Комиссия удержана на временном кошельке и будет списана автоматически.", "Ծառայության միջնորդավճարը պահվում է ժամանակավոր դրամապանակում և կմարվի ավտոմատ։")}</small>
-        {:else if canPrepareFee}
-          <small>{say(`Paid to the configured ${outputNetwork} address by the agreed fee payer.`, `Комиссия переводится на настроенный адрес в сети ${outputNetwork} согласованным плательщиком.`, `Կոնֆիգուրացված ${outputNetwork} հասցեին վճարվեց համաձայնեցված վճարողի կողմից։`)}</small>
-          <button type="button" class="confirmButton" disabled={busy || locked} on:click={() => void prepareFee()}>
-            {#if busy}<span class="spinner" aria-hidden="true"></span>{/if}
-            {say("Prepare fee transfer", "Подготовить перевод комиссии", "Նախապատրաստել միջնորդավճարի փոխանցումը")}
-          </button>
-        {:else if feeStatus === "pending"}
-          <small>{say("Waiting for the fee transfer to confirm.", "Ожидаем подтверждения перевода комиссии.", "Սպասում ենք միջնորդավճարի փոխանցման հաստատմանը։")}</small>
-        {:else}
-          <small>{say("The agreed fee is paid separately by the designated payer.", "Согласованная комиссия оплачивается отдельно назначенным плательщиком.", "Համաձայնեցված միջնորդավճարը վճարվում է առանձին՝ նշանակված վճարողի կողմից։")}</small>
+        </strong>
+        {#if deal.fee_accrued}
+          {#if feeStatus === "collected"}
+            <small>{say(`Payment confirmed on ${outputNetwork}.`, `Платёж подтверждён в сети ${outputNetwork}.`, `Վճարումը հաստատվեց ${outputNetwork} ցանցում։`)}</small>
+          {:else if isFeePayer && feeAttempt?.state === "prepared"}
+            {#if feeAttempt.instructions.source_asset}
+              <small>{feeAttempt.instructions.source_amount} {feeAttempt.instructions.source_asset} → {feeAttempt.instructions.minimum_output} {feeAttempt.instructions.destination_asset}</small>
+              {#if feeAttempt.instructions.expected_fee}
+                <small>{say("Route fee", "Комиссия маршрута", "Երթուղու միջնորդավճար")}: {feeAttempt.instructions.expected_fee.amount} {feeAttempt.instructions.expected_fee.asset}</small>
+              {/if}
+              {#if feeAttempt.instructions.quote_expires_at}
+                <small>{say("Quote expires", "Котировка действует до", "Գնանշումն ավարտվում է")}: {new Date(feeAttempt.instructions.quote_expires_at).toLocaleString($locale === "ru" ? "ru-RU" : "en-US", { hour12: false })}</small>
+              {/if}
+            {:else}
+              <small>{`USDT, ${outputNetwork}`}</small>
+            {/if}
+            <small>{feeAttempt.instructions.source_asset ? say("Route deposit address", "Адрес депозита маршрута", "Երթուղու դեպոզիտի հասցե") : say("Fee recipient", "Получатель комиссии", "Միջնորդավճարի ստացող")}</small>
+            <code>{feeAttempt.instructions.leg.recipient}</code>
+            <button type="button" class="confirmButton" disabled={busy || locked} on:click={() => void sendFee()}>
+              {say(`Send ${feeAmount} USDT`, `Отправить ${feeAmount} USDT`, `Ուղարկել ${feeAmount} USDT`)}
+            </button>
+          {:else if tempWalletDeal}
+            <small>{say("The service fee is withheld on the temporary wallet and will be settled automatically.", "Комиссия удержана на временном кошельке и будет списана автоматически.", "Ծառայության միջնորդավճարը պահվում է ժամանակավոր դրամապանակում և կմարվի ավտոմատ։")}</small>
+          {:else if canPrepareFee}
+            <small>{say(`Paid to the configured ${outputNetwork} address by the agreed fee payer.`, `Комиссия переводится на настроенный адрес в сети ${outputNetwork} согласованным плательщиком.`, `Կոնֆիգուրացված ${outputNetwork} հասցեին վճարվեց համաձայնեցված վճարողի կողմից։`)}</small>
+            <button type="button" class="confirmButton" disabled={busy || locked} on:click={() => void prepareFee()}>
+              {#if busy}<span class="spinner" aria-hidden="true"></span>{/if}
+              {say("Prepare fee transfer", "Подготовить перевод комиссии", "Նախապատրաստել միջնորդավճարի փոխանցումը")}
+            </button>
+          {:else if feeStatus === "pending"}
+            <small>{say("Waiting for the fee transfer to confirm.", "Ожидаем подтверждения перевода комиссии.", "Սպասում ենք միջնորդավճարի փոխանցման հաստատմանը։")}</small>
+          {:else}
+            <small>{say("The agreed fee is paid separately by the designated payer.", "Согласованная комиссия оплачивается отдельно назначенным плательщиком.", "Համաձայնեցված միջնորդավճարը վճարվում է առանձին՝ նշանակված վճարողի կողմից։")}</small>
+          {/if}
         {/if}
       </section>
     {/if}
@@ -1018,6 +1038,7 @@
 
 <style>
   .dealDialog { position:fixed; top:50%; right:auto; bottom:auto; left:50%; margin:0; width:min(430px,calc(100% - 32px)); max-height:calc(100dvh - 32px); height:fit-content; padding:0; overflow:auto; transform:translate(-50%,-50%); border:1px solid var(--color-border-strong); border-radius:18px; background:var(--color-paper); color:var(--color-text); box-shadow:0 24px 80px #0005; }
+  .dealDialog[open]:not(:modal) { z-index: 100; }
   .dealDialog.chatOpen { box-sizing:border-box; width:min(896px,calc(100% - 32px)); height:min(680px,calc(100dvh - 32px)); padding:12px; overflow:hidden; }
   .dealDialog::backdrop { background:#10151bcc; backdrop-filter:blur(4px); }
   .modalPanels { display:grid; min-height:0; grid-template-columns:minmax(0,1fr); }

@@ -32,7 +32,7 @@ const NON_EVM_WALLET_FAMILIES: Record<string, string> = {
   near: "near", tron: "tron", everscale: "everscale", solana: "solana", sui: "sui", aptos: "aptos", ton: "ton",
 };
 
-export interface WalletAddressLike { address: string; family: string }
+export interface WalletAddressLike { address: string; family: string; walletConnect?: boolean }
 export type WalletAddressMap = Partial<Record<string, WalletAddressLike>>;
 
 /** The wallet family that can receive on an OTC stablecoin network. */
@@ -52,6 +52,15 @@ export function connectedWalletAddress(network: string, wallets: WalletAddressMa
   if (!wallet) return "";
   if (family === "evm" && wallet.family !== "evm") return "";
   return wallet.address;
+}
+
+/** Only the payment wallet can opt into a WalletConnect supplement. */
+export function paymentUsesWalletConnect(network: string, wallets: WalletAddressMap, verifiedEvmAddress = ""): boolean {
+  const family = walletFamilyForNetwork(network);
+  if (family !== "evm" && family !== "solana") return false;
+  const wallet = wallets[family];
+  if (!wallet?.walletConnect || wallet.family !== family || !wallet.address) return false;
+  return family !== "evm" || !verifiedEvmAddress || wallet.address.toLowerCase() === verifiedEvmAddress.toLowerCase();
 }
 
 /** Prefer the connected wallet on the selected network, then a verified EVM address on any EVM chain. */

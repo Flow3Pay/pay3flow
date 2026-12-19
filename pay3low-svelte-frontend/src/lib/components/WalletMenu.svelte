@@ -10,7 +10,7 @@
   import { wallets, connectWallet, disconnectFamily, restoreWallets } from "$lib/wallet-session";
   import { avatarRevision, resolveAvatarTarget, type AvatarTarget } from "$lib/avatar-profile";
   import { getAnonymousUserId } from "$lib/anonymous-user";
-  import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesAppKitEvm, walletConnectEvmAvailable, WALLETCONNECT_EVM_CONNECTOR_ID, walletFamily, type WalletFamily } from "$lib/wallet-execution";
+  import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, usesAppKitEvm, WALLETCONNECT_EVM_CONNECTOR_ID, walletFamily, type WalletFamily } from "$lib/wallet-execution";
   import { getWalletCustody, otcEvmNetwork, otcP2pNetwork, setWalletCustody, walletNetwork, type WalletCustodyPreference } from "$lib/otc/service";
   import { mobileWalletLinks, type MobileWalletLink } from "$lib/mobile-wallet-links";
   import { walletDialogMode, otcWalletDialog, walletConnectionNetwork, walletConnectionRequest, completeWalletConnection, venueWalletMenu, openWalletDialog, closeWalletDialog } from "$lib/wallet-dialog";
@@ -311,7 +311,7 @@
       if (family === "evm") {
         options = await evmWalletChoices();
         if (!options.length) throw new Error(copy("No injected EVM wallet was found in this browser"));
-      } else if (family === "solana" || family === "sui") {
+      } else if (family === "solana" || family === "sui" || family === "ton") {
         options = await extraExecutionWalletChoices(network);
       }
     } catch (cause) {
@@ -319,7 +319,7 @@
       return;
     } finally { busy = null; }
     if (get(walletDialogMode) !== mode || get(walletConnectionRequest) !== request || get(walletConnectionNetwork) !== requestedNetwork) return;
-    if (options.length > 1 || (requestedNetwork && family === "evm")) {
+    if (options.length > 1 || options.some(option => option.id === "walletconnect") || (requestedNetwork && family === "evm")) {
       const label = [...choices, ...evmNetworkChoices].find(choice => choice.network === network)?.label ?? network;
       connectorStep = { family, network, label, options, previousQuery: query };
       query = "";
@@ -345,6 +345,7 @@
     busy = family;
     error = "";
     providerHandoff = family === "near" || family === "ton"
+      || (family === "solana" && connectorId === "walletconnect")
       || (family === "evm" && (connectorId === WALLETCONNECT_EVM_CONNECTOR_ID || (!connectorId && usesAppKitEvm())));
     try {
       if (context && canVerifyWallet(context, network)) {
@@ -454,7 +455,7 @@
                     name={choice.label}
                     iconUrl={choice.icon}
                     initials={choice.label.slice(0, 2).toUpperCase()}
-                    selected={!!wallet}
+                    selected={activeEvmNetwork}
                     category={action}
                     meta={address && address.length > 20 ? `${address.slice(0, 7)}…${address.slice(-6)}` : address}
                     metaTitle={address}

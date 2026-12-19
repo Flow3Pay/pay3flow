@@ -12,6 +12,7 @@
   export let onDealSelect: (deal: P2pDeal) => void = () => {};
   export let selectedId = "";
   export let busy = false;
+  export let walletDealId = "";
   export let onSelect: (id: string) => void;
   export let onOfferSelect: (offer: PublicOffer) => void = () => {};
   export let emptyTitle = "";
@@ -148,12 +149,13 @@
           </tr></thead>
           <tbody>
             {#each dealItems as deal (deal.id)}
-              <tr data-kind="deal" data-testid="otc-active-deal-row" data-direction={deal.terms.direction} title={`${say("Counterparty", "Контрагент")} ${p2pShortAddress(deal.counterparty_ever || deal.terms.ever_payer)} · ${datePart(Date.parse(deal.created_at))} ${timePart(Date.parse(deal.created_at))}`} on:click={() => !busy && onDealSelect(deal)}>
-                <td class="obWhen"><button type="button" class="rowOpen" aria-label={`${say("Open order", "Открыть ордер")} ${deal.terms.ever_amount} EVER`} on:click|stopPropagation={() => !busy && onDealSelect(deal)}><span class="rowHead"><span class="side {deal.terms.direction}">{sideLabel(deal.terms.direction)}</span><span class="status open"><i></i>{dealStage(deal)}</span></span><small>{datePart(Date.parse(deal.created_at))} · {timePart(Date.parse(deal.created_at))}</small></button></td>
+              {@const canOpen = !busy || deal.id === walletDealId}
+              <tr data-kind="deal" data-testid="otc-active-deal-row" data-direction={deal.terms.direction} title={`${say("Counterparty", "Контрагент")} ${p2pShortAddress(deal.counterparty_ever || deal.terms.ever_payer)} · ${datePart(Date.parse(deal.created_at))} ${timePart(Date.parse(deal.created_at))}`} on:click={() => canOpen && onDealSelect(deal)}>
+                <td class="obWhen"><button type="button" class="rowOpen" aria-label={`${say("Open order", "Открыть ордер")} ${deal.terms.ever_amount} EVER`} on:click|stopPropagation={() => canOpen && onDealSelect(deal)}><span class="rowHead"><span class="side {deal.terms.direction}">{sideLabel(deal.terms.direction)}</span><span class="status open"><i></i>{dealStage(deal)}</span></span><small>{datePart(Date.parse(deal.created_at))} · {timePart(Date.parse(deal.created_at))}</small></button></td>
                 <td class="obPrice"><b>{formatPrice(saleRate(deal.terms.ever_amount, deal.terms.usdt_amount), numberLocale)}</b><small>{deal.terms.stablecoin || "USDT"}</small></td>
                 <td class="obAmount">{formatEver(deal.terms.ever_amount, numberLocale)}</td>
                 <td class="obTotal">{formatEver(deal.terms.usdt_amount, numberLocale)}<small>{deal.terms.stablecoin || "USDT"}</small></td>
-                <td class="obAction"><button type="button" class="openButton" data-testid="otc-open-active-deal" disabled={busy} on:click|stopPropagation={() => !busy && onDealSelect(deal)}>{say("Open", "Открыть")}</button></td>
+                <td class="obAction"><button type="button" class="openButton" data-testid="otc-open-active-deal" disabled={!canOpen} on:click|stopPropagation={() => canOpen && onDealSelect(deal)}>{say("Open", "Открыть")}</button></td>
               </tr>
             {:else}
               <tr class="emptyRow"><td colspan="5"><strong>{say("No active orders", "Активных ордеров нет")}</strong><small>{say("Accepted offers with a transfer in progress show up here.", "Принятые офферы с идущим переводом появятся здесь.")}</small></td></tr>

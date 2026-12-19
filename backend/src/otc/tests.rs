@@ -1564,6 +1564,7 @@ fn draft(direction: Direction, usdt_address: &str) -> super::public_offers::Publ
         usdt_address: usdt_address.into(),
         stablecoin_network: "ethereum".into(),
         stablecoin_asset_id: None,
+        payment_walletconnect: false,
     }
 }
 
@@ -2284,10 +2285,10 @@ async fn p2p_payment_verification_accrues_the_service_fee_once() {
     assert_eq!(deal["fee_policy"]["rate"], json!("0.03"));
     assert_eq!(deal["fee_policy"]["basis_units"], json!("30000000"));
     assert_eq!(deal["fee_policy"]["service_fee_units"], json!("900000"));
-    assert_eq!(deal["fee_policy"]["connection_fee_units"], json!("500000"));
-    assert_eq!(deal["fee_policy"]["fee_units"], json!("1400000"));
+    assert_eq!(deal["fee_policy"]["connection_fee_units"], json!("0"));
+    assert_eq!(deal["fee_policy"]["fee_units"], json!("900000"));
     assert_eq!(deal["fee_policy"]["net_units"], json!("30000000"));
-    assert_eq!(deal["fee_policy"]["gross_units"], json!("31400000"));
+    assert_eq!(deal["fee_policy"]["gross_units"], json!("30900000"));
     assert_eq!(deal["fee_accrued"], json!(false));
     assert_eq!(deal["fee_policy"]["asset"], json!("USDT"));
     assert_eq!(deal["fee_policy"]["payer"], json!("stablecoin_sender"));
@@ -2342,7 +2343,7 @@ async fn p2p_payment_verification_accrues_the_service_fee_once() {
         .await
         .unwrap();
     assert_eq!(row.get::<_, String>(0), "30000000");
-    assert_eq!(row.get::<_, String>(1), "1400000");
+    assert_eq!(row.get::<_, String>(1), "900000");
     assert_eq!(row.get::<_, String>(2), "30000000");
     assert_eq!(row.get::<_, String>(3), "0.03");
     assert_eq!(row.get::<_, String>(4), "p2p-3pct-usdt-v2");

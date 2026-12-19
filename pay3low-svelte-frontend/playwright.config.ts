@@ -32,10 +32,12 @@ export default defineConfig({
     timeout: 30_000,
   }, {
     env: {
+      PUBLIC_TONCONNECT_MANIFEST_URL: `${baseURL}/tonconnect-manifest.json`,
       SHARE_API_URL: `http://127.0.0.1:${sharePort}`,
       B2B_API_URL: `http://127.0.0.1:${b2bPort}`,
       PUBLIC_AURORA_INTENTS_API_KEY: "playwright-widget-key",
     },
+
     command: process.env.PLAYWRIGHT_USE_PREBUILT_VENDOR === "1"
       ? `test -f static/vendor/hex-hot-kit.js && node node_modules/vite/bin/vite.js --host 127.0.0.1 --port ${port}`
       : `pnpm run dev --host 127.0.0.1 --port ${port}`,
