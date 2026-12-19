@@ -309,6 +309,8 @@ test("publication opens the searchable Ethereum wallet picker and uses the selec
   const picker = page.getByRole("dialog", { name: "Connector selection" });
   await expect(picker.getByRole("button", { name: "Connect with MetaMask" })).toBeVisible();
   const search = picker.getByRole("searchbox", { name: "Search wallets" });
+  await expect(picker.getByRole("button", { name: /^Connect with / }).first()).toBeFocused();
+  await page.keyboard.press("ArrowUp");
   await expect(search).toBeFocused();
   if (process.env.PUBLIC_REOWN_PROJECT_ID?.trim()) {
     await expect(picker.getByRole("button", { name: "Connect with WalletConnect" })).toBeVisible();

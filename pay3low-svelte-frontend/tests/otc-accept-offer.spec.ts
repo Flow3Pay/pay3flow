@@ -278,7 +278,9 @@ test("one direct NEAR payment click prepares the deposit, signs once and submits
 });
 
 test("an Ethereum payer can fund a deal with a NEAR recipient using only MetaMask", async ({ page }) => {
-  await page.addInitScript(({ address, hash }) => {
+  await page.addInitScript(({ address, hash, reown }) => {
+    // With Reown enabled, resume the direct browser wallet chosen earlier.
+    if (reown) localStorage.setItem("pay3flow.evm-connector", "pay3flow-injected");
     const transactions: object[] = [];
     Reflect.set(window, "ethPaymentTransactions", transactions);
     Reflect.set(window, "ethereum", {
@@ -297,7 +299,7 @@ test("an Ethereum payer can fund a deal with a NEAR recipient using only MetaMas
         }
       },
     });
-  }, { address: eth, hash: ethHash });
+  }, { address: eth, hash: ethHash, reown: !!process.env.PUBLIC_REOWN_PROJECT_ID?.trim() });
   const { calls } = await setup(page, {
     takerEver: null, takerUsdt: "500", custodyNetwork: "ethereum", offerNetwork: "near",
     offerDirection: "buy", sessionEver: false,

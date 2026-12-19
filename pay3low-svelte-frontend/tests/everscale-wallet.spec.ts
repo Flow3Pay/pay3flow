@@ -315,17 +315,24 @@ test("Solana uses the local Solflare icon and offers a configured WalletConnect 
   await page.screenshot({ path: testInfo.outputPath("solana-choices.png") });
 });
 
-test("NEAR selector lists a compatible injected Trust Wallet", async ({ page }) => {
+test("NEAR selector connects a compatible injected Trust Wallet", async ({ page }) => {
   await page.addInitScript(() => {
+    let accounts: { accountId: string }[] = [];
     Reflect.set(window, "trustwallet", { near: {
-      signIn() {}, signOut() {}, getAccounts: async () => [],
+      async signIn() { return accounts = [{ accountId: "trust-payer.near" }]; },
+      async signOut() { accounts = []; },
+      getAccounts: async () => accounts,
       signAndSendTransaction() {}, signAndSendTransactions() {},
     } });
   });
   await setup(page, "missing");
   await page.getByRole("button", { name: "Connect NEAR wallet", exact: true }).click();
-  await expect(page.locator("#near-wallet-selector-modal").getByText("Trust Wallet", { exact: true })).toBeVisible();
+  const trust = page.locator("#near-wallet-selector-modal").getByText("Trust Wallet", { exact: true });
+  await expect(trust).toBeVisible();
   await expect(page.locator(".walletBackdrop")).toBeHidden();
+  await trust.click();
+  await expect(page.getByRole("button", { name: "Disconnect NEAR wallet", exact: true })).toBeVisible();
+  await expect(page.locator('[data-network="near"]')).toContainText("trust-payer.near");
 });
 
 test("TON prompt takes focus above the picker and returns on cancel", async ({ page }) => {
