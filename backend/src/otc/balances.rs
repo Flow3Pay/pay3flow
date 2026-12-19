@@ -50,6 +50,18 @@ fn network_label(network: &str) -> &'static str {
     }
 }
 
+// EVM balance readers share the Ethereum proof. Other families need
+// their own verified address, including when an EVM wallet is linked.
+fn balance_wallet_chain(network: &str) -> Result<&'static str, Error> {
+    match network {
+        "solana" => Ok("solana"),
+        "tron" => Ok("tron"),
+        "ton" => Ok("ton"),
+        _ if super::config::evm_chain_id(network).is_some() => Ok("ethereum"),
+        _ => Err(Error::Unavailable),
+    }
+}
+
 impl Service {
     pub(crate) async fn balances(&self, actor: &str) -> Value {
         let ever = self
@@ -170,16 +182,15 @@ impl Service {
         reads
     }
 
-    /// The stablecoin payer signs from the verified Ethereum wallet on every
-    /// network, exactly as the deal books `usdt_payer`.
     async fn read_stablecoin(
         &self,
         actor: &str,
         network: &str,
         contract: &str,
     ) -> Result<u128, Error> {
-        let address = self.wallet(actor, "ethereum").await?;
-        if super::config::evm_chain_id(network).is_some() {
+        let chain = balance_wallet_chain(network)?;
+        let address = self.wallet(actor, chain).await?;
+        if chain == "ethereum" {
             let rpcs = self.cfg.p2p_evm_rpcs(network).ok_or(Error::Unavailable)?;
             return self.token_balance(rpcs, contract, &address).await;
         }
@@ -228,6 +239,17 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_evm_balances_use_the_ethereum_wallet() {
+        for chain in ["solana", "ton", "tron"] {
+            assert_eq!(balance_wallet_chain(chain).unwrap(), chain);
+        }
+        for chain in ["ethereum", "base", "polygon-pos"] {
+            assert_eq!(balance_wallet_chain(chain).unwrap(), "ethereum");
+        }
+        assert!(balance_wallet_chain("unknown").is_err());
+    }
 
     #[test]
     fn each_chain_precision_is_rendered_independently() {

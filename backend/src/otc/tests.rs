@@ -1621,6 +1621,65 @@ async fn solana_proof_commits_avatar_and_preserves_identity_across_restart() {
     cleanup(service, task).await;
 }
 
+#[tokio::test]
+#[ignore = "requires OTC_TEST_DATABASE_URL"]
+async fn balances_only_query_solana_with_a_verified_solana_owner() {
+    use crate::route_engine::NearToken;
+    use axum::{routing::post, Json, Router};
+
+    let (mut service, task, actor, _) = p2p_fixture().await;
+    let mint = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB";
+    service
+        .near_intents
+        .as_ref()
+        .unwrap()
+        .set_supported_tokens(vec![NearToken {
+            asset_id: "nep141:sol-usdt.omft.near".into(),
+            blockchain: "solana".into(),
+            symbol: "USDT".into(),
+            decimals: Some(6),
+            contract_address: Some(mint.into()),
+        }]);
+    let (sender, mut calls) = tokio::sync::mpsc::unbounded_channel();
+    let app = Router::new().route(
+        "/",
+        post(move |Json(body): Json<Value>| {
+            sender.send(body).unwrap();
+            async {
+                let account =
+                    json!({"data":{"parsed":{"info":{"tokenAmount":{"amount":"1500000"}}}}});
+                Json(json!({"result":{"value":[{"account":account}]}}))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let rpc = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    Arc::make_mut(&mut service.cfg)
+        .p2p_chain_rpcs
+        .insert("solana".into(), vec![endpoint.clone(), endpoint]);
+
+    let before = service.balances(&actor).await;
+    assert_eq!(before["balances"][1]["state"], "unverified");
+    assert!(calls.try_recv().is_err());
+
+    let client = service.pool.get().await.unwrap();
+    let owner = bs58::encode([1; 32]).into_string();
+    super::repo::login::verify_wallet(&client, &actor, "solana", &owner)
+        .await
+        .unwrap();
+    let after = service.balances(&actor).await;
+    assert_eq!(after["balances"][1]["amount"], "1.5");
+    let request = calls.try_recv().unwrap();
+    assert_eq!(request["method"], "getTokenAccountsByOwner");
+    assert_eq!(request["params"][0], owner);
+    assert_eq!(request["params"][1]["mint"], mint);
+    assert!(calls.try_recv().is_err());
+    drop(client);
+    rpc.abort();
+    cleanup(service, task).await;
+}
+
 fn draft(direction: Direction, usdt_address: &str) -> super::public_offers::PublicOfferDraft {
     super::public_offers::PublicOfferDraft {
         direction,

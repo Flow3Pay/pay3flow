@@ -1396,6 +1396,15 @@ const OPERATIONS: &[Operation] = &[
         true,
     ),
     (
+        "/api/otc/balances",
+        "get",
+        "Read verified OTC wallet balances",
+        "Returns balances with state ok, unverified or unavailable. EVM reads use the verified Ethereum wallet. Solana, TON and TRON require their own verified wallet. An unverified wallet triggers no balance RPC and has a null amount.",
+        "OTC",
+        false,
+        true,
+    ),
+    (
         "/api/otc/wallet/challenge",
         "post",
         "Create an OTC wallet ownership challenge",

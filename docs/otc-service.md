@@ -412,6 +412,7 @@ All mutations use the isolated OTC bearer session; private reads are participant
 | `POST /api/otc/avatar` | Validate and store the studio SVG for every wallet on the session actor |
 | `POST /api/otc/session` | Existing LF owner session for operator onboarding and compatibility |
 | `POST /api/otc/session/revoke` | Revoke the application session |
+| `GET /api/otc/balances` | EVM reads share the verified Ethereum wallet. Solana, TON and TRON reads require their own verified wallet. A missing or expired proof yields `unverified` and a null amount without sending an RPC request. |
 | `POST /api/otc/wallet/challenge`, `/wallet/proof` | Single-use wallet ownership proof |
 | `POST /api/otc/rfqs` | Exact customer input; requires `Idempotency-Key` |
 | `GET /api/otc/trades`, `/trades/:id` | Participant history, fixed terms, attempts, evidence and customer updates |
