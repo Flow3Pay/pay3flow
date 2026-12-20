@@ -17,6 +17,10 @@ pub(crate) enum Error {
     RouteUnavailable,
     #[error("NEAR Intents cannot currently quote this payment pair")]
     IntentsPairUnavailable,
+    #[error("NEAR Intents is temporarily unable to return a quote")]
+    IntentsQuoteUnavailable,
+    #[error("NEAR Intents requires more than the available deposit and fee reserve")]
+    IntentsQuoteOverBudget,
     #[error("chain reader is not configured")]
     Unavailable,
     #[error("OTC authentication required")]
@@ -43,9 +47,11 @@ impl IntoResponse for Error {
             Self::Invalid(message) => (StatusCode::BAD_REQUEST, message),
             Self::Conflict(message) => (StatusCode::CONFLICT, message),
             Self::Disabled => (StatusCode::SERVICE_UNAVAILABLE, self.to_string()),
-            Self::RouteUnavailable | Self::IntentsPairUnavailable | Self::Unavailable => {
-                (StatusCode::SERVICE_UNAVAILABLE, self.to_string())
-            }
+            Self::RouteUnavailable
+            | Self::IntentsPairUnavailable
+            | Self::IntentsQuoteUnavailable
+            | Self::IntentsQuoteOverBudget
+            | Self::Unavailable => (StatusCode::SERVICE_UNAVAILABLE, self.to_string()),
             Self::Unauthorized => (StatusCode::UNAUTHORIZED, self.to_string()),
             Self::VerificationRequired(_) => (StatusCode::FORBIDDEN, self.to_string()),
             Self::NotFound => (StatusCode::NOT_FOUND, self.to_string()),

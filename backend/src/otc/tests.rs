@@ -2809,7 +2809,7 @@ async fn solana_usdt_to_ton_checks_delivery_before_accept_and_retries_before_sig
         routing::{get, post},
         Json, Router,
     };
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     const SOL: &str = "nep141:sol-c800a4bd850783ccb82c2b2c7e84175443606352.omft.near";
     const TON: &str =
@@ -2821,11 +2821,16 @@ async fn solana_usdt_to_ton_checks_delivery_before_accept_and_retries_before_sig
     let (sent, mut quotes) = tokio::sync::mpsc::unbounded_channel();
     let broadcast = Arc::new(AtomicBool::new(false));
     let submitted = broadcast.clone();
+    let stage = Arc::new(AtomicUsize::new(0));
+    let quote_stage = stage.clone();
+    let status_stage = stage.clone();
+    let (notify, mut notifications) = tokio::sync::mpsc::unbounded_channel();
     let app = Router::new()
         .route(
             "/",
             post(move |Json(body): Json<Value>| {
                 let result = match body["method"].as_str().unwrap() {
+                    "getSignatureStatuses" => json!({"value":[{"confirmationStatus":"finalized","err":null}]}),
                     "getBalance" => json!({"value": 500_000_000}),
                     "getMinimumBalanceForRentExemption" => json!(2_039_280),
                     "getTokenAccountsByOwner" => {
@@ -2848,6 +2853,7 @@ async fn solana_usdt_to_ton_checks_delivery_before_accept_and_retries_before_sig
         .route(
             "/v0/quote",
             post(move |Json(body): Json<Value>| {
+                let phase = quote_stage.load(Ordering::SeqCst);
                 let ready = quoting.load(Ordering::SeqCst);
                 let dry = body["dry"] == true;
                 sent.send(body).unwrap();
@@ -2858,10 +2864,17 @@ async fn solana_usdt_to_ton_checks_delivery_before_accept_and_retries_before_sig
                             Json(json!({"message":"Quoting for this pair is not available"})),
                         );
                     }
+                    if phase == 1 {
+                        return (StatusCode::TOO_MANY_REQUESTS, Json(json!({})));
+                    }
                     let mut quote = json!({"quoteId":"sol-ton", "amountIn":"1020000", "amountOut":"1000000"});
                     if !dry {
                         quote["amountIn"] = json!("1135000");
+                        quote["depositMemo"] = json!("00123");
                         quote["deposit_address"] = json!(bs58::encode([2;32]).into_string());
+                    }
+                    if phase == 2 {
+                        quote["amountIn"] = json!("2000000");
                     }
                     (StatusCode::CREATED, Json(json!({"quote":quote})))
                 }
@@ -2869,9 +2882,23 @@ async fn solana_usdt_to_ton_checks_delivery_before_accept_and_retries_before_sig
         )
         .route(
             "/v0/status",
-            get(|| async {
-                Json(json!({"status":"SUCCESS","swapDetails":{"recipient":PAYEE,"amountOut":"1000000"}}))
+            get(move |axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String,String>>| {
+                assert_eq!(params["depositMemo"], "00123");
+                let phase = status_stage.load(Ordering::SeqCst);
+                async move {
+                    match phase {
+                        3 => (StatusCode::OK, Json(json!({"status":"PENDING_DEPOSIT"}))),
+                        4 => (StatusCode::OK, Json(json!({"status":"PROCESSING"}))),
+                        5 => (StatusCode::SERVICE_UNAVAILABLE, Json(json!({}))),
+                        _ => (StatusCode::OK, Json(json!({"status":"SUCCESS","swapDetails":{"recipient":PAYEE,"amountOutFormatted":"1"}}))),
+                    }
+                }
             }),
+        )
+        .route("/v0/deposit/submit", post(move |Json(body): Json<Value>| {
+            notify.send(body).unwrap();
+            async { StatusCode::CREATED }
+        })
         );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
@@ -2919,6 +2946,14 @@ async fn solana_usdt_to_ton_checks_delivery_before_accept_and_retries_before_sig
     assert_eq!(offer_state(&service, &owner).await, "open");
 
     available.store(true, Ordering::SeqCst);
+    stage.store(2, Ordering::SeqCst);
+    assert!(matches!(
+        service.accept_offer(&taker, id, "accept", source()).await,
+        Err(super::error::Error::IntentsQuoteOverBudget)
+    ));
+    assert_eq!(offer_state(&service, &owner).await, "open");
+    assert_eq!(quotes.try_recv().unwrap()["dry"], true);
+    stage.store(0, Ordering::SeqCst);
     let deal = service
         .accept_offer(&taker, id, "accept", source())
         .await
@@ -2980,6 +3015,22 @@ async fn solana_usdt_to_ton_checks_delivery_before_accept_and_retries_before_sig
     assert!(!broadcast.load(Ordering::SeqCst));
 
     available.store(true, Ordering::SeqCst);
+    for phase in [1, 2] {
+        stage.store(phase, Ordering::SeqCst);
+        service.temp_settlement_tick().await.unwrap();
+        assert_eq!(quotes.try_recv().unwrap()["dry"], false);
+        assert!(wallets::due_settlements(&client).await.unwrap().is_empty());
+        assert!(!broadcast.load(Ordering::SeqCst));
+        client.execute(advance, &[&trade]).await.unwrap();
+        let row = wallets::due_settlements(&client)
+            .await
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(row.attempts, 2);
+        assert_eq!(row.state, "awaiting_payment");
+    }
+    stage.store(0, Ordering::SeqCst);
     service.temp_settlement_tick().await.unwrap();
     let fresh = quotes.try_recv().unwrap();
     assert_eq!(fresh["dry"], false);
@@ -2994,7 +3045,13 @@ async fn solana_usdt_to_ton_checks_delivery_before_accept_and_retries_before_sig
         assert_eq!(fresh[field], preview[field]);
     }
     // A delayed refusal must never release the signed deposit for a second send.
-    wallets::defer_intents_quote(&client, &trade).await.unwrap();
+    wallets::defer_intents_quote(
+        &client,
+        &trade,
+        &super::error::Error::IntentsPairUnavailable,
+    )
+    .await
+    .unwrap();
     let stored = wallets::due_settlements(&client)
         .await
         .unwrap()
@@ -3004,6 +3061,27 @@ async fn solana_usdt_to_ton_checks_delivery_before_accept_and_retries_before_sig
     assert_eq!(stored.source_units.as_deref(), Some("1135000"));
     assert!(stored.payout_signed_transaction.is_some());
     assert!(broadcast.load(Ordering::SeqCst));
+    assert_eq!(stored.deposit_memo.as_deref(), Some("00123"));
+    for phase in [3, 4, 5] {
+        stage.store(phase, Ordering::SeqCst);
+        service.temp_settlement_tick().await.unwrap();
+        let current = wallets::due_settlements(&client)
+            .await
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(current.state, "intents_submitted");
+        assert_eq!(current.deposit_reference, stored.deposit_reference);
+        assert_eq!(
+            current.payout_signed_transaction,
+            stored.payout_signed_transaction
+        );
+    }
+    let notice = notifications.try_recv().unwrap();
+    assert_eq!(notice["txHash"], json!(stored.deposit_reference));
+    assert_eq!(notice["depositMemo"], "00123");
+    assert!(notifications.try_recv().is_err());
+    stage.store(6, Ordering::SeqCst);
     service.temp_settlement_tick().await.unwrap();
     assert_eq!(
         wallets::settlement_state(&client, &trade)

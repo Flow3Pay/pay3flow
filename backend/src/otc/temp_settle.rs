@@ -15,7 +15,9 @@ use super::{
     temp_wallet::{self, WalletMaterial},
     Service,
 };
-use crate::route_engine::{Amount, Asset, NearPairUnavailable, NearQuote, NearQuoteRequest};
+use crate::route_engine::{
+    Amount, Asset, NearPairUnavailable, NearQuote, NearQuoteHttpError, NearQuoteRequest,
+};
 use serde_json::{json, Value};
 
 const FEE_SWEEP_THRESHOLD_UNITS: u128 = 1_000_000;
@@ -796,6 +798,11 @@ impl Service {
                 tracing::debug!(%chain, %output_network, dry, %error, "otc.temp.intents_quote_failed");
                 if error.is::<NearPairUnavailable>() {
                     Error::IntentsPairUnavailable
+                } else if error.downcast_ref::<NearQuoteHttpError>().is_some_and(|e|
+                    e.status.is_server_error() || matches!(e.status.as_u16(), 408 | 429))
+                    || error.downcast_ref::<reqwest::Error>().is_some_and(|e| e.is_timeout() || e.is_connect() || e.is_request())
+                {
+                    Error::IntentsQuoteUnavailable
                 } else {
                     Error::RouteUnavailable
                 }
@@ -810,6 +817,25 @@ impl Service {
         }
         let source_units = amount::units(&quote.input.value, 6)?;
         Ok((quote, source_units))
+    }
+
+    pub(super) async fn intents_source_balance(
+        &self,
+        body: &Value,
+        chain: &str,
+        address: &str,
+    ) -> Result<u128> {
+        if let Some(chain) = TokenChain::parse(chain) {
+            let rpcs = self
+                .cfg
+                .p2p_chain_endpoints(chain.id())
+                .ok_or_else(|| invalid("temporary-wallet RPC endpoints are not configured"))?;
+            self.token_custody_balance(chain, rpcs, address, token_contract(body)?)
+                .await
+        } else {
+            let net = self.temp_net(chain, body)?;
+            self.erc20_balance_of(&net, address, &json!("latest")).await
+        }
     }
 
     async fn temp_intents_payout(
@@ -828,23 +854,12 @@ impl Service {
             // The deal fee can be smaller than the fixed route cost on small
             // deals. A recycled temporary wallet may still hold enough to fund
             // the route; never sign more than the wallet actually holds.
-            let balance = if let Some(chain) = source_chain {
-                let rpcs = self
-                    .cfg
-                    .p2p_chain_endpoints(chain.id())
-                    .ok_or_else(|| invalid("temporary-wallet RPC endpoints are not configured"))?;
-                let token = token_contract(&row.body)?;
-                self.token_custody_balance(chain, rpcs, &row.address, token)
-                    .await?
-            } else {
-                let net = self.temp_net(&row.chain, &row.body)?;
-                self.erc20_balance_of(&net, &row.address, &json!("latest"))
-                    .await?
-            };
+            let balance = self
+                .intents_source_balance(&row.body, &row.chain, &row.address)
+                .await?;
             if source_units > balance {
-                return Err(super::error::Error::Conflict(
-                    "the cross-network route costs exceed the withheld service fee".into(),
-                ));
+                tracing::debug!(trade=%row.trade_id, source_units, balance, "otc.temp.intents_over_budget");
+                return Err(Error::IntentsQuoteOverBudget);
             }
             tracing::info!(
                 trade = %row.trade_id,
@@ -947,6 +962,8 @@ impl Service {
         };
         match status.status.to_ascii_uppercase().as_str() {
             "SUCCESS" => {
+                repo::temp_wallets::record_intents_progress(client, &row.trade_id, "SUCCESS")
+                    .await?;
                 if intents_output(&status).is_none_or(|delivered| delivered < payout) {
                     return Err(invalid(
                         "Intents success has no verifiable booked payout amount",
@@ -977,6 +994,17 @@ impl Service {
                 )
                 .await?;
             }
+            "PROCESSING" | "INCOMPLETE_DEPOSIT" => {
+                // 1Click has seen funds. A lagging origin RPC must never
+                // invalidate this deposit or trigger a replacement signature.
+                repo::temp_wallets::record_intents_progress(
+                    client,
+                    &row.trade_id,
+                    &status.status.to_ascii_uppercase(),
+                )
+                .await?;
+                repo::temp_wallets::stall_expired_intents(client, &row.trade_id).await?;
+            }
             _ => self.resume_intents_deposit(client, row).await?,
         }
         Ok(false)
@@ -988,6 +1016,10 @@ impl Service {
         row: &repo::temp_wallets::SettlementRow,
     ) -> Result<()> {
         if repo::temp_wallets::stall_expired_intents(client, &row.trade_id).await? {
+            return Ok(());
+        }
+        // A subsequent status outage does not undo evidence of a deposit.
+        if repo::temp_wallets::intents_funds_seen(client, &row.trade_id).await? {
             return Ok(());
         }
         // Older rows have only the reference. Keep polling their original quote.
@@ -1002,7 +1034,31 @@ impl Service {
             .settlement_transfer_confirmed(row, chain, rpcs, reference)
             .await?
         {
-            Some(true) => {}
+            Some(true) => {
+                repo::temp_wallets::record_intents_progress(
+                    client,
+                    &row.trade_id,
+                    "DEPOSIT_CONFIRMED",
+                )
+                .await?;
+                // TON uses a local message reference, not a transaction hash.
+                if chain != Some(TokenChain::Ton) {
+                    if let (Some(provider), Some(address)) =
+                        (&self.near_intents, &row.deposit_address)
+                    {
+                        if let Err(error) = provider
+                            .submit_deposit_tx_with_memo(
+                                reference,
+                                address,
+                                row.deposit_memo.as_deref(),
+                            )
+                            .await
+                        {
+                            tracing::debug!(trade=%row.trade_id, %error, "otc.temp.deposit_notification_failed");
+                        }
+                    }
+                }
+            }
             Some(false) => {
                 repo::temp_wallets::set_state(
                     client, &row.trade_id, "failed",
@@ -3175,10 +3231,14 @@ async fn finish_payout_attempt(
             )
             .await?;
         }
-        Err(Error::IntentsPairUnavailable) => {
+        Err(
+            error @ (Error::IntentsPairUnavailable
+            | Error::IntentsQuoteUnavailable
+            | Error::IntentsQuoteOverBudget),
+        ) => {
             // No deposit was signed. Back off without exhausting the ordinary
             // settlement failure budget during a provider outage.
-            repo::temp_wallets::defer_intents_quote(client, trade).await?;
+            repo::temp_wallets::defer_intents_quote(client, trade, &error).await?;
             tracing::debug!(%trade, "otc.temp.intents_quote_deferred");
         }
         Err(error) => {
