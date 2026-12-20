@@ -400,11 +400,6 @@ impl Service {
     /// hash before retrying an ambiguous broadcast.
     pub(crate) async fn ever_send_boc(&self, boc: &str) -> Result<()> {
         use base64::Engine as _;
-        let endpoint = self
-            .cfg
-            .everscale_graphql
-            .first()
-            .ok_or_else(|| invalid("no Everscale endpoint configured for sending"))?;
         // Public Evercloud exposes no `sendMessage` mutation; it accepts an
         // external message as a request keyed by the message hash instead.
         let message = everscale_types::boc::Boc::decode_base64(boc)
@@ -416,22 +411,44 @@ impl Service {
             .map_err(|_| invalid("system clock is before the Unix epoch"))?
             .as_millis()
             .saturating_add(300_000) as f64;
-        let mut request = self.http.post(endpoint).json(&json!({
+        let payload = json!({
             "query": "mutation Post($requests:[Request!]){postRequests(requests:$requests)}",
             "variables": {"requests": [{"id": id, "body": boc, "expireAt": expire_at}]},
-        }));
-        if let Some(authorization) = &self.cfg.everscale_graphql_authorization {
-            request = request.header("Authorization", authorization);
+        });
+        // A timeout may follow acceptance. Fail over with the same signed
+        // bytes and request ID so either endpoint can relay only this message.
+        for (index, endpoint) in self.cfg.everscale_graphql.iter().take(2).enumerate() {
+            let mut request = self.http.post(endpoint).json(&payload);
+            if let Some(authorization) = &self.cfg.everscale_graphql_authorization {
+                request = request.header("Authorization", authorization);
+            }
+            let response = async {
+                request
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .json::<Value>()
+                    .await
+            }
+            .await;
+            match response {
+                Ok(body)
+                    if body["errors"].is_null()
+                        && body["data"]["postRequests"]
+                            .as_array()
+                            .is_some_and(|ids| !ids.is_empty()) =>
+                {
+                    return Ok(())
+                }
+                Ok(_) => tracing::debug!(index, "otc.ever.broadcast_rejected"),
+                Err(error) => {
+                    tracing::debug!(index, error=%error.without_url(), "otc.ever.broadcast_failed")
+                }
+            }
         }
-        let body: Value = request.send().await?.error_for_status()?.json().await?;
-        if body.get("errors").is_some()
-            || body["data"]["postRequests"]
-                .as_array()
-                .map_or(true, |accepted| accepted.is_empty())
-        {
-            return Err(invalid("Everscale rejected the external message"));
-        }
-        Ok(())
+        Err(invalid(
+            "no Everscale endpoint acknowledged the external message",
+        ))
     }
 
     /// Signs an EVER transfer without broadcasting. Callers persist the BOC

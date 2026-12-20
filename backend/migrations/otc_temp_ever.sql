@@ -8,3 +8,7 @@ ALTER TABLE otc_temp_settlements ADD COLUMN IF NOT EXISTS ever_reference TEXT;
 ALTER TABLE otc_temp_settlements ADD COLUMN IF NOT EXISTS ever_signed_message BYTEA;
 ALTER TABLE otc_temp_settlements ADD COLUMN IF NOT EXISTS ever_attempts INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE otc_temp_settlements ADD COLUMN IF NOT EXISTS ever_error TEXT;
+-- A missing broadcast response does not imply that the message has expired.
+ALTER TABLE otc_temp_settlements ADD COLUMN IF NOT EXISTS ever_signed_at TIMESTAMPTZ;
+UPDATE otc_temp_settlements SET ever_signed_at=updated_at
+ WHERE ever_state='submitted' AND ever_signed_at IS NULL;

@@ -38,11 +38,15 @@ const EXPIRE_QUOTES: &str =
 /// operator must be paged; only live deals qualify, otherwise resolved trades
 /// would page forever.
 const STALLED_SETTLEMENTS: &str = "SELECT s.trade_id,
-    CASE WHEN s.state='intents_submitted' THEN 'intents_incomplete_deposit'
+    CASE WHEN s.ever_state IN ('failed','underfunded') THEN 'ever_' || s.ever_state
+         WHEN s.ever_state='submitted' AND s.ever_attempts>=10 THEN 'ever_delayed'
+         WHEN s.state='intents_submitted' THEN 'intents_incomplete_deposit'
          WHEN s.state='awaiting_payment' THEN COALESCE(s.intents_progress,'intents_pair_unavailable')
          ELSE s.state END
     FROM otc_temp_settlements s JOIN otc_p2p_trades t ON t.id=s.trade_id
     WHERE (s.state IN ('stalled','failed','intents_refunded')
+        OR s.ever_state IN ('failed','underfunded')
+        OR (s.ever_state='submitted' AND s.ever_attempts>=10)
         OR (s.state='intents_submitted' AND s.intents_progress='INCOMPLETE_DEPOSIT')
         OR (s.state='awaiting_payment' AND s.quote_attempts>=10))
     AND t.state IN ('delivery_pending','expired','cancelled') ORDER BY s.updated_at LIMIT 50";

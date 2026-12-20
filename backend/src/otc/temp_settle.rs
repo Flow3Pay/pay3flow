@@ -27,6 +27,12 @@ const FEE_SWEEP_THRESHOLD_UNITS: u128 = 1_000_000;
 /// never holds the reserve in full and must not be asked for it again.
 const EVER_PAYOUT_FEE_ALLOWANCE_UNITS: u128 = 2_000_000;
 
+fn ever_required_balance(units: u128) -> Result<u128> {
+    units
+        .checked_add(EVER_PAYOUT_FEE_ALLOWANCE_UNITS)
+        .ok_or_else(|| invalid("EVER payout amount overflow"))
+}
+
 impl Service {
     /// Reports whether every configured EVM custody route has an existing,
     /// readable treasury with the configured minimum native gas reserve.
@@ -628,9 +634,9 @@ impl Service {
                 }
                 let balance = self.erc20_balance_of(&net, &row.address, &latest).await?;
                 if balance < gross {
-                    repo::temp_wallets::set_state(&client, &row.trade_id, "awaiting_payment", None)
-                        .await?;
-                    return Ok(());
+                    return Err(invalid(
+                        "verified payment is below the booked wallet balance",
+                    ));
                 }
                 let material = self.material(row)?;
                 let same_network = row.body["stablecoin_network"]
@@ -1862,9 +1868,9 @@ impl Service {
                     .token_custody_balance(chain, rpcs, &row.address, &token)
                     .await?;
                 if balance < gross {
-                    repo::temp_wallets::set_state(&client, &row.trade_id, "awaiting_payment", None)
-                        .await?;
-                    return Ok(());
+                    return Err(invalid(
+                        "verified payment is below the booked wallet balance",
+                    ));
                 }
                 if !self
                     .ensure_token_native_gas(&client, row, chain, rpcs)
@@ -2869,20 +2875,30 @@ impl Service {
                 .ever_reference
                 .as_deref()
                 .ok_or_else(|| invalid("EVER payout reference is missing"))?;
+            let (units, payee) = Self::ever_payout_terms(row)?;
             let data = self
                 .ever_agree(
-                    "query($id:String!){transactions(filter:{in_msg:{eq:$id}},limit:1){id aborted compute{success}}}",
+                    "query($id:String!){transactions(filter:{in_msg:{eq:$id}},limit:1){id status aborted compute{success} action{success} out_messages{id src dst value bounced}}}",
                     json!({"id": reference}),
                 )
                 .await?;
             let Some(transaction) = data["transactions"]
                 .as_array()
-                .and_then(|rows| rows.first())
+                .ok_or_else(|| invalid("missing EVER transaction list"))?
+                .first()
             else {
-                // A message that never reached the chain expires, and replaying
-                // it would keep failing forever. Sign a fresh one instead.
-                if row.ever_attempts >= 12 {
-                    let (units, payee) = Self::ever_payout_terms(row)?;
+                if row.ever_expired {
+                    // This wallet is unique to the deal and deploys on its
+                    // first send. An active account contradicts a missing
+                    // transaction; never replace the signature in that case.
+                    let account = self.ever_account(&row.address).await?;
+                    if row.ever_attempts >= 59
+                        || account["acc_type"] != 0
+                        || super::chain::number(&account["balance"])?
+                            < ever_required_balance(units)?
+                    {
+                        return Err(invalid("expired EVER message needs reconciliation"));
+                    }
                     let material = self.material_for(
                         &row.chain,
                         row.derivation_index,
@@ -2893,6 +2909,7 @@ impl Service {
                     if !repo::temp_wallets::resign_ever(
                         &client,
                         &row.trade_id,
+                        reference,
                         &fresh,
                         boc.as_bytes(),
                     )
@@ -2919,16 +2936,55 @@ impl Service {
                 .await?;
                 return Ok(());
             };
-            if transaction["aborted"] == true || transaction["compute"]["success"] != true {
+            if transaction["status"] != 3 {
+                return Err(invalid("EVER payout is not finalized yet"));
+            }
+            if transaction["aborted"] != false
+                || transaction["compute"]["success"] != true
+                || transaction["action"]["success"] != true
+            {
                 repo::temp_wallets::set_ever_state(
                     &client,
                     &row.trade_id,
                     "failed",
                     None,
-                    Some("EVER payout transaction aborted"),
+                    Some("EVER payout transaction or send action failed"),
                 )
                 .await?;
                 return Ok(());
+            }
+            // EverWallet uses IGNORE_ERRORS. Successful computation alone
+            // does not prove that the booked internal message was emitted.
+            let outgoing = transaction["out_messages"]
+                .as_array()
+                .and_then(|messages| match messages.as_slice() {
+                    [message] => Some(message),
+                    _ => None,
+                })
+                .ok_or_else(|| invalid("EVER payout message is missing or ambiguous"))?;
+            if outgoing["src"] != row.address
+                || outgoing["dst"] != payee
+                || outgoing["bounced"] != false
+                || super::chain::number(&outgoing["value"])? != units
+            {
+                return Err(invalid(
+                    "EVER outgoing payment differs from the booked payout",
+                ));
+            }
+            let message = outgoing["id"]
+                .as_str()
+                .ok_or_else(|| invalid("EVER payment has no message id"))?;
+            let receipt = self.ever_agree(
+                "query($id:String!){transactions(filter:{in_msg:{eq:$id}},limit:1){status account_addr balance_delta bounce{bounce_type}}}",
+                json!({"id":message}),
+            ).await?;
+            let received = &receipt["transactions"][0];
+            if received["status"] != 3
+                || received["account_addr"] != payee
+                || !received["bounce"].is_null()
+                || super::chain::number(&received["balance_delta"])? == 0
+            {
+                return Err(invalid("EVER receiving credit is not finalized"));
             }
             // The buyer receives EVER first. The USD worker only releases the
             // withheld seller stablecoin once this row is marked paid, so a
@@ -2956,14 +3012,11 @@ impl Service {
         // The deposit carries the booked amount plus `p2p_ever_fee_reserve`,
         // minus the receiving transaction's own fee. Only the outgoing cost has
         // to be covered from what actually arrived.
-        let needed = units
-            .checked_add(EVER_PAYOUT_FEE_ALLOWANCE_UNITS)
-            .ok_or_else(|| invalid("EVER payout amount overflow"))?;
-        if balance < needed {
+        if balance < ever_required_balance(units)? {
             repo::temp_wallets::set_ever_state(
                 &client,
                 &row.trade_id,
-                "pending",
+                "underfunded",
                 None,
                 Some("temporary EVER wallet is not funded enough for payout"),
             )

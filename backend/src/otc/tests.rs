@@ -3097,3 +3097,98 @@ async fn solana_usdt_to_ton_checks_delivery_before_accept_and_retries_before_sig
     rpc.abort();
     cleanup(service, task).await;
 }
+
+#[tokio::test]
+#[ignore = "requires OTC_TEST_DATABASE_URL"]
+async fn ever_forwarding_recovers_without_paying_twice_or_releasing_usd_early() {
+    use super::repo::{temp_wallets as wallets, workers};
+    use axum::{extract::Path, routing::post, Json, Router};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let (mut service, task, owner, taker) = p2p_fixture().await;
+    Arc::make_mut(&mut service.cfg).temp_wallets = true;
+    Arc::make_mut(&mut service.cfg).temp_gas_reserve = "0.000000000000000001".into();
+    let offer = published_offer(&service, &owner, Direction::Sell).await;
+    let deal = service
+        .accept_offer(&taker, offer, "accept", acceptance())
+        .await
+        .unwrap();
+    let trade = deal_id(&deal).await;
+    let client = service.pool.get().await.unwrap();
+    let wallet = client.query_one(
+        "SELECT w.address,t.body FROM otc_temp_wallets w JOIN otc_p2p_trades t ON w.trade_id=t.id WHERE w.trade_id=$1 AND w.role='ever'",
+        &[&trade]).await.unwrap();
+    let address: String = wallet.get(0);
+    let body: Value = wallet.get(1);
+    client.batch_execute(&format!(
+        "UPDATE otc_p2p_trades SET state='delivery_pending' WHERE id='{trade}';
+         INSERT INTO otc_p2p_attempts(id,trade_id,kind,payer_actor,chain,state,instructions,idempotency_key)
+         VALUES(gen_random_uuid(),'{trade}','payment','buyer','ethereum','verified','{{}}','p'),
+               (gen_random_uuid(),'{trade}','payout','seller','everscale','verified','{{\"leg\":{{\"recipient\":\"{address}\"}}}}','e');"
+    )).await.unwrap();
+    let stage = Arc::new(AtomicUsize::new(0));
+    let rpc_stage = stage.clone();
+    let (sent, mut messages) = tokio::sync::mpsc::unbounded_channel();
+    let app = Router::new().route("/:endpoint", post(move |Path(endpoint): Path<String>, Json(request): Json<Value>| {
+        let phase = rpc_stage.load(Ordering::SeqCst);
+        let query = request["query"].as_str().unwrap();
+        let reply = if query.contains("postRequests") {
+            sent.send(request["variables"]["requests"][0].clone()).unwrap();
+            if endpoint == "a" { json!({"errors":[{"message":"unavailable"}]}) }
+            else { json!({"data":{"postRequests":["ok"]}}) }
+        } else if query.contains("accounts") {
+            let balance = if phase == 0 {0u64} else {251_000_000_000};
+            json!({"data":{"accounts":[{"balance":balance,"acc_type":if phase==2 {1} else {0}}]}})
+        } else if phase < 3 {
+            json!({"data":{"transactions":[]}})
+        } else if query.contains("out_messages") {
+            let mut messages = json!([]);
+            if phase > 3 {
+                messages = json!([{"id":"internal","src":address,"dst":body["ever_payee"],"value":body["ever_units"],"bounced":false}]);
+            }
+            json!({"data":{"transactions":[{"status":3,"aborted":false,"compute":{"success":true},"action":{"success":true},"out_messages":messages}]}})
+        } else {
+            assert_eq!(request["variables"]["id"], "internal");
+            json!({"data":{"transactions":[{"status":if phase == 4 {1} else {3},"balance_delta":"249999999999","account_addr":body["ever_payee"]}]}})
+        };
+        async move { Json(reply) }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let rpc = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    Arc::make_mut(&mut service.cfg).everscale_graphql =
+        vec![format!("{base}/a"), format!("{base}/b")];
+    let advance =
+        "UPDATE otc_temp_settlements SET updated_at=now()-interval '3 minutes' WHERE trade_id=$1";
+    service.temp_settlement_tick().await.unwrap();
+    assert_eq!(
+        workers::stalled_settlements(&client).await.unwrap(),
+        vec![(trade, "ever_underfunded".into())]
+    );
+    assert!(messages.try_recv().is_err());
+    assert!(wallets::due_ever_payouts(&client).await.unwrap().is_empty());
+    stage.store(1, Ordering::SeqCst);
+    client.execute(advance, &[&trade]).await.unwrap();
+    service.temp_settlement_tick().await.unwrap();
+    let original = messages.try_recv().unwrap();
+    assert_eq!(original, messages.try_recv().unwrap());
+    client.execute(advance, &[&trade]).await.unwrap();
+    service.temp_settlement_tick().await.unwrap();
+    for _ in 0..2 {
+        let retry = messages.try_recv().unwrap();
+        assert_eq!(retry["body"], original["body"]);
+        assert_eq!(retry["id"], original["id"]);
+    }
+    client.execute("UPDATE otc_temp_settlements SET ever_signed_at=now()-interval '15 minutes',ever_attempts=12 WHERE trade_id=$1",&[&trade]).await.unwrap();
+    for phase in 2..=5 {
+        stage.store(phase, Ordering::SeqCst);
+        client.execute(advance, &[&trade]).await.unwrap();
+        assert!(wallets::due_settlements(&client).await.unwrap().is_empty());
+        service.temp_settlement_tick().await.unwrap();
+        assert!(messages.try_recv().is_err());
+    }
+    assert_eq!(wallets::due_settlements(&client).await.unwrap().len(), 1);
+    drop(client);
+    rpc.abort();
+    cleanup(service, task).await;
+}
