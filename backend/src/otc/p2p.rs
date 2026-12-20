@@ -2117,208 +2117,16 @@ impl Service {
     pub(crate) async fn p2p_tick(&self) -> Result<()> {
         let client = self.pool.get().await?;
         let rows = repo::p2p::attempts_to_poll(&client).await?;
-        for (attempt, id, kind, chain, instructions, mut reference) in rows {
-            let leg: Leg = serde_json::from_value(instructions["leg"].clone())?;
-            if chain == "near-intents" {
-                let Some(provider) = &self.near_intents else {
-                    continue;
-                };
-                let deposit_address = instructions["deposit_address"]
-                    .as_str()
-                    .ok_or_else(|| invalid("NEAR Intents deposit address is missing"))?;
-                let deposit_memo = instructions["deposit_memo"].as_str();
-                let status = match provider
-                    .status_with_memo(deposit_address, deposit_memo)
-                    .await
-                {
-                    Ok(status) => status,
-                    Err(error) => {
-                        tracing::warn!(trade=%id, attempt=%attempt, error=%error, "NEAR Intents status poll failed");
-                        continue;
-                    }
-                };
-                let Some(minimum_units) = instructions["minimum_output"]
-                    .as_str()
-                    .and_then(|value| amount::units(value, 6).ok())
-                else {
-                    return Err(invalid("NEAR Intents minimum output is malformed"));
-                };
-                match near_status_outcome(&status, minimum_units) {
-                    NearStatusOutcome::Success(output_units) => {
-                        let identity = reference
-                            .clone()
-                            .or_else(|| {
-                                crate::route_engine::first_string(
-                                    &status.raw,
-                                    &["destinationTxHash", "destination_tx_hash", "txHash"],
-                                )
-                            })
-                            .unwrap_or_else(|| {
-                                instructions["quote_id"]
-                                    .as_str()
-                                    .unwrap_or_default()
-                                    .to_string()
-                            });
-                        let evidence = Evidence {
-                            chain: "near-intents".into(),
-                            identity,
-                            leg,
-                            included_at: Utc::now(),
-                            canonical: true,
-                            finalized: true,
-                            successful: true,
-                            raw: json!({
-                                "provider": "near-intents",
-                                "status": status.raw,
-                                "submitted_reference": reference,
-                                "actual_output_units": output_units.to_string(),
-                                "minimum_output_units": minimum_units.to_string(),
-                            }),
-                        };
-                        self.credit_p2p(attempt, id, &kind, &evidence).await?;
-                    }
-                    NearStatusOutcome::Refunded => {
-                        repo::p2p::fail_polled_attempt(
-                            &client,
-                            &attempt,
-                            &json!({"provider":"near-intents","status":status.raw,"outcome":"refunded"}),
-                        )
-                        .await?;
-                    }
-                    NearStatusOutcome::Failed => {
-                        repo::p2p::fail_polled_attempt(
-                            &client,
-                            &attempt,
-                            &json!({"provider":"near-intents","status":status.raw,"outcome":"failed"}),
-                        )
-                        .await?;
-                    }
-                    NearStatusOutcome::Pending => {
-                        if status.status.eq_ignore_ascii_case("SUCCESS") {
-                            tracing::warn!(trade=%id, attempt=%attempt, "NEAR Intents success output is missing or below the deal minimum");
-                        }
-                        repo::p2p::confirm_polled_attempt(
-                            &client,
-                            &attempt,
-                            &json!({"provider":"near-intents","status":status.raw}),
-                        )
-                        .await?;
-                    }
-                }
-                continue;
-            }
-            // Read the leg back on the network the handoff was built for.
-            let is_evm_chain = super::config::evm_chain_id(&chain).is_some();
-            let evm_net = || super::chain::EvmNet {
-                rpcs: self.cfg.p2p_evm_rpcs(&chain).unwrap_or_default().to_vec(),
-                chain_id: instructions["call"]["chain_id"]
-                    .as_u64()
-                    .or_else(|| super::config::evm_chain_id(&chain))
-                    .unwrap_or_else(|| self.cfg.p2p_chain()),
-                usdt: instructions["call"]["to"]
-                    .as_str()
-                    .map(str::to_string)
-                    .unwrap_or_else(|| self.cfg.p2p_usdt().to_string()),
-            };
-            if reference.is_none() {
-                let located = if is_evm_chain {
-                    self.locate_ethereum(&leg, &instructions, &evm_net())
-                        .await
-                        .unwrap_or(None)
-                } else if chain == "everscale" {
-                    self.locate_everscale(&leg, &instructions)
-                        .await
-                        .unwrap_or(None)
-                } else if chain == "solana" {
-                    let eps = self
-                        .cfg
-                        .p2p_chain_endpoints(&chain)
-                        .unwrap_or_default()
-                        .to_vec();
-                    self.locate_solana(&leg, &instructions, &eps)
-                        .await
-                        .unwrap_or(None)
-                } else {
-                    None
-                };
-                if let Some(found) = located {
-                    repo::p2p::set_attempt_reference(&client, &attempt, &found).await?;
-                    reference = Some(found);
-                }
-            }
-            let Some(reference) = reference else { continue };
-            let result = if chain == "ethereum" {
-                let nonce = instructions["call"]["nonce"]
-                    .as_str()
-                    .and_then(|n| u128::from_str_radix(n.trim_start_matches("0x"), 16).ok());
-                self.ethereum_evidence(&reference, &leg, nonce, &evm_net())
-                    .await
-            } else if is_evm_chain {
-                let nonce = instructions["call"]["nonce"]
-                    .as_str()
-                    .and_then(|n| u128::from_str_radix(n.trim_start_matches("0x"), 16).ok());
-                let mut result = self
-                    .ethereum_evidence(&reference, &leg, nonce, &evm_net())
-                    .await;
-                if let Ok(Some(evidence)) = &mut result {
-                    evidence.chain = chain.clone();
-                }
-                result
-            } else if chain == "everscale" {
-                self.everscale_deal_evidence(&reference, &leg).await
+        let mut checked = Vec::with_capacity(rows.len());
+        for row in rows {
+            let (attempt, id) = (row.0, row.1);
+            if let Err(error) = self.poll_p2p_attempt(&client, row).await {
+                tracing::warn!(trade=%id, %attempt, %error, "otc.p2p.poll_failed");
             } else {
-                let endpoints = self
-                    .cfg
-                    .p2p_chain_endpoints(&chain)
-                    .unwrap_or_default()
-                    .to_vec();
-                let token = instructions["call"]["contract"]
-                    .as_str()
-                    .or_else(|| instructions["call"]["mint"].as_str())
-                    .or_else(|| instructions["call"]["jetton"].as_str())
-                    .ok_or_else(|| invalid("deal token is missing"))?;
-                match chain.as_str() {
-                    "tron" => {
-                        self.tron_evidence(&reference, &leg, token, &endpoints)
-                            .await
-                    }
-                    "ton" => self.ton_evidence(&reference, &leg, token, &endpoints).await,
-                    "solana" => {
-                        self.solana_evidence(&reference, &leg, token, &endpoints)
-                            .await
-                    }
-                    "near" => {
-                        self.near_evidence(&reference, &leg, token, &endpoints)
-                            .await
-                    }
-                    _ => Err(invalid("unsupported deal network")),
-                }
-            };
-            match result {
-                Ok(Some(evidence)) if evidence.finalized && evidence.successful => {
-                    self.credit_p2p(attempt, id, &kind, &evidence).await?;
-                }
-                Ok(Some(evidence)) if evidence.finalized => {
-                    repo::p2p::fail_attempt(&client, &attempt).await?;
-                    tracing::warn!(trade=%id, attempt=%attempt, "otc.p2p.transfer_failed");
-                }
-                Ok(Some(evidence)) if evidence.successful => {
-                    // The exact authorized transfer is in a block but the chain
-                    // has not finalized it: the recipient already holds the
-                    // funds, so record the sighting before the wait for
-                    // finality instead of leaving it ambiguous.
-                    repo::p2p::mark_deposit_seen(&client, &attempt).await?;
-                    tracing::debug!(trade=%id, attempt=%attempt, "otc.p2p.deposit_seen");
-                }
-                Ok(_) => {}
-                Err(error) => {
-                    // A reader disagreement or a transient RPC fault says nothing about the
-                    // transfer itself; keeping the attempt open is what prevents a resend.
-                    tracing::warn!(trade=%id, attempt=%attempt, error=%error, "otc.p2p.evidence_unreadable");
-                    repo::p2p::keep_confirming(&client, &attempt).await?;
-                }
+                checked.push(attempt);
             }
         }
+        repo::p2p::mark_attempts_checked(&client, &checked).await?;
         drop(client);
         if let Err(error) = self.temp_settlement_tick().await {
             tracing::warn!(error=%error, "otc.p2p.temp_settlement_failed");
@@ -2344,6 +2152,223 @@ impl Service {
         }
         Ok(())
     }
+
+    async fn poll_p2p_attempt(
+        &self,
+        client: &deadpool_postgres::Client,
+        (attempt, id, kind, chain, instructions, mut reference): repo::p2p::PollAttempt,
+    ) -> Result<()> {
+        let leg: Leg = serde_json::from_value(instructions["leg"].clone())?;
+        if chain == "near-intents" {
+            let provider = self.near_intents.as_ref().ok_or(Error::RouteUnavailable)?;
+            let deposit_address = instructions["deposit_address"]
+                .as_str()
+                .ok_or_else(|| invalid("NEAR Intents deposit address is missing"))?;
+            let deposit_memo = instructions["deposit_memo"].as_str();
+            let status = match provider
+                .status_with_memo(deposit_address, deposit_memo)
+                .await
+            {
+                Ok(status) => status,
+                Err(error) => {
+                    tracing::debug!(trade=%id, attempt=%attempt, error=%error, "NEAR Intents status poll failed");
+                    return Err(Error::RouteUnavailable);
+                }
+            };
+            let Some(minimum_units) = instructions["minimum_output"]
+                .as_str()
+                .and_then(|value| amount::units(value, 6).ok())
+            else {
+                return Err(invalid("NEAR Intents minimum output is malformed"));
+            };
+            match near_status_outcome(&status, minimum_units) {
+                NearStatusOutcome::Success(output_units) => {
+                    let identity = reference
+                        .clone()
+                        .or_else(|| {
+                            crate::route_engine::first_string(
+                                &status.raw,
+                                &["destinationTxHash", "destination_tx_hash", "txHash"],
+                            )
+                        })
+                        .unwrap_or_else(|| {
+                            instructions["quote_id"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .to_string()
+                        });
+                    let evidence = Evidence {
+                        chain: "near-intents".into(),
+                        identity,
+                        leg,
+                        included_at: Utc::now(),
+                        canonical: true,
+                        finalized: true,
+                        successful: true,
+                        raw: json!({
+                            "provider": "near-intents",
+                            "status": status.raw,
+                            "submitted_reference": reference,
+                            "actual_output_units": output_units.to_string(),
+                            "minimum_output_units": minimum_units.to_string(),
+                        }),
+                    };
+                    self.credit_p2p(attempt, id, &kind, &evidence).await?;
+                }
+                NearStatusOutcome::Refunded => {
+                    repo::p2p::fail_polled_attempt(
+                            client,
+                            &attempt,
+                            &json!({"provider":"near-intents","status":status.raw,"outcome":"refunded"}),
+                        )
+                        .await?;
+                }
+                NearStatusOutcome::Failed => {
+                    repo::p2p::fail_polled_attempt(
+                        client,
+                        &attempt,
+                        &json!({"provider":"near-intents","status":status.raw,"outcome":"failed"}),
+                    )
+                    .await?;
+                }
+                NearStatusOutcome::Pending => {
+                    if status.status.eq_ignore_ascii_case("SUCCESS") {
+                        tracing::warn!(trade=%id, attempt=%attempt, "NEAR Intents success output is missing or below the deal minimum");
+                    }
+                    // A funded quote cannot expire as an unpaid deal,
+                    // even if a later status read is unavailable.
+                    let phase = status.status.to_ascii_uppercase();
+                    let funded = matches!(
+                        phase.as_str(),
+                        "PROCESSING" | "INCOMPLETE_DEPOSIT" | "SUCCESS"
+                    );
+                    repo::p2p::confirm_polled_attempt(
+                        client,
+                        &attempt,
+                        &json!({"provider":"near-intents","status":status.raw}),
+                        funded.then_some(phase.as_str()),
+                    )
+                    .await?;
+                }
+            }
+            return Ok(());
+        }
+        // Read the leg back on the network the handoff was built for.
+        let is_evm_chain = super::config::evm_chain_id(&chain).is_some();
+        let evm_net = || super::chain::EvmNet {
+            rpcs: self.cfg.p2p_evm_rpcs(&chain).unwrap_or_default().to_vec(),
+            chain_id: instructions["call"]["chain_id"]
+                .as_u64()
+                .or_else(|| super::config::evm_chain_id(&chain))
+                .unwrap_or_else(|| self.cfg.p2p_chain()),
+            usdt: instructions["call"]["to"]
+                .as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| self.cfg.p2p_usdt().to_string()),
+        };
+        if reference.is_none() {
+            let located = if is_evm_chain {
+                self.locate_ethereum(&leg, &instructions, &evm_net())
+                    .await
+                    .unwrap_or(None)
+            } else if chain == "everscale" {
+                self.locate_everscale(&leg, &instructions)
+                    .await
+                    .unwrap_or(None)
+            } else if chain == "solana" {
+                let eps = self
+                    .cfg
+                    .p2p_chain_endpoints(&chain)
+                    .unwrap_or_default()
+                    .to_vec();
+                self.locate_solana(&leg, &instructions, &eps)
+                    .await
+                    .unwrap_or(None)
+            } else {
+                None
+            };
+            if let Some(found) = located {
+                repo::p2p::set_attempt_reference(client, &attempt, &found).await?;
+                reference = Some(found);
+            }
+        }
+        let Some(reference) = reference else {
+            return Ok(());
+        };
+        let result = if chain == "ethereum" {
+            let nonce = instructions["call"]["nonce"]
+                .as_str()
+                .and_then(|n| u128::from_str_radix(n.trim_start_matches("0x"), 16).ok());
+            self.ethereum_evidence(&reference, &leg, nonce, &evm_net())
+                .await
+        } else if is_evm_chain {
+            let nonce = instructions["call"]["nonce"]
+                .as_str()
+                .and_then(|n| u128::from_str_radix(n.trim_start_matches("0x"), 16).ok());
+            let mut result = self
+                .ethereum_evidence(&reference, &leg, nonce, &evm_net())
+                .await;
+            if let Ok(Some(evidence)) = &mut result {
+                evidence.chain = chain.clone();
+            }
+            result
+        } else if chain == "everscale" {
+            self.everscale_deal_evidence(&reference, &leg).await
+        } else {
+            let endpoints = self
+                .cfg
+                .p2p_chain_endpoints(&chain)
+                .unwrap_or_default()
+                .to_vec();
+            let token = instructions["call"]["contract"]
+                .as_str()
+                .or_else(|| instructions["call"]["mint"].as_str())
+                .or_else(|| instructions["call"]["jetton"].as_str())
+                .ok_or_else(|| invalid("deal token is missing"))?;
+            match chain.as_str() {
+                "tron" => {
+                    self.tron_evidence(&reference, &leg, token, &endpoints)
+                        .await
+                }
+                "ton" => self.ton_evidence(&reference, &leg, token, &endpoints).await,
+                "solana" => {
+                    self.solana_evidence(&reference, &leg, token, &endpoints)
+                        .await
+                }
+                "near" => {
+                    self.near_evidence(&reference, &leg, token, &endpoints)
+                        .await
+                }
+                _ => Err(invalid("unsupported deal network")),
+            }
+        };
+        match result {
+            Ok(Some(evidence)) if evidence.finalized && evidence.successful => {
+                self.credit_p2p(attempt, id, &kind, &evidence).await?;
+            }
+            Ok(Some(evidence)) if evidence.finalized => {
+                repo::p2p::fail_attempt(client, &attempt).await?;
+                tracing::warn!(trade=%id, attempt=%attempt, "otc.p2p.transfer_failed");
+            }
+            Ok(Some(evidence)) if evidence.successful => {
+                // The exact authorized transfer is in a block but the chain
+                // has not finalized it: the recipient already holds the
+                // funds, so record the sighting before the wait for
+                // finality instead of leaving it ambiguous.
+                repo::p2p::mark_deposit_seen(client, &attempt).await?;
+                tracing::debug!(trade=%id, attempt=%attempt, "otc.p2p.deposit_seen");
+            }
+            Ok(_) => {}
+            Err(error) => {
+                // A reader disagreement or a transient RPC fault says nothing about the
+                // transfer itself; keeping the attempt open is what prevents a resend.
+                tracing::warn!(trade=%id, attempt=%attempt, error=%error, "otc.p2p.evidence_unreadable");
+                repo::p2p::keep_confirming(client, &attempt).await?;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) async fn credit_p2p(
         &self,
         attempt: Uuid,

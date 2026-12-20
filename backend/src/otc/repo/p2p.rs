@@ -48,9 +48,17 @@ const CANCEL_TRADE: &str =
     "UPDATE otc_p2p_trades SET state='cancelled',updated_at=now() WHERE id=$1";
 const REOPEN_OFFER: &str =
     "UPDATE otc_public_offers SET state='open' WHERE id=$1 AND state='taken' AND expires_at>now()";
-const ATTEMPTS_TO_POLL: &str = "SELECT a.id,a.trade_id,a.kind,a.chain,a.instructions,a.reference FROM otc_p2p_attempts a JOIN otc_p2p_trades t ON t.id=a.trade_id WHERE a.state IN ('prepared','submitted','confirming') AND (t.state IN ('payment_pending','delivery_pending') OR (t.state='completed' AND a.kind='fee')) ORDER BY a.created_at LIMIT 50";
-const FAIL_POLLED_ATTEMPT: &str = "UPDATE otc_p2p_attempts SET state='failed',evidence=$2,updated_at=now() WHERE id=$1 AND state IN ('prepared','submitted','confirming')";
-const CONFIRM_POLLED_ATTEMPT: &str = "UPDATE otc_p2p_attempts SET state='confirming',evidence=$2,updated_at=now() WHERE id=$1 AND state IN ('submitted','confirming')";
+const ATTEMPTS_TO_POLL: &str = "WITH due AS (
+    SELECT a.id FROM otc_p2p_attempts a JOIN otc_p2p_trades t ON t.id=a.trade_id
+    WHERE a.state IN ('prepared','submitted','confirming')
+      AND (t.state IN ('payment_pending','delivery_pending') OR (t.state='completed' AND a.kind='fee'))
+    ORDER BY a.last_polled_at NULLS FIRST, a.created_at, a.id LIMIT 50 FOR UPDATE OF a SKIP LOCKED
+) UPDATE otc_p2p_attempts a SET last_polled_at=now() FROM due WHERE a.id=due.id
+  RETURNING a.id,a.trade_id,a.kind,a.chain,a.instructions,a.reference";
+const FAIL_POLLED_ATTEMPT: &str = "UPDATE otc_p2p_attempts SET state='failed',intents_progress=NULL,evidence=$2,updated_at=now() WHERE id=$1 AND state IN ('prepared','submitted','confirming')";
+const CONFIRM_POLLED_ATTEMPT: &str = "UPDATE otc_p2p_attempts SET state='confirming',evidence=$2,
+    intents_progress=COALESCE($3,intents_progress),updated_at=now()
+    WHERE id=$1 AND (state IN ('submitted','confirming') OR (state='prepared' AND $3::text IS NOT NULL))";
 const SET_ATTEMPT_REFERENCE: &str =
     "UPDATE otc_p2p_attempts SET reference=$2,state='submitted' WHERE id=$1 AND reference IS NULL";
 const FAIL_ATTEMPT: &str =
@@ -61,14 +69,22 @@ const KEEP_CONFIRMING: &str = "UPDATE otc_p2p_attempts SET state='confirming',up
 /// the bare `confirming` state kept for an unreadable observer; the first
 /// sighting is pinned and survives later RPC disagreements.
 const MARK_DEPOSIT_SEEN: &str = "UPDATE otc_p2p_attempts SET state=CASE WHEN state IN ('prepared','submitted') THEN 'confirming' ELSE state END,deposit_seen_at=COALESCE(deposit_seen_at,now()),updated_at=now() WHERE id=$1";
-const STALE_TRADES: &str = "SELECT id,offer_id FROM otc_p2p_trades WHERE state='payment_pending' AND pay_by<now() AND NOT EXISTS(SELECT 1 FROM otc_p2p_attempts WHERE trade_id=otc_p2p_trades.id AND kind='payment' AND (state='verified' OR (state='confirming' AND deposit_seen_at IS NOT NULL)))";
-const EXPIRE_TRADE: &str = "UPDATE otc_p2p_trades SET state='expired',updated_at=now() WHERE id=$1 AND state='payment_pending' AND NOT EXISTS(SELECT 1 FROM otc_p2p_attempts WHERE trade_id=$1 AND kind='payment' AND (state='verified' OR (state='confirming' AND deposit_seen_at IS NOT NULL)))";
+const STALE_TRADES: &str = "SELECT id,offer_id FROM otc_p2p_trades WHERE state='payment_pending' AND pay_by<now() AND NOT EXISTS(SELECT 1 FROM otc_p2p_attempts WHERE trade_id=otc_p2p_trades.id AND kind='payment' AND (state='verified'
+        OR (state='confirming' AND (deposit_seen_at IS NOT NULL OR intents_progress IS NOT NULL))
+        OR (state IN ('prepared','submitted','confirming') AND (last_checked_at IS NULL OR last_checked_at<otc_p2p_trades.pay_by))))";
+const EXPIRE_TRADE: &str = "UPDATE otc_p2p_trades SET state='expired',updated_at=now() WHERE id=$1 AND state='payment_pending' AND NOT EXISTS(SELECT 1 FROM otc_p2p_attempts WHERE trade_id=$1 AND kind='payment' AND (state='verified'
+        OR (state='confirming' AND (deposit_seen_at IS NOT NULL OR intents_progress IS NOT NULL))
+        OR (state IN ('prepared','submitted','confirming') AND (last_checked_at IS NULL OR last_checked_at<otc_p2p_trades.pay_by))))";
 const OVERDUE_TRADES: &str = "SELECT id FROM otc_p2p_trades WHERE state='delivery_pending' AND payout_by IS NOT NULL AND payout_by<now()";
 /// Once the seller has deposited EVER into the deal's temporary wallet, both
 /// deposits exist and the deal must be allowed to finish rather than expire and
 /// strand the seller's asset. Unfunded delivery deals still expire normally.
-const EXPIRED_DELIVERY_TRADES: &str = "SELECT id FROM otc_p2p_trades WHERE state='delivery_pending' AND created_at<=now()-interval '24 hours' AND NOT EXISTS(SELECT 1 FROM otc_p2p_attempts WHERE trade_id=otc_p2p_trades.id AND kind='payout' AND (state='verified' OR (state='confirming' AND deposit_seen_at IS NOT NULL)))";
-const EXPIRE_DELIVERY_TRADE: &str = "UPDATE otc_p2p_trades SET state='expired',updated_at=now() WHERE id=$1 AND state='delivery_pending' AND NOT EXISTS(SELECT 1 FROM otc_p2p_attempts WHERE trade_id=$1 AND kind='payout' AND (state='verified' OR (state='confirming' AND deposit_seen_at IS NOT NULL)))";
+const EXPIRED_DELIVERY_TRADES: &str = "SELECT id FROM otc_p2p_trades WHERE state='delivery_pending' AND created_at<=now()-interval '24 hours' AND NOT EXISTS(SELECT 1 FROM otc_p2p_attempts WHERE trade_id=otc_p2p_trades.id AND kind='payout' AND (state='verified'
+        OR (state='confirming' AND (deposit_seen_at IS NOT NULL OR intents_progress IS NOT NULL))
+        OR (state IN ('prepared','submitted','confirming') AND (last_checked_at IS NULL OR last_checked_at<otc_p2p_trades.created_at+interval '24 hours'))))";
+const EXPIRE_DELIVERY_TRADE: &str = "UPDATE otc_p2p_trades SET state='expired',updated_at=now() WHERE id=$1 AND state='delivery_pending' AND NOT EXISTS(SELECT 1 FROM otc_p2p_attempts WHERE trade_id=$1 AND kind='payout' AND (state='verified'
+        OR (state='confirming' AND (deposit_seen_at IS NOT NULL OR intents_progress IS NOT NULL))
+        OR (state IN ('prepared','submitted','confirming') AND (last_checked_at IS NULL OR last_checked_at<otc_p2p_trades.created_at+interval '24 hours'))))";
 const LOCK_FEE_ATTEMPT: &str = "SELECT payer_actor,instructions,chain FROM otc_p2p_attempts WHERE id=$1 AND trade_id=$2 AND kind='fee' FOR UPDATE";
 const VERIFY_FEE_ATTEMPT: &str = "UPDATE otc_p2p_attempts SET state='verified',evidence=$2,updated_at=now() WHERE id=$1 AND kind='fee' AND state IN ('submitted','confirming','prepared')";
 const COLLECT_FEE: &str =
@@ -457,9 +473,11 @@ pub(crate) async fn reopen_offer(
 
 /// Returns `(id, trade_id, kind, chain, instructions, reference)` per polled attempt.
 #[allow(clippy::type_complexity)]
+pub(crate) type PollAttempt = (Uuid, Uuid, String, String, Value, Option<String>);
+
 pub(crate) async fn attempts_to_poll(
     client: &(impl GenericClient + Sync),
-) -> Result<Vec<(Uuid, Uuid, String, String, Value, Option<String>)>> {
+) -> Result<Vec<PollAttempt>> {
     let rows = client.query(ATTEMPTS_TO_POLL, &[]).await?;
     Ok(rows
         .iter()
@@ -474,6 +492,23 @@ pub(crate) async fn attempts_to_poll(
             )
         })
         .collect())
+}
+
+// Only completed polls count for expiry. Selecting a batch is not evidence
+// that the worker reached the attempt, especially across a restart.
+pub(crate) async fn mark_attempts_checked(
+    client: &(impl GenericClient + Sync),
+    attempts: &[Uuid],
+) -> Result<()> {
+    if !attempts.is_empty() {
+        client
+            .execute(
+                "UPDATE otc_p2p_attempts SET last_checked_at=last_polled_at WHERE id=ANY($1)",
+                &[&attempts],
+            )
+            .await?;
+    }
+    Ok(())
 }
 
 pub(crate) async fn fail_polled_attempt(
@@ -491,9 +526,10 @@ pub(crate) async fn confirm_polled_attempt(
     client: &(impl GenericClient + Sync),
     attempt: &Uuid,
     evidence: &Value,
+    progress: Option<&str>,
 ) -> Result<()> {
     client
-        .execute(CONFIRM_POLLED_ATTEMPT, &[attempt, evidence])
+        .execute(CONFIRM_POLLED_ATTEMPT, &[attempt, evidence, &progress])
         .await?;
     Ok(())
 }

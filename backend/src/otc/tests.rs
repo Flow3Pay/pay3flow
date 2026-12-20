@@ -3192,3 +3192,82 @@ async fn ever_forwarding_recovers_without_paying_twice_or_releasing_usd_early() 
     rpc.abort();
     cleanup(service, task).await;
 }
+
+#[tokio::test]
+#[ignore = "requires OTC_TEST_DATABASE_URL"]
+async fn p2p_poll_rotates_past_bad_rows_and_keeps_funded_intents_open() {
+    use axum::{routing::get, Json, Router};
+    let (mut service, task, owner, taker) = p2p_fixture().await;
+    let offer = published_offer(&service, &owner, Direction::Sell).await;
+    let deal = service
+        .accept_offer(&taker, offer, "accept", acceptance())
+        .await
+        .unwrap();
+    let trade = deal_id(&deal).await;
+    let client = service.pool.get().await.unwrap();
+    client.batch_execute(&format!(
+        "INSERT INTO otc_p2p_attempts(id,trade_id,kind,payer_actor,chain,instructions,idempotency_key,created_at)
+         SELECT gen_random_uuid(),'{trade}','payment','buyer','ethereum','{{}}',n::text,now()-interval '1 minute'
+         FROM generate_series(1,50) n;
+         UPDATE otc_p2p_trades SET pay_by=now()-interval '1 second' WHERE id='{trade}';"
+    )).await.unwrap();
+    let attempt = Uuid::new_v4();
+    let instructions = json!({"minimum_output":"1","deposit_address":"deposit","deposit_memo":"007",
+        "leg":{"sender":"payer","recipient":"payee","chain":"ethereum","amount":"1000000","transfer_amount":"1000000"}});
+    super::repo::p2p::insert_attempt(
+        &client,
+        &attempt,
+        &trade,
+        "payment",
+        &taker,
+        "near-intents",
+        &instructions,
+        "valid",
+        None,
+    )
+    .await
+    .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let app = Router::new().route(
+        "/v0/status",
+        get(|| async { Json(json!({"status":"PROCESSING"})) }),
+    );
+    let rpc = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    service.near_intents = Some(fixture_intents(&base));
+    service.p2p_tick().await.unwrap();
+    assert_eq!(trade_state(&service, trade).await, "payment_pending");
+    assert_eq!(
+        super::repo::p2p::attempt_state(&client, &attempt)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("prepared")
+    );
+    service.p2p_tick().await.unwrap();
+    assert_eq!(
+        super::repo::p2p::attempt_state(&client, &attempt)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("confirming")
+    );
+    client
+        .execute(
+            "DELETE FROM otc_p2p_attempts WHERE trade_id=$1 AND id<>$2",
+            &[&trade, &attempt],
+        )
+        .await
+        .unwrap();
+    // A later inconclusive status cannot discard evidence or reopen the offer.
+    super::repo::p2p::confirm_polled_attempt(&client, &attempt, &json!({}), None)
+        .await
+        .unwrap();
+    assert!(!super::repo::p2p::expire_trade(&client, &trade)
+        .await
+        .unwrap());
+    assert_eq!(offer_state(&service, &owner).await, "taken");
+    drop(client);
+    rpc.abort();
+    cleanup(service, task).await;
+}
