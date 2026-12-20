@@ -2116,7 +2116,7 @@ impl Service {
     }
     pub(crate) async fn p2p_tick(&self) -> Result<()> {
         let client = self.pool.get().await?;
-        let rows = repo::p2p::attempts_to_poll(&client).await?;
+        let (polled_at, rows) = repo::p2p::attempts_to_poll(&client).await?;
         let mut checked = Vec::with_capacity(rows.len());
         for row in rows {
             let (attempt, id) = (row.0, row.1);
@@ -2126,7 +2126,7 @@ impl Service {
                 checked.push(attempt);
             }
         }
-        repo::p2p::mark_attempts_checked(&client, &checked).await?;
+        repo::p2p::mark_attempts_checked(&client, polled_at, &checked).await?;
         drop(client);
         if let Err(error) = self.temp_settlement_tick().await {
             tracing::warn!(error=%error, "otc.p2p.temp_settlement_failed");
@@ -2269,21 +2269,16 @@ impl Service {
         if reference.is_none() {
             let located = if is_evm_chain {
                 self.locate_ethereum(&leg, &instructions, &evm_net())
-                    .await
-                    .unwrap_or(None)
+                    .await?
             } else if chain == "everscale" {
-                self.locate_everscale(&leg, &instructions)
-                    .await
-                    .unwrap_or(None)
+                self.locate_everscale(&leg, &instructions).await?
             } else if chain == "solana" {
                 let eps = self
                     .cfg
                     .p2p_chain_endpoints(&chain)
                     .unwrap_or_default()
                     .to_vec();
-                self.locate_solana(&leg, &instructions, &eps)
-                    .await
-                    .unwrap_or(None)
+                self.locate_solana(&leg, &instructions, &eps).await?
             } else {
                 None
             };
@@ -2364,6 +2359,7 @@ impl Service {
                 // transfer itself; keeping the attempt open is what prevents a resend.
                 tracing::warn!(trade=%id, attempt=%attempt, error=%error, "otc.p2p.evidence_unreadable");
                 repo::p2p::keep_confirming(client, &attempt).await?;
+                return Err(error);
             }
         }
         Ok(())
@@ -3238,15 +3234,14 @@ async fn deal_view_with(
         if let Some(phase) = repo::temp_wallets::settlement_phase(client, &row.get("id")).await? {
             view["settlement_phase"] = json!(phase);
         }
-    } else if matches!(
-        view["state"].as_str(),
-        Some("payment_pending" | "delivery_pending")
-    ) {
-        if let Some(phase) = attempts.iter().find_map(|attempt| {
-            attempt["phase"]
-                .as_str()
-                .filter(|phase| phase.starts_with("intents_"))
-        }) {
+    } else if let Some(("payment" | "payout", phase)) = view["phase"]
+        .as_str()
+        .and_then(|phase| phase.split_once('_'))
+    {
+        if matches!(
+            phase,
+            "intents_processing" | "intents_review" | "settlement_review"
+        ) {
             view["settlement_phase"] = json!(phase);
         }
     }

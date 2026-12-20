@@ -260,7 +260,10 @@ impl Service {
             .ok_or_else(|| invalid("missing payment checkpoint"))?;
         let logs=self.evm_agree(net, "eth_getLogs",json!([{"address":net.usdt,"fromBlock":from,"toBlock":"finalized","topics":[TRANSFER,topic_address(&leg.sender),topic_address(&leg.recipient)]}])).await?;
         let mut references = Vec::new();
-        for log in logs.as_array().into_iter().flatten() {
+        for log in logs
+            .as_array()
+            .ok_or_else(|| invalid("missing EVM transfer logs"))?
+        {
             if number(&log["data"]).ok() != Some(super::super::amount::integer(&leg.amount)?) {
                 continue;
             }
@@ -269,8 +272,9 @@ impl Service {
                     .evm_agree(net, "eth_getTransactionByHash", json!([hash]))
                     .await?;
                 if number(&tx["nonce"]).ok()
-                    == instructions["nonce"]
+                    == instructions["call"]["nonce"]
                         .as_str()
+                        .or_else(|| instructions["nonce"].as_str())
                         .and_then(|n| u128::from_str_radix(n.trim_start_matches("0x"), 16).ok())
                 {
                     references.push(hash.to_string());

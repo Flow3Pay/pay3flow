@@ -137,7 +137,13 @@ The P2P observer rotates through 50 attempts per tick. Compare
 `last_polled_at` (selected) and `last_checked_at` (poll completed).
 An unreadable attempt logs `otc.p2p.poll_failed` with the trade and attempt
 IDs. Other attempts and the settlement worker still run. Before expiry the
-worker requires a check after the deadline. An observed Intents deposit
+worker requires a completed check after the deadline. An unavailable
+reader cannot establish that the transfer is absent. After 30 minutes
+without a completed check on a polled leg, look for a P1
+`observer_delayed` and the participant stage `settlement_review`. Check
+RPC health and the transaction hash. If a wallet reply was lost, EVM
+lookup uses the prepared `call.nonce` and transfer logs from the stored
+checkpoint. A successful poll clears the delay. An observed Intents deposit
 keeps a confirming attempt open even if the status API later goes offline.
 
 The settlement worker (`otc::temp_settle`) only picks rows whose trade is

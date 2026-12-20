@@ -1517,6 +1517,7 @@ async fn p2p_fixture() -> (Service, tokio::task::JoinHandle<()>, String, String)
                 "jsonrpc": "2.0",
                 "id": body["id"],
                 "result": match body["method"].as_str() {
+                    Some("eth_getLogs") => json!([]),
                     Some("eth_chainId") => json!("0x1"),
                     Some("eth_getBlockByNumber") => json!({"number": "0x3"}),
                     _ => json!("0x3"),
@@ -3312,6 +3313,115 @@ async fn p2p_poll_rotates_past_bad_rows_and_keeps_funded_intents_open() {
         .await
         .unwrap());
     assert_eq!(offer_state(&service, &owner).await, "taken");
+    drop(client);
+    rpc.abort();
+    cleanup(service, task).await;
+}
+
+#[tokio::test]
+#[ignore = "requires OTC_TEST_DATABASE_URL"]
+async fn p2p_recovers_a_lost_wallet_reply_despite_an_rpc_outage_at_expiry() {
+    use axum::{routing::post, Json, Router};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let (mut service, task, owner, taker) = p2p_fixture().await;
+    let offer = published_offer(&service, &owner, Direction::Sell).await;
+    let deal = service
+        .accept_offer(&taker, offer, "accept", acceptance())
+        .await
+        .unwrap();
+    let trade = deal_id(&deal).await;
+    let prepared = service
+        .p2p_prepare(&taker, trade, "pay", "payment")
+        .await
+        .unwrap();
+    let instructions = &prepared["attempt"]["instructions"];
+    let hash = format!("0x{}", "9".repeat(64));
+    let topic = |key: &str| {
+        format!(
+            "0x{:0>64}",
+            instructions["leg"][key]
+                .as_str()
+                .unwrap()
+                .trim_start_matches("0x")
+        )
+    };
+    let transfer = json!({
+        "transactionHash":hash,"logIndex":"0x0","address":instructions["call"]["to"],
+        "data":instructions["leg"]["amount"],
+        "topics":["0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",topic("sender"),topic("recipient")]
+    });
+    let payment = json!({"hash":hash,"from":instructions["call"]["from"],"to":instructions["call"]["to"],
+        "input":instructions["call"]["data"],"nonce":instructions["call"]["nonce"]});
+    let stage = Arc::new(AtomicUsize::new(0));
+    let rpc_stage = stage.clone();
+    let app = Router::new().route(
+        "/",
+        post(move |Json(body): Json<Value>| {
+            let phase = rpc_stage.load(Ordering::SeqCst);
+            let result = match body["method"].as_str().unwrap() {
+                "eth_getLogs" if phase > 0 => Some(json!([transfer])),
+                "eth_getTransactionByHash" => Some(payment.clone()),
+                "eth_chainId" => Some(json!("0x1")),
+                "eth_getTransactionReceipt" if phase > 1 => Some(json!({
+                    "transactionHash":payment["hash"],"blockNumber":"0x4","blockHash":"block",
+                    "status":"0x1","logs":[transfer]
+                })),
+                "eth_getBlockByNumber" => {
+                    Some(json!({"number":"0x4","hash":"block","timestamp":1_700_000_000}))
+                }
+                _ => None,
+            };
+            async move {
+                Json(match result {
+                    Some(value) => json!({"result":value}),
+                    None => json!({"error":{"message":"reader unavailable"}}),
+                })
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let rpc = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    Arc::make_mut(&mut service.cfg).ethereum_rpc = vec![base.clone(), base];
+    let client = service.pool.get().await.unwrap();
+    client
+        .execute(
+            "UPDATE otc_p2p_trades SET pay_by=now()-interval '1 second' WHERE id=$1",
+            &[&trade],
+        )
+        .await
+        .unwrap();
+    client
+        .execute(
+            "UPDATE otc_p2p_attempts SET created_at=now()-interval '31 minutes' WHERE trade_id=$1",
+            &[&trade],
+        )
+        .await
+        .unwrap();
+    for phase in 0..=1 {
+        stage.store(phase, Ordering::SeqCst);
+        service.p2p_tick().await.unwrap();
+        assert_eq!(trade_state(&service, trade).await, "payment_pending");
+        assert_eq!(offer_state(&service, &owner).await, "taken");
+    }
+    assert_eq!(
+        service.p2p_deal(&owner, trade).await.unwrap()["attempts"][0]["reference"],
+        hash
+    );
+    assert_eq!(
+        service.p2p_deal(&owner, trade).await.unwrap()["deal"]["settlement_phase"],
+        "settlement_review"
+    );
+    assert_eq!(
+        super::repo::workers::stalled_settlements(&client)
+            .await
+            .unwrap(),
+        vec![(trade, "observer_delayed".into())]
+    );
+    stage.store(2, Ordering::SeqCst);
+    service.p2p_tick().await.unwrap();
+    assert_eq!(trade_state(&service, trade).await, "delivery_pending");
     drop(client);
     rpc.abort();
     cleanup(service, task).await;
