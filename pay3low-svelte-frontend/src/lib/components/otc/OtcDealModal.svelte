@@ -15,7 +15,7 @@
   import type { PaymentMethod } from "$lib/payment-methods";
   import {
     otcNetworkAllowed, p2pAction, p2pActive, p2pBothConfirmed, p2pCompatibleSources, p2pDefaultSourceAsset, p2pDirectAssetMatch, p2pKind, p2pLegActive, p2pLegAsset, p2pLegDone,
-    p2pFeeStatus, p2pFormatUnits, p2pLegFailed, p2pOpenAttempt, p2pOverdue, p2pShortAddress, p2pStatus,
+    p2pFeeStatus, p2pFormatUnits, p2pLegFailed, p2pOpenAttempt, p2pOverdue, p2pPaymentNetwork, p2pShortAddress, p2pStatus,
     type P2pDeal, type P2pLeg, type P2pStatus,
   } from "$lib/otc/p2p";
 
@@ -135,7 +135,9 @@
   $: statusMessage = (state: P2pStatus): { title: string; detail: string } => {
     const coin = deal?.terms.stablecoin || "USDT";
     const asset = state.leg === "payout" ? "EVER" : coin;
-    const chain = state.leg === "payout" ? "Everscale" : outputNetwork;
+    const chain = state.leg === "payout"
+      ? "Everscale"
+      : state.leg === "payment" && deal ? p2pPaymentNetwork(deal) : outputNetwork;
     switch (state.key) {
       case "completed": return { title: say("Deal completed", "Сделка завершена", "Գործարքը ավարտված է"), detail: say("Both legs are verified.", "Обе части подтверждены.", "Երկու մասերն էլ հաստատված են։") };
       case "cancelled": return { title: say("Deal cancelled", "Сделка отменена", "Գործարքը չեղարկված է"), detail: say("The deal was cancelled before the transfer.", "Сделка отменена до перевода.", "Գործարքը չեղարկվել է փոխանցումից առաջ։") };
