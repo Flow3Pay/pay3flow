@@ -328,6 +328,34 @@ fn components() -> Value {
         schemas.insert(name, schema);
     }
     schemas.insert(
+        "OtcP2pDeal".into(),
+        json!({
+            "type": "object", "additionalProperties": true,
+            "properties": {
+                "id": {"type":"string","format":"uuid"},
+                "state": {"type":"string"},
+                "phase": {"type":"string","description":"Current participant transfer stage. A verified temporary-wallet deposit is not final delivery."},
+                "fee_policy": {
+                    "type":"object", "additionalProperties":true,
+                    "description":"Amounts are integer strings in six-decimal units. The stablecoin payer reviews the booked gross amount before confirming.",
+                    "properties":{
+                        "net_units":{"type":"string","description":"Agreed stablecoin payout."},
+                        "fee_units":{"type":"string","description":"Service fee plus any booked WalletConnect supplement in USDT."},
+                        "route_cost_units":{"type":"string","description":"Positive difference between the quoted source amount and net, or zero. Set on new cross-network temporary-wallet deals in the payer's token."},
+                        "gross_units":{"type":"string","description":"Single temporary-wallet deposit including net, fee and any route cost."}
+                    }
+                },
+                "settlement_phase": {
+                    "type":"string",
+                    "description":"Optional service or provider stage. No additional participant transfer is required. Review a delayed, failed, underfunded or refunded leg with support using the deal ID.",
+                    "enum":["ever_pending","ever_submitted","ever_delayed","ever_underfunded","ever_failed",
+                        "intents_quote_retry","intents_quote_over_budget","intents_submitted","intents_processing",
+                        "intents_review","intents_refunded","gas_delayed","stablecoin_pending","settlement_review"]
+                }
+            }
+        }),
+    );
+    schemas.insert(
         "OtcConfig".into(),
         json!({
             "type": "object",
@@ -1363,16 +1391,43 @@ const OPERATIONS: &[Operation] = &[
         "/api/otc/offers/{id}/accept",
         "post",
         "Accept an OTC offer",
-        "Reserve an open offer and create a deal. A Buy offer requires a verified EVER wallet to send EVER. An explicit stablecoin_address is sufficient to receive stablecoin; non-Ethereum destinations also require stablecoin_asset_id. With no Ethereum receiving address, the taker's verified Ethereum address is the fallback. A Sell offer uses the offer's stablecoin receiving terms and accepts taker_ever as an EVER receiving address. The taker needs a verified Ethereum wallet when the booked payment source is EVM. For a non-EVM source, terms.usdt_payer may be null before transfer preparation. Cross-network temporary-wallet payments require a dry exact-output quote for the booked recipient and amount before the offer is reserved.",
+        "Reserve an open offer and create a deal. A Buy offer requires a verified EVER wallet to send EVER. An explicit stablecoin_address is sufficient to receive stablecoin; non-Ethereum destinations also require stablecoin_asset_id. With no Ethereum receiving address, the taker's verified Ethereum address is the fallback. A Sell offer uses the offer's stablecoin receiving terms and accepts taker_ever as an EVER receiving address. The taker needs a verified Ethereum wallet when the booked payment source is EVM. For a non-EVM source, terms.usdt_payer may be null before transfer preparation. Cross-network temporary-wallet payments require a dry exact-output quote for the booked recipient and amount before the offer is reserved. The payer covers any quoted route cost in fee_policy.gross_units.",
         "OTC",
         true,
         true,
+    ),
+    (
+        "/api/otc/p2p/trades",
+        "get",
+        "List OTC deals",
+        "Return the authenticated participant's deals with transfer and settlement progress.",
+        "OTC",
+        true,
+        false,
+    ),
+    (
+        "/api/otc/p2p/trades/{id}",
+        "get",
+        "Get an OTC deal",
+        "Return the participant's deal, including the current settlement stage when available.",
+        "OTC",
+        true,
+        false,
     ),
     (
         "/api/otc/p2p/trades/{id}/prepare",
         "post",
         "Prepare an OTC deal transfer",
         "Prepare the requested deal leg. A retry with the same Idempotency-Key returns the saved instructions and the attempt's current state. Send source_address from the connected NEAR, Solana, or TON wallet when preparing a Sell deal's direct payment for the first time. The deal binds that payer address and verifies the subsequent on-chain transfer against it. Requires an OTC bearer token and Idempotency-Key.",
+        "OTC",
+        true,
+        true,
+    ),
+    (
+        "/api/otc/trades/{id}/escrow/prepare",
+        "post",
+        "Prepare an OTC escrow transaction",
+        "After both traders consent, prepare deployment before the vault has an expiry. Funding and settlement require an observed deployment. Timeout refunds require the on-chain deadline to have passed. Reuse the same Idempotency-Key to recover a saved call without preparing another transaction.",
         "OTC",
         true,
         true,
@@ -2018,9 +2073,14 @@ fn add_operation(paths: &mut Map<String, Value>, operation: Operation) {
         }
     });
 
+    if path == "/api/otc/trades/{id}/escrow/prepare" && method == "post" {
+        operation["responses"]["409"] = json!({
+            "description": "Escrow action unavailable, unresolved wallet call or conflicting idempotency key"
+        });
+    }
     if path == "/api/otc/offers/{id}/accept" && method == "post" {
         operation["responses"]["503"] = json!({
-            "description": "Payment route unavailable. The offer remains open if the dry quote fails.",
+            "description": "Payment route unavailable. The offer remains open if the dry quote is unavailable.",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
         });
     }
@@ -2136,6 +2196,12 @@ fn request_schema(path: &str, method: &str) -> Value {
             "taker_ever":{"type":"string","description":"EVER receiving address for the taker of a Sell offer."}
         }});
     }
+    if path == "/api/otc/trades/{id}/escrow/prepare" && method == "post" {
+        return json!({"type":"object","additionalProperties":false,"required":["action"],"properties":{
+            "action":{"type":"string","enum":["deploy","approve","approve_reset","fund","execute","refund_expired"]},
+            "proposal_id":{"type":"string","format":"uuid","nullable":true,"description":"Required for execute."}
+        }});
+    }
     if path == "/api/otc/p2p/trades/{id}/prepare" && method == "post" {
         return json!({"type":"object", "additionalProperties":false, "required":["kind"], "properties":{
             "kind":{"type":"string","enum":["payment","payout","fee","near-intents","near-intents-fee"]},
@@ -2214,6 +2280,21 @@ fn response_schema(path: &str, method: &str) -> Value {
         ("/api/b2b/projects", "post") => schema_ref("B2BProject"),
         ("/api/b2b/projects/{project_id}/tokens", "get") => array_schema("B2BToken"),
         ("/api/b2b/projects/{project_id}/tokens", "post") => schema_ref("B2BTokenCreated"),
+        ("/api/otc/offers/{id}/accept", "post") => schema_ref("OtcP2pDeal"),
+        ("/api/otc/p2p/trades", "get") => {
+            json!({"type":"object","properties":{"deals":array_schema("OtcP2pDeal")}})
+        }
+        ("/api/otc/p2p/trades/{id}", "get") => {
+            json!({"type":"object","properties":{"deal":schema_ref("OtcP2pDeal"),"attempts":{"type":"array","items":{"type":"object"}}}})
+        }
+        ("/api/otc/trades/{id}/escrow/prepare", "post") => json!({
+            "type":"object","properties":{
+                "id":{"type":"string","format":"uuid"},"action":{"type":"string"},
+                "proposal_id":{"type":"string","format":"uuid","nullable":true},
+                "actor":{"type":"string"},"instructions":{"type":"object"},
+                "state":{"type":"string"},"reference":{"type":"string","nullable":true}
+            }
+        }),
         ("/api/otc/config", "get") => schema_ref("OtcConfig"),
         ("/api/otc/wallet/challenge", "post") => schema_ref("OtcWalletChallenge"),
         ("/api/otc/wallet/proof", "post") => schema_ref("OtcWalletProof"),
@@ -2322,7 +2403,10 @@ fn extra_parameters(path: &str, method: &str) -> Vec<Value> {
     let mut parameters = Vec::new();
     if matches!(
         path,
-        "/api/otc/offers" | "/api/otc/offers/{id}/accept" | "/api/otc/p2p/trades/{id}/prepare"
+        "/api/otc/offers"
+            | "/api/otc/offers/{id}/accept"
+            | "/api/otc/p2p/trades/{id}/prepare"
+            | "/api/otc/trades/{id}/escrow/prepare"
     ) && method == "post"
     {
         parameters.push(json!({
@@ -2577,6 +2661,50 @@ mod tests {
                 ["type"],
             "array"
         );
+    }
+
+    #[test]
+    fn documents_otc_settlement_progress() {
+        let doc = api_document(false);
+        for path in ["/api/otc/p2p/trades", "/api/otc/p2p/trades/{id}"] {
+            let response = &doc["paths"][path]["get"]["responses"]["200"];
+            assert!(response
+                .to_string()
+                .contains("#/components/schemas/OtcP2pDeal"));
+        }
+        let accepted = &doc["paths"]["/api/otc/offers/{id}/accept"]["post"]["responses"]["200"];
+        assert_eq!(
+            accepted["content"]["application/json"]["schema"]["$ref"],
+            "#/components/schemas/OtcP2pDeal"
+        );
+        let fees =
+            &doc["components"]["schemas"]["OtcP2pDeal"]["properties"]["fee_policy"]["properties"];
+        assert_eq!(fees["route_cost_units"]["type"], "string");
+        let phases =
+            &doc["components"]["schemas"]["OtcP2pDeal"]["properties"]["settlement_phase"]["enum"];
+        assert!(phases
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|phase| phase == "intents_processing"));
+    }
+
+    #[test]
+    fn documents_escrow_deployment() {
+        let doc = api_document(false);
+        let prepare = &doc["paths"]["/api/otc/trades/{id}/escrow/prepare"]["post"];
+        let body = &prepare["requestBody"]["content"]["application/json"]["schema"];
+        assert!(body["properties"]["action"]["enum"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|action| action == "deploy"));
+        assert!(prepare["parameters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| { p["name"] == "Idempotency-Key" && p["required"] == true }));
+        assert!(prepare["responses"]["409"].is_object());
     }
 
     #[test]

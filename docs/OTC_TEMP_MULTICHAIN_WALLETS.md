@@ -130,7 +130,8 @@ required = max(configured min_usdt, network/leg Intents technical floor)
 
 ### 3.3 Service fee
 
-- P2P policy stays **3%** USDT (`p2p-3pct-usdt-v1`), USDC basis at 1:1.
+- P2P policy charges **3%** USDT (`p2p-3pct-usdt-v2`), USDC basis at 1:1.
+  A payer using WalletConnect also pays the configured supplement.
 - Under this design the **3% is withheld on the USD temp wallet** after Accept
   and funding, then swept via `sendcommission()` (or left as dust and recycled).
 - Prefer collecting commission on the payment network without bridging a tiny
@@ -282,7 +283,12 @@ signed, the refund worker can return the stablecoin deposit to its payer.
 ### 6.1 Cross-network USD (`send_chain_usd != get_chain_usd`)
 
 Accept reserves `ever` and `usd_in`. A recipient with custody enabled also
-gets `usd_out` on the booked output chain. The worker funds the source wallet's
+gets `usd_out` on the booked output chain. Accept uses the dry exact-output
+quote to add `max(amountIn - net_units, 0)` to the payer's deposit as
+`route_cost_units`. This cost is separate from the service and connection
+fees. See the [deposit calculation](otc-service.md#wallet-custody-preference).
+
+The worker funds the source wallet's
 native gas and requests an exact-output quote for `net_units`. The quote uses
 `usd_in` as the refund address and the booked `usd_out` or recipient address as
 the destination. Input must fit the deposited stablecoin balance. The quote's

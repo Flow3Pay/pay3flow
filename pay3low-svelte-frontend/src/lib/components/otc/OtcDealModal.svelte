@@ -16,7 +16,7 @@
   import type { PaymentMethod } from "$lib/payment-methods";
   import {
     otcNetworkAllowed, p2pAction, p2pActive, p2pBothConfirmed, p2pCompatibleSources, p2pDefaultSourceAsset, p2pDirectAssetMatch, p2pKind, p2pLegActive, p2pLegAsset, p2pLegDone,
-    p2pFeeStatus, p2pFormatUnits, p2pLegFailed, p2pOpenAttempt, p2pOverdue, p2pPaymentNetwork, p2pShortAddress, p2pStatus,
+    p2pFeeStatus, p2pFormatUnits, p2pLegFailed, p2pOpenAttempt, p2pOverdue, p2pPaymentAmount, p2pPaymentNetwork, p2pShortAddress, p2pStatus, p2pTempWalletDeal,
     type P2pDeal, type P2pLeg, type P2pStatus,
   } from "$lib/otc/p2p";
 
@@ -139,7 +139,22 @@
     const chain = state.leg === "payout"
       ? "Everscale"
       : state.leg === "payment" && deal ? p2pPaymentNetwork(deal) : outputNetwork;
+    const review = say("Do not send again. Copy the deal ID and contact support.", "Не отправляйте средства повторно. Скопируйте ID сделки и обратитесь в поддержку.", "Կրկին մի ուղարկեք։ Պատճենեք գործարքի ID-ն և դիմեք աջակցությանը։");
     switch (state.key) {
+      case "ever_pending": return { title: say("Preparing EVER payout", "Готовим выплату EVER", "Պատրաստում ենք EVER-ի վճարումը"), detail: say("Both deposits are verified. No action is needed.", "Оба депозита подтверждены. От вас ничего не требуется.", "Երկու ավանդներն էլ հաստատված են։ Որևէ գործողություն պետք չէ։") };
+      case "ever_submitted": return { title: say("Checking EVER delivery", "Проверяем зачисление EVER", "Ստուգում ենք EVER-ի ստացումը"), detail: say("Waiting for the recipient’s wallet to be credited. Do not send again.", "Ждём зачисления на кошелёк получателя. Не отправляйте EVER повторно.", "Սպասում ենք ստացողի դրամապանակի համալրմանը։ Կրկին մի ուղարկեք։") };
+      case "ever_delayed":
+      case "ever_underfunded":
+      case "ever_failed": return { title: say("EVER payout needs review", "Нужна проверка выплаты EVER", "EVER-ի վճարումը ստուգման կարիք ունի"), detail: review };
+      case "intents_quote_retry": return { title: say("Waiting for a NEAR Intents quote", "Ждём котировку NEAR Intents", "Սպասում ենք NEAR Intents-ի գնանշմանը"), detail: say("The route is unavailable. We retry automatically every two minutes.", "Маршрут недоступен. Повторяем запрос каждые две минуты.", "Երթուղին անհասանելի է։ Հարցումը կրկնում ենք երկու րոպեն մեկ։") };
+      case "intents_quote_over_budget": return { title: say("NEAR Intents route cost is too high", "Маршрут NEAR Intents слишком дорогой", "NEAR Intents-ի երթուղին չափազանց թանկ է"), detail: say("We check for a better quote every two minutes. Do not send more funds.", "Ищем подходящую котировку каждые две минуты. Не переводите дополнительные средства.", "Երկու րոպեն մեկ նոր գնանշում ենք ստուգում։ Հավելյալ գումար մի ուղարկեք։") };
+      case "intents_submitted": return { title: say("Checking the NEAR Intents deposit", "Проверяем депозит NEAR Intents", "Ստուգում ենք NEAR Intents-ի ավանդը"), detail: say("The deposit is signed. Do not send again.", "Депозит подписан. Не отправляйте средства повторно.", "Ավանդը ստորագրված է։ Կրկին մի ուղարկեք։") };
+      case "intents_processing": return { title: say("NEAR Intents settlement in progress", "Идёт расчёт через NEAR Intents", "Ընթանում է NEAR Intents-ի հաշվարկը"), detail: say("The deposit was detected. Waiting for delivery. Do not send again.", "Депозит обнаружен. Ждём зачисления. Не отправляйте средства повторно.", "Ավանդը հայտնաբերվել է։ Սպասում ենք փոխանցմանը։ Կրկին մի ուղարկեք։") };
+      case "intents_review": return { title: say("NEAR Intents deposit needs review", "Нужна проверка депозита NEAR Intents", "NEAR Intents-ի ավանդը ստուգման կարիք ունի"), detail: review };
+      case "intents_refunded": return { title: say("NEAR Intents returned the deposit to the deal wallet", "NEAR Intents вернул депозит на кошелёк сделки", "NEAR Intents-ը վերադարձրել է ավանդը գործարքի դրամապանակին"), detail: review };
+      case "gas_delayed": return { title: say("Network fee funding is delayed", "Задержка пополнения для комиссии сети", "Ցանցի վճարի համալրումն ուշանում է"), detail: review };
+      case "settlement_review": return { title: say("Settlement needs review", "Нужна проверка расчёта", "Հաշվարկը ստուգման կարիք ունի"), detail: review };
+      case "stablecoin_pending": return { title: say(`Finalizing ${coin} payout`, `Завершаем выплату ${coin}`, `Ավարտում ենք ${coin}-ի վճարումը`), detail: say("We are checking settlement. No action is needed.", "Проверяем расчёт. От вас ничего не требуется.", "Ստուգում ենք հաշվարկը։ Որևէ գործողություն պետք չէ։") };
       case "completed": return { title: say("Deal completed", "Сделка завершена", "Գործարքը ավարտված է"), detail: say("Both legs are verified.", "Обе части подтверждены.", "Երկու մասերն էլ հաստատված են։") };
       case "cancelled": return { title: say("Deal cancelled", "Сделка отменена", "Գործարքը չեղարկված է"), detail: say("The deal was cancelled before the transfer.", "Сделка отменена до перевода.", "Գործարքը չեղարկվել է փոխանցումից առաջ։") };
       case "expired": return { title: say("Deal expired", "Сделка истекла", "Գործարքի ժամկետը լրացել է"), detail: say("The deal window closed before the transfer.", "Срок сделки истёк до перевода.", "Գործարքի ժամկետը լրացել է փոխանցումից առաջ։") };
@@ -223,8 +238,9 @@
   $: feeAmount = deal?.fee_policy ? p2pFormatUnits(deal.fee_policy.fee_units, deal.fee_policy.precision) : "";
   $: serviceFeeAmount = deal?.fee_policy?.service_fee_units ? p2pFormatUnits(deal.fee_policy.service_fee_units, deal.fee_policy.precision) : feeAmount;
   $: connectionFeeAmount = deal?.fee_policy?.connection_fee_units ? p2pFormatUnits(deal.fee_policy.connection_fee_units, deal.fee_policy.precision) : "";
+  $: routeCostAmount = deal?.fee_policy?.route_cost_units ? p2pFormatUnits(deal.fee_policy.route_cost_units, deal.fee_policy.precision) : "";
   $: netAmount = deal?.fee_policy ? p2pFormatUnits(deal.fee_policy.net_units, deal.fee_policy.precision) : deal?.terms.usdt_amount || "";
-  $: tempWalletDeal = !!deal && ((Array.isArray(deal.temp_wallets) && deal.temp_wallets.length > 0) || !!deal.terms?.temp_wallet || (Array.isArray(deal.terms?.temp_wallets) && deal.terms.temp_wallets.length > 0));
+  $: tempWalletDeal = !!deal && p2pTempWalletDeal(deal);
   $: isFeePayer = !!deal && deal.terms.fee_payer_actor === session?.actor;
   $: canPrepareFee = isFeePayer && feeStatus === "accrued" && !tempWalletDeal;
   $: flowActive = deal ? p2pLegActive(deal, "payment") || p2pLegActive(deal, "payout") : false;
@@ -472,7 +488,7 @@
       case "finalizing": return { title: say(`Confirming ${asset} on-chain`, `Подтверждаем ${asset} в блокчейне`, `Հաստատում ենք ${asset}-ը բլոկչեյնում`), detail: say(`The counterparty's transfer was detected; the funds are at the recipient, waiting for finality on ${chain}.`, `Перевод контрагента обнаружен; средства уже у получателя, ожидаем финализации в сети ${chain}.`, `Մյուս կողմի փոխանցումը հայտնաբերված է. միջոցներն արդեն ստացողի մոտ են, սպասում ենք ${chain} ցանցի վերջնական հաստատմանը։`) };
       case "failed_other": return { title: say("Counterparty transfer failed", "Перевод контрагента не выполнен", "Մյուս կողմի փոխանցումը ձախողվեց"), detail: say("The counterparty needs to retry the transfer.", "Контрагенту нужно повторить перевод.", "Մյուս կողմը պետք է կրկնի փոխանցումը։") };
       case "delivered": return { title: say("Deal complete", "Сделка выполнена", "Գործարքը կատարված է"), detail: say("Both legs are verified.", "Обе части подтверждены.", "Երկու մասերն էլ հաստատված են։") };
-      case "forwarding": return { title: say("EVER delivered", "EVER доставлен", "EVER-ը հասցված է"), detail: say("The temporary wallet is forwarding the payout.", "Временный кошелёк пересылает выплату.", "Ժամանակավոր դրամապանակը փոխանցում է վճարումը։") };
+      case "forwarding": return { title: say("Processing payout", "Выплата в процессе", "Վճարումն ընթացքի մեջ է"), detail: say("The temporary wallet is forwarding the payout.", "Временный кошелёк пересылает выплату.", "Ժամանակավոր դրամապանակը փոխանցում է վճարումը։") };
       default: return { title: say("Deal in progress", "Сделка в процессе", "Գործարքն ընթացքի մեջ է"), detail: "" };
     }
   }
@@ -877,7 +893,7 @@
     <div class="flow" class:active={flowActive} class:done={paymentDone && payoutDone}>
       <span class="token usdt" class:done={paymentDone} class:active={p2pLegActive(deal, "payment")} class:failed={p2pLegFailed(deal, "payment")}>
         <img src={deal.terms.stablecoin === "USDC" ? "/icons/assets/usdc.png" : "/icons/assets/usdt.png"} alt="" width="24" height="24" />
-        <b>{tempWalletDeal && deal.fee_policy?.gross_units ? p2pFormatUnits(deal.fee_policy.gross_units, deal.fee_policy.precision) : deal.terms.usdt_amount}</b>
+        <b>{p2pPaymentAmount(deal)}</b>
       </span>
       <span class="rail" aria-hidden="true"><img src="/icons/assets/p2p-flow-icon.png" alt="" width="32" height="32" /></span>
       <span class="token ever" class:done={payoutDone} class:active={p2pLegActive(deal, "payout")} class:failed={p2pLegFailed(deal, "payout")}>
@@ -907,6 +923,9 @@
             + {deal.fee_policy?.payment_walletconnect ? "WalletConnect" : say("connection fee", "комиссия подключения", "կապի միջնորդավճար")} {connectionFeeAmount} USDT
           {/if}
         </strong>
+        {#if routeCostAmount && routeCostAmount !== "0"}
+          <strong>{say("NEAR Intents route cost", "Стоимость маршрута NEAR Intents", "NEAR Intents երթուղու արժեքը")} {routeCostAmount} {deal.terms.stablecoin || "USDT"}</strong>
+        {/if}
         {#if deal.fee_accrued}
           {#if feeStatus === "collected"}
             <small>{say(`Payment confirmed on ${outputNetwork}.`, `Платёж подтверждён в сети ${outputNetwork}.`, `Վճարումը հաստատվեց ${outputNetwork} ցանցում։`)}</small>
@@ -944,7 +963,7 @@
       </section>
     {/if}
 
-    {#if overdue}
+    {#if overdue && !payoutDone && !deal.settlement_phase}
       <p class="notice" role="status">{say("The nominal delivery window has passed. You can still complete this transfer.", "Номинальный срок доставки прошёл. Вы всё ещё можете выполнить этот перевод.", "Անվանական առաքման ժամկետն անցել է։ Դուք դեռ կարող եք կատարել այս փոխանցումը։")}</p>
     {/if}
 

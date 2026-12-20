@@ -26,7 +26,7 @@ const SETTLEMENT_STATE: &str = "SELECT state FROM otc_temp_settlements WHERE tra
 /// EVER temporary wallet keeps the legacy direct flow.
 const DUE_SETTLEMENTS: &str = "SELECT s.trade_id,s.wallet_id,w.chain,w.role,w.address,w.derivation_index,w.salt,w.key_ciphertext,t.body,s.state,s.reference,s.fee_reference,s.attempts,s.deposit_address,s.deposit_memo,s.quote_id,s.source_units,s.minimum_units,s.reserve_units,s.output_signed_transaction,s.payout_signed_transaction,s.fee_signed_transaction,s.deposit_reference FROM otc_temp_settlements s JOIN otc_temp_wallets w ON w.id=s.wallet_id JOIN otc_p2p_trades t ON t.id=s.trade_id WHERE t.state IN ('delivery_pending','completed') AND ((s.state='awaiting_payment' AND (s.quote_attempts=0 OR s.updated_at<=now()-interval '2 minutes') AND (s.ever_state='paid' OR NOT EXISTS(SELECT 1 FROM otc_temp_wallets ew WHERE ew.trade_id=s.trade_id AND ew.role='ever' AND ew.status='active'))) OR s.state IN ('payout_submitted','intents_submitted','intents_payout_submitted','payout_confirmed','fee_submitted') OR (s.state IN ('payout_claim','intents_payout_claim') AND s.updated_at<now()-interval '2 minutes') OR (s.state IN ('settled','fee_retained') AND t.state='delivery_pending' AND (s.ever_state='paid' OR NOT EXISTS(SELECT 1 FROM otc_temp_wallets ew WHERE ew.trade_id=s.trade_id AND ew.role='ever' AND ew.status='active')))) AND s.attempts<10 ORDER BY s.last_polled_at NULLS FIRST,s.updated_at LIMIT 20";
 const CLAIM: &str = "UPDATE otc_temp_settlements SET state='payout_claim',updated_at=now() WHERE trade_id=$1 AND state='awaiting_payment' AND (quote_attempts=0 OR updated_at<=now()-interval '2 minutes')";
-const DEFER_INTENTS_QUOTE: &str = "UPDATE otc_temp_settlements SET state='awaiting_payment',quote_attempts=quote_attempts+1,last_error=$2,updated_at=now() WHERE trade_id=$1 AND state='payout_claim' AND reference IS NULL AND deposit_reference IS NULL AND payout_signed_transaction IS NULL";
+const DEFER_INTENTS_QUOTE: &str = "UPDATE otc_temp_settlements SET state='awaiting_payment',quote_attempts=quote_attempts+1,last_error=$2,intents_progress=$3,updated_at=now() WHERE trade_id=$1 AND state='payout_claim' AND reference IS NULL AND deposit_reference IS NULL AND payout_signed_transaction IS NULL";
 const RELEASE_PAYOUT_CLAIM: &str = "UPDATE otc_temp_settlements SET state='awaiting_payment',last_error=$2,updated_at=now() WHERE trade_id=$1 AND state='payout_claim'";
 const CLAIM_INTENTS_PAYOUT: &str = "UPDATE otc_temp_settlements SET state='intents_payout_claim',updated_at=now() WHERE trade_id=$1 AND state='intents_submitted'";
 const SET_INTENTS_PAYOUT_REFERENCE: &str = "UPDATE otc_temp_settlements SET reference=$2,output_signed_transaction=$3,state='intents_payout_submitted',last_error=NULL,updated_at=now() WHERE trade_id=$1 AND state='intents_payout_claim'";
@@ -47,7 +47,7 @@ const SET_FEE_REFERENCE: &str = "UPDATE otc_temp_settlements SET fee_reference=$
 /// is stored before broadcast and replayed if the first response is lost.
 const SET_TEMP_PAYOUT_REFERENCE: &str = "UPDATE otc_temp_settlements SET reference=$2,payout_signed_transaction=$3,state='payout_submitted',last_error=NULL,updated_at=now() WHERE trade_id=$1 AND state IN ('awaiting_payment','payout_claim')";
 const SET_TREASURY_PAYMENT: &str = "UPDATE otc_temp_settlements SET reference=$2,reserve_units=$3,payout_signed_transaction=$4,state='payout_submitted',last_error=NULL,updated_at=now() WHERE trade_id=$1 AND state IN ('awaiting_payment','payout_claim')";
-const SET_INTENTS_QUOTE: &str = "UPDATE otc_temp_settlements SET reference=$2,deposit_reference=$2,deposit_address=$3,deposit_memo=$4,quote_id=$5,source_units=$6,minimum_units=$7,payout_signed_transaction=$8,intents_started_at=now(),quote_attempts=0,state='intents_submitted',last_error=NULL,updated_at=now() WHERE trade_id=$1 AND state='payout_claim'";
+const SET_INTENTS_QUOTE: &str = "UPDATE otc_temp_settlements SET reference=$2,deposit_reference=$2,deposit_address=$3,deposit_memo=$4,quote_id=$5,source_units=$6,minimum_units=$7,payout_signed_transaction=$8,intents_started_at=now(),intents_progress=NULL,quote_attempts=0,state='intents_submitted',last_error=NULL,updated_at=now() WHERE trade_id=$1 AND state='payout_claim'";
 const WALLET_SECRET_FOR_ROLE: &str = "SELECT chain,address,derivation_index,salt,key_ciphertext FROM otc_temp_wallets WHERE trade_id=$1 AND role=$2 AND status='active' LIMIT 1";
 /// A row that keeps failing stops being selected at ten attempts, so the tenth
 /// failure moves it to an explicit terminal state instead of freezing in a live
@@ -84,13 +84,12 @@ const GAS_TO_RECONCILE: &str = "
 /// EVER is forwarded to the buyer once both deposits are verified. The USD
 /// payout then waits for `ever_state='paid'`; the buyer receives the asset
 /// before the seller's withheld stablecoin is released.
-const DUE_EVER: &str = "SELECT s.trade_id,s.wallet_id,w.chain,w.address,w.derivation_index,w.salt,w.key_ciphertext,t.body,s.ever_state,s.ever_reference,s.ever_attempts,s.ever_signed_message FROM otc_temp_settlements s JOIN otc_p2p_trades t ON t.id=s.trade_id JOIN otc_temp_wallets w ON w.trade_id=s.trade_id AND w.role='ever' WHERE t.state='delivery_pending' AND (w.status='active' OR s.ever_state='submitted') AND (s.ever_state IS NULL OR s.ever_state='pending' OR (s.ever_state IN ('claim','submitted') AND s.updated_at<now()-interval '2 minutes')) AND s.ever_attempts<60 AND EXISTS(SELECT 1 FROM otc_p2p_attempts a WHERE a.trade_id=s.trade_id AND a.kind='payout' AND a.state='verified' AND a.instructions->'leg'->>'recipient'=w.address) AND EXISTS(SELECT 1 FROM otc_p2p_attempts p WHERE p.trade_id=s.trade_id AND p.kind='payment' AND p.state='verified') ORDER BY s.updated_at LIMIT 20";
-const CLAIM_EVER: &str = "UPDATE otc_temp_settlements SET ever_state='claim',ever_error=NULL,updated_at=now() WHERE trade_id=$1 AND (ever_state IS NULL OR ever_state='pending' OR (ever_state='claim' AND updated_at<now()-interval '2 minutes'))";
-const SET_EVER_SIGNED: &str = "UPDATE otc_temp_settlements SET ever_state='submitted',ever_reference=$2,ever_signed_message=$3,ever_error=NULL,updated_at=now() WHERE trade_id=$1 AND ever_state='claim'";
-// A payout message is polled at most once every two minutes, so twelve missed
-// polls mean the signed message is older than its ten-minute expiry and a new
-// signature cannot double-pay.
-const RESIGN_EVER: &str = "UPDATE otc_temp_settlements SET ever_reference=$2,ever_signed_message=$3,ever_attempts=0,ever_error=NULL,updated_at=now() WHERE trade_id=$1 AND ever_state='submitted' AND ever_attempts>=12";
+const DUE_EVER: &str = "SELECT s.trade_id,s.wallet_id,w.chain,w.address,w.derivation_index,w.salt,w.key_ciphertext,t.body,s.ever_state,s.ever_reference,s.ever_attempts,s.ever_signed_message,s.ever_signed_at < now()-interval '12 minutes' FROM otc_temp_settlements s JOIN otc_p2p_trades t ON t.id=s.trade_id JOIN otc_temp_wallets w ON w.trade_id=s.trade_id AND w.role='ever' WHERE t.state='delivery_pending' AND (w.status='active' OR s.ever_state='submitted') AND (s.ever_state IS NULL OR s.ever_state='pending' OR (s.ever_state IN ('claim','submitted','underfunded') AND s.updated_at<now()-interval '2 minutes')) AND s.ever_attempts<60 AND EXISTS(SELECT 1 FROM otc_p2p_attempts a WHERE a.trade_id=s.trade_id AND a.kind='payout' AND a.state='verified' AND a.instructions->'leg'->>'recipient'=w.address) AND EXISTS(SELECT 1 FROM otc_p2p_attempts p WHERE p.trade_id=s.trade_id AND p.kind='payment' AND p.state='verified') ORDER BY s.updated_at LIMIT 20";
+const CLAIM_EVER: &str = "UPDATE otc_temp_settlements SET ever_state='claim',ever_error=NULL,updated_at=now() WHERE trade_id=$1 AND (ever_state IS NULL OR ever_state='pending' OR (ever_state IN ('claim','underfunded') AND updated_at<now()-interval '2 minutes'))";
+const SET_EVER_SIGNED: &str = "UPDATE otc_temp_settlements SET ever_state='submitted',ever_reference=$2,ever_signed_message=$3,ever_signed_at=now(),ever_attempts=0,ever_error=NULL,updated_at=now() WHERE trade_id=$1 AND ever_state='claim'";
+// Allow clock skew beyond the ten-minute message lifetime. Preserve the
+// overall retry budget and compare the old hash before replacing it.
+const RESIGN_EVER: &str = "UPDATE otc_temp_settlements SET ever_reference=$2,ever_signed_message=$3,ever_signed_at=now(),ever_attempts=ever_attempts+1,ever_error=NULL,updated_at=now() WHERE trade_id=$1 AND ever_state='submitted' AND ever_reference=$4 AND ever_signed_at < now()-interval '12 minutes' AND ever_attempts<59";
 const SET_EVER_STATE: &str = "UPDATE otc_temp_settlements SET ever_state=$2,ever_reference=COALESCE($3,ever_reference),ever_error=$4,updated_at=now() WHERE trade_id=$1";
 const NOTE_EVER_ERROR: &str = "UPDATE otc_temp_settlements SET ever_attempts=ever_attempts+1,ever_error=$2,ever_state=CASE WHEN ever_state IN ('paid','failed') THEN ever_state WHEN ever_attempts+1>=60 THEN 'failed' WHEN ever_state='submitted' THEN 'submitted' ELSE 'pending' END,updated_at=now() WHERE trade_id=$1";
 
@@ -228,6 +227,7 @@ pub(crate) struct EverPayoutRow {
     pub ever_reference: Option<String>,
     pub ever_attempts: i32,
     pub ever_signed_message: Option<Vec<u8>>,
+    pub ever_expired: bool,
 }
 
 pub(crate) async fn insert_settlement(
@@ -253,12 +253,50 @@ pub(crate) async fn claim_awaiting(
 pub(crate) async fn defer_intents_quote(
     client: &(impl GenericClient + Sync),
     trade_id: &Uuid,
+    error: &crate::otc::error::Error,
 ) -> Result<()> {
-    let message = crate::otc::error::Error::IntentsPairUnavailable.to_string();
+    use crate::otc::error::Error;
+    let reason = match error {
+        Error::IntentsPairUnavailable => "intents_pair_unavailable",
+        Error::IntentsQuoteUnavailable => "intents_quote_unavailable",
+        Error::IntentsQuoteOverBudget => "intents_quote_over_budget",
+        _ => return Err(crate::otc::error::invalid("unexpected quote failure")),
+    };
     client
-        .execute(DEFER_INTENTS_QUOTE, &[trade_id, &message])
+        .execute(
+            DEFER_INTENTS_QUOTE,
+            &[trade_id, &error.to_string(), &reason],
+        )
         .await?;
     Ok(())
+}
+
+pub(crate) async fn record_intents_progress(
+    client: &(impl GenericClient + Sync),
+    trade_id: &Uuid,
+    progress: &str,
+) -> Result<()> {
+    client
+        .execute(
+            "UPDATE otc_temp_settlements SET intents_progress=$2 WHERE trade_id=$1
+        AND state='intents_submitted' AND intents_progress IS DISTINCT FROM $2",
+            &[trade_id, &progress],
+        )
+        .await?;
+    Ok(())
+}
+
+pub(crate) async fn intents_funds_seen(
+    client: &(impl GenericClient + Sync),
+    trade_id: &Uuid,
+) -> Result<bool> {
+    Ok(client
+        .query_one(
+            "SELECT intents_progress IS NOT NULL FROM otc_temp_settlements WHERE trade_id=$1",
+            &[trade_id],
+        )
+        .await?
+        .get(0))
 }
 
 pub(crate) async fn release_payout_claim(
@@ -270,6 +308,40 @@ pub(crate) async fn release_payout_claim(
         .execute(RELEASE_PAYOUT_CLAIM, &[trade_id, &error])
         .await?;
     Ok(())
+}
+
+/// Only publish an allowlisted stage. RPC errors, signatures and wallet
+/// material stay on the operator side of the API.
+pub(crate) async fn settlement_phase(
+    client: &(impl GenericClient + Sync),
+    trade_id: &Uuid,
+) -> Result<Option<String>> {
+    let row = client.query_opt(
+        "SELECT CASE
+            WHEN s.ever_state='failed' THEN 'ever_failed'
+            WHEN s.ever_state='underfunded' THEN 'ever_underfunded'
+            WHEN s.ever_state='submitted' AND s.ever_attempts>=10 THEN 'ever_delayed'
+            WHEN s.ever_state='submitted' THEN 'ever_submitted'
+            WHEN s.ever_state IS DISTINCT FROM 'paid' AND EXISTS (
+                SELECT 1 FROM otc_temp_wallets w WHERE w.trade_id=s.trade_id AND w.role='ever' AND w.status='active'
+            ) THEN 'ever_pending'
+            WHEN s.state='intents_refunded' THEN 'intents_refunded'
+            WHEN s.state IN ('failed','stalled') THEN 'settlement_review'
+            WHEN EXISTS (SELECT 1 FROM otc_temp_gas g WHERE g.trade_id=s.trade_id
+                AND (g.state='failed' OR (g.state='submitted' AND g.submitted_at<now()-interval '30 minutes')))
+                THEN 'gas_delayed'
+            WHEN s.state='awaiting_payment' AND s.intents_progress='intents_quote_over_budget'
+                THEN 'intents_quote_over_budget'
+            WHEN s.state='awaiting_payment' AND s.quote_attempts>0 THEN 'intents_quote_retry'
+            WHEN s.state='intents_submitted' AND s.intents_progress='INCOMPLETE_DEPOSIT'
+                THEN 'intents_review'
+            WHEN s.state='intents_submitted' AND s.intents_progress IN ('PROCESSING','DEPOSIT_CONFIRMED')
+                THEN 'intents_processing'
+            WHEN s.state='intents_submitted' AND s.intents_progress IS NULL THEN 'intents_submitted'
+            ELSE 'stablecoin_pending' END
+         FROM otc_temp_settlements s WHERE s.trade_id=$1", &[trade_id],
+    ).await?;
+    Ok(row.map(|row| row.get(0)))
 }
 
 pub(crate) async fn settlement_state(
@@ -572,7 +644,7 @@ pub(crate) async fn reset_intents_deposit(
     reference: &str,
 ) -> Result<()> {
     client.execute(
-        "UPDATE otc_temp_settlements SET reference=NULL,deposit_reference=NULL,payout_signed_transaction=NULL,deposit_address=NULL,deposit_memo=NULL,quote_id=NULL,source_units=NULL,minimum_units=NULL,intents_started_at=NULL,state='awaiting_payment',updated_at=now() WHERE trade_id=$1 AND state='intents_submitted' AND deposit_reference=$2",
+        "UPDATE otc_temp_settlements SET reference=NULL,deposit_reference=NULL,payout_signed_transaction=NULL,deposit_address=NULL,deposit_memo=NULL,quote_id=NULL,source_units=NULL,minimum_units=NULL,intents_started_at=NULL,state='awaiting_payment',updated_at=now() WHERE trade_id=$1 AND state='intents_submitted' AND deposit_reference=$2 AND intents_progress IS NULL",
         &[trade_id, &reference],
     ).await?;
     Ok(())
@@ -879,6 +951,7 @@ pub(crate) async fn due_ever_payouts(
             ever_reference: row.get(9),
             ever_attempts: row.get(10),
             ever_signed_message: row.get(11),
+            ever_expired: row.get::<_, Option<bool>>(12).unwrap_or(false),
         })
         .collect())
 }
@@ -906,15 +979,19 @@ pub(crate) async fn set_ever_signed(
 }
 
 /// Replaces a persisted EVER message that expired without reaching the chain.
-/// Only the winner of the attempt guard signs again.
+/// Only the winner of the reference guard can broadcast the replacement.
 pub(crate) async fn resign_ever(
     client: &(impl GenericClient + Sync),
     trade_id: &Uuid,
+    previous: &str,
     reference: &str,
     signed_message: &[u8],
 ) -> Result<bool> {
     Ok(client
-        .execute(RESIGN_EVER, &[trade_id, &reference, &signed_message])
+        .execute(
+            RESIGN_EVER,
+            &[trade_id, &reference, &signed_message, &previous],
+        )
         .await?
         == 1)
 }

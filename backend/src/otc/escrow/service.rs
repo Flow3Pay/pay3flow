@@ -217,7 +217,7 @@ impl Service {
             return self.escrow_details(actor, id).await;
         }
         let (safe, vault, expires, escrow_state) = repo::escrow::lock_escrow(&tx, &id).await?;
-        let (Some(safe), Some(vault)) = (safe, vault) else {
+        let (Some(safe), Some(vault), Some(expires)) = (safe, vault, expires) else {
             return Err(Error::Conflict("escrow is not deployed".into()));
         };
         if escrow_state != "funded" || Utc::now() >= expires {
@@ -390,12 +390,18 @@ impl Service {
             )
             .await?;
         let chain_time = chain::number(&latest["timestamp"])?;
+        let expired = expires.map(|at| chain_time >= at.timestamp() as u128);
         let (to, data) = match request.action.as_str() {
             "deploy" => {
                 if actor != trade.terms.customer_actor && actor != trade.terms.desk_actor {
                     return Err(Error::Unauthorized);
                 }
-                if safe.is_some() || chain_time > deployment.valid_until as u128 {
+                if state != "awaiting_consent"
+                    || safe.is_some()
+                    || vault.is_some()
+                    || expires.is_some()
+                    || chain_time > deployment.valid_until as u128
+                {
                     return Err(Error::Conflict(
                         "deployment unavailable or consent expired".into(),
                     ));
@@ -426,7 +432,7 @@ impl Service {
                 let vault = vault
                     .as_ref()
                     .ok_or_else(|| Error::Conflict("escrow not deployed".into()))?;
-                if state != "created" || chain_time >= expires.timestamp() as u128 {
+                if state != "created" || expired != Some(false) {
                     return Err(Error::Conflict("funding unavailable".into()));
                 }
                 if request.action == "fund" {
@@ -471,7 +477,7 @@ impl Service {
                     .ok_or_else(|| invalid("proposal_id required"))?;
                 let safe = safe.as_ref().ok_or(Error::NotFound)?;
                 let vault = vault.as_ref().ok_or(Error::NotFound)?;
-                if state != "funded" || chain_time >= expires.timestamp() as u128 {
+                if state != "funded" || expired != Some(false) {
                     return Err(Error::Conflict("settlement unavailable".into()));
                 }
                 let (_, nonce, typed) = repo::escrow::proposal_by_id(&tx, &proposal_id, &id)
@@ -520,7 +526,7 @@ impl Service {
             }
             "refund_expired" => {
                 let vault = vault.as_ref().ok_or(Error::NotFound)?;
-                if chain_time < expires.timestamp() as u128
+                if expired != Some(true)
                     || !matches!(state.as_str(), "created" | "funded" | "review")
                 {
                     return Err(Error::Conflict("timeout refund is not claimable".into()));
@@ -632,6 +638,7 @@ impl Service {
             return Ok(json!({"id":attempt,"instructions":instructions,"state":state}));
         }
         let (expires, state, observed) = repo::escrow::lock_ever_escrow(&tx, &id).await?;
+        let expires = expires.ok_or_else(|| Error::Conflict("escrow is not deployed".into()))?;
         if state != "funded"
             || observed.is_none_or(|at| Utc::now() - at > chrono::Duration::seconds(60))
             || Utc::now().timestamp() >= expires.timestamp() - EVER_CUTOFF_SECONDS

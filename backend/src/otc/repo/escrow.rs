@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 const ESCROW_TRADE: &str = "SELECT * FROM otc_trades t WHERE id=$1 AND (customer_actor=$2 OR desk_actor=$2 OR (state NOT IN ('quoted','booking_pending','rejected') AND EXISTS(SELECT 1 FROM otc_login_wallets w WHERE w.actor=$2 AND w.chain='ethereum' AND w.address=t.terms->'escrow'->>'arbitrator')))";
 const ESCROW_EXISTS: &str = "SELECT trade_id FROM otc_escrows WHERE trade_id=$1";
-const OBSERVER_CHECKPOINT: &str = "SELECT checkpoint FROM otc_observers WHERE chain='ethereum'";
+const OBSERVER_CHECKPOINT: &str = "SELECT checkpoint FROM otc_observers WHERE chain=$1";
 const INSERT_ESCROW: &str = "INSERT INTO otc_escrows(trade_id,deployment,policy,scan_from) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING";
 const ESCROW_DETAILS: &str = "SELECT deployment,safe,vault,deployed_at,expires_at,state,observed_at FROM otc_escrows WHERE trade_id=$1";
 const CONSENT_OWNERS: &str =
@@ -33,7 +33,7 @@ const UNRESOLVED_ATTEMPT: &str = "SELECT id FROM otc_attempts WHERE trade_id=$1 
 const PROPOSAL_EXISTS: &str =
     "SELECT id FROM otc_escrow_proposals WHERE trade_id=$1 AND nonce=$2 AND action=$3";
 const INSERT_PROPOSAL: &str = "INSERT INTO otc_escrow_proposals(id,trade_id,action,nonce,hash,typed_data,dispute,reason,evidence,author,idempotency_key) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)";
-const APPROVAL_CONTEXT: &str = "SELECT p.hash,p.nonce,e.safe,e.expires_at,e.state FROM otc_escrow_proposals p JOIN otc_escrows e ON e.trade_id=p.trade_id WHERE p.id=$1 AND p.trade_id=$2";
+const APPROVAL_CONTEXT: &str = "SELECT p.hash,p.nonce,e.safe,e.expires_at,e.state FROM otc_escrow_proposals p JOIN otc_escrows e ON e.trade_id=p.trade_id WHERE p.id=$1 AND p.trade_id=$2 AND e.safe IS NOT NULL AND e.expires_at IS NOT NULL";
 const PROPOSAL_BY_ID: &str =
     "SELECT action,nonce,typed_data FROM otc_escrow_proposals WHERE id=$1 AND trade_id=$2";
 const APPROVAL_SIGNATURES: &str =
@@ -279,11 +279,16 @@ pub(crate) async fn proposal_by_key(
         .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3))))
 }
 
-/// Returns `(safe, vault, expires_at, state)` of a locked escrow.
+/// Safe, vault and expiry are unknown until the observer confirms deployment.
 pub(crate) async fn lock_escrow(
     client: &(impl GenericClient + Sync),
     trade_id: &Uuid,
-) -> Result<(Option<String>, Option<String>, DateTime<Utc>, String)> {
+) -> Result<(
+    Option<String>,
+    Option<String>,
+    Option<DateTime<Utc>>,
+    String,
+)> {
     let row = client.query_one(LOCK_ESCROW, &[trade_id]).await?;
     Ok((row.get(0), row.get(1), row.get(2), row.get(3)))
 }
@@ -510,7 +515,7 @@ pub(crate) async fn attempt_by_key(
 pub(crate) async fn lock_ever_escrow(
     client: &(impl GenericClient + Sync),
     trade_id: &Uuid,
-) -> Result<(DateTime<Utc>, String, Option<DateTime<Utc>>)> {
+) -> Result<(Option<DateTime<Utc>>, String, Option<DateTime<Utc>>)> {
     let row = client.query_one(ESCROW_EVER_STATE, &[trade_id]).await?;
     Ok((row.get(0), row.get(1), row.get(2)))
 }

@@ -142,8 +142,8 @@ impl Service {
             .await?;
         let candidates: Vec<_> = rows["transactions"]
             .as_array()
-            .into_iter()
-            .flatten()
+            .ok_or_else(|| invalid("missing EVER transaction list"))?
+            .iter()
             .filter(|tx| {
                 tx["in_message"]["src"].as_str() == Some(&leg.sender)
                     && tx["in_message"]["dst"].as_str() == Some(&leg.recipient)

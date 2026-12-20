@@ -37,7 +37,28 @@ const EXPIRE_QUOTES: &str =
 /// Custody stalls and failed gas funding are terminal for the worker, so an
 /// operator must be paged; only live deals qualify, otherwise resolved trades
 /// would page forever.
-const STALLED_SETTLEMENTS: &str = "SELECT s.trade_id,CASE WHEN s.state='awaiting_payment' THEN 'intents_pair_unavailable' ELSE s.state END FROM otc_temp_settlements s JOIN otc_p2p_trades t ON t.id=s.trade_id WHERE (s.state IN ('stalled','failed','intents_refunded') OR (s.state='awaiting_payment' AND s.quote_attempts>=10)) AND t.state IN ('delivery_pending','expired','cancelled') ORDER BY s.updated_at LIMIT 50";
+const STALLED_SETTLEMENTS: &str = "SELECT s.trade_id,
+    CASE WHEN s.ever_state IN ('failed','underfunded') THEN 'ever_' || s.ever_state
+         WHEN s.ever_state='submitted' AND s.ever_attempts>=10 THEN 'ever_delayed'
+         WHEN s.state='intents_submitted' THEN 'intents_incomplete_deposit'
+         WHEN s.state='awaiting_payment' THEN COALESCE(s.intents_progress,'intents_pair_unavailable')
+         ELSE s.state END
+    FROM otc_temp_settlements s JOIN otc_p2p_trades t ON t.id=s.trade_id
+    WHERE (s.state IN ('stalled','failed','intents_refunded')
+        OR s.ever_state IN ('failed','underfunded')
+        OR (s.ever_state='submitted' AND s.ever_attempts>=10)
+        OR (s.state='intents_submitted' AND s.intents_progress='INCOMPLETE_DEPOSIT')
+        OR (s.state='awaiting_payment' AND s.quote_attempts>=10))
+    AND t.state IN ('delivery_pending','expired','cancelled') ORDER BY s.updated_at LIMIT 50";
+const UNRESOLVED_ATTEMPTS: &str = "SELECT DISTINCT a.trade_id,
+    CASE WHEN a.intents_progress IS NULL THEN 'observer_delayed' ELSE 'intents_review' END
+    FROM otc_p2p_attempts a JOIN otc_p2p_trades t ON t.id=a.trade_id
+    WHERE a.state IN ('prepared','submitted','confirming')
+    AND ((t.state='payment_pending' AND a.kind='payment') OR (t.state='delivery_pending' AND a.kind='payout'))
+    AND (a.intents_progress IN ('INCOMPLETE_DEPOSIT','SUCCESS')
+        OR (a.intents_progress='PROCESSING' AND a.created_at<now()-interval '2 hours')
+        OR (a.intents_progress IS NULL AND a.last_polled_at IS NOT NULL
+            AND COALESCE(a.last_checked_at,a.created_at)<now()-interval '30 minutes')) LIMIT 50";
 const FAILED_GAS_FUNDING: &str = "SELECT g.trade_id,g.role,g.state FROM otc_temp_gas g JOIN otc_p2p_trades t ON t.id=g.trade_id WHERE (g.state='failed' OR (g.state='submitted' AND g.submitted_at<now()-interval '30 minutes')) AND t.state IN ('delivery_pending','expired','cancelled') ORDER BY g.updated_at LIMIT 50";
 
 pub(crate) async fn open_trades(client: &(impl GenericClient + Sync)) -> Result<i64> {
@@ -221,7 +242,11 @@ pub(crate) async fn stalled_settlements(
     client: &(impl GenericClient + Sync),
 ) -> Result<Vec<(Uuid, String)>> {
     let rows = client.query(STALLED_SETTLEMENTS, &[]).await?;
-    Ok(rows.iter().map(|row| (row.get(0), row.get(1))).collect())
+    let mut stalled: Vec<_> = rows.iter().map(|row| (row.get(0), row.get(1))).collect();
+    for row in client.query(UNRESOLVED_ATTEMPTS, &[]).await? {
+        stalled.push((row.get(0), row.get(1)));
+    }
+    Ok(stalled)
 }
 
 /// Returns `(trade_id, wallet_role, state)` for terminal or overdue funding.

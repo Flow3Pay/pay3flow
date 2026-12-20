@@ -10,12 +10,13 @@
 use super::{
     amount,
     error::{invalid, Error, Result},
+    p2p::{intents_memo, intents_output},
     repo,
     temp_wallet::{self, WalletMaterial},
     Service,
 };
 use crate::route_engine::{
-    Amount, Asset, NearPairUnavailable, NearQuote, NearQuoteRequest, NearSwapStatus,
+    Amount, Asset, NearPairUnavailable, NearQuote, NearQuoteHttpError, NearQuoteRequest,
 };
 use serde_json::{json, Value};
 
@@ -25,6 +26,12 @@ const FEE_SWEEP_THRESHOLD_UNITS: u128 = 1_000_000;
 /// transaction charges its own fee from that value, so the temporary wallet
 /// never holds the reserve in full and must not be asked for it again.
 const EVER_PAYOUT_FEE_ALLOWANCE_UNITS: u128 = 2_000_000;
+
+fn ever_required_balance(units: u128) -> Result<u128> {
+    units
+        .checked_add(EVER_PAYOUT_FEE_ALLOWANCE_UNITS)
+        .ok_or_else(|| invalid("EVER payout amount overflow"))
+}
 
 impl Service {
     /// Reports whether every configured EVM custody route has an existing,
@@ -627,9 +634,9 @@ impl Service {
                 }
                 let balance = self.erc20_balance_of(&net, &row.address, &latest).await?;
                 if balance < gross {
-                    repo::temp_wallets::set_state(&client, &row.trade_id, "awaiting_payment", None)
-                        .await?;
-                    return Ok(());
+                    return Err(invalid(
+                        "verified payment is below the booked wallet balance",
+                    ));
                 }
                 let material = self.material(row)?;
                 let same_network = row.body["stablecoin_network"]
@@ -797,6 +804,11 @@ impl Service {
                 tracing::debug!(%chain, %output_network, dry, %error, "otc.temp.intents_quote_failed");
                 if error.is::<NearPairUnavailable>() {
                     Error::IntentsPairUnavailable
+                } else if error.downcast_ref::<NearQuoteHttpError>().is_some_and(|e|
+                    e.status.is_server_error() || matches!(e.status.as_u16(), 408 | 429))
+                    || error.downcast_ref::<reqwest::Error>().is_some_and(|e| e.is_timeout() || e.is_connect() || e.is_request())
+                {
+                    Error::IntentsQuoteUnavailable
                 } else {
                     Error::RouteUnavailable
                 }
@@ -813,6 +825,25 @@ impl Service {
         Ok((quote, source_units))
     }
 
+    async fn intents_source_balance(
+        &self,
+        body: &Value,
+        chain: &str,
+        address: &str,
+    ) -> Result<u128> {
+        if let Some(chain) = TokenChain::parse(chain) {
+            let rpcs = self
+                .cfg
+                .p2p_chain_endpoints(chain.id())
+                .ok_or_else(|| invalid("temporary-wallet RPC endpoints are not configured"))?;
+            self.token_custody_balance(chain, rpcs, address, token_contract(body)?)
+                .await
+        } else {
+            let net = self.temp_net(chain, body)?;
+            self.erc20_balance_of(&net, address, &json!("latest")).await
+        }
+    }
+
     async fn temp_intents_payout(
         &self,
         client: &deadpool_postgres::Client,
@@ -826,26 +857,14 @@ impl Service {
             .await?;
         let source_chain = TokenChain::parse(&row.chain);
         if source_units > gross {
-            // The deal fee can be smaller than the fixed route cost on small
-            // deals. A recycled temporary wallet may still hold enough to fund
-            // the route; never sign more than the wallet actually holds.
-            let balance = if let Some(chain) = source_chain {
-                let rpcs = self
-                    .cfg
-                    .p2p_chain_endpoints(chain.id())
-                    .ok_or_else(|| invalid("temporary-wallet RPC endpoints are not configured"))?;
-                let token = token_contract(&row.body)?;
-                self.token_custody_balance(chain, rpcs, &row.address, token)
-                    .await?
-            } else {
-                let net = self.temp_net(&row.chain, &row.body)?;
-                self.erc20_balance_of(&net, &row.address, &json!("latest"))
-                    .await?
-            };
+            // A live quote may have risen since acceptance. Legacy deposits
+            // also predate the route cost. Never sign beyond the actual balance.
+            let balance = self
+                .intents_source_balance(&row.body, &row.chain, &row.address)
+                .await?;
             if source_units > balance {
-                return Err(super::error::Error::Conflict(
-                    "the cross-network route costs exceed the withheld service fee".into(),
-                ));
+                tracing::debug!(trade=%row.trade_id, source_units, balance, "otc.temp.intents_over_budget");
+                return Err(Error::IntentsQuoteOverBudget);
             }
             tracing::info!(
                 trade = %row.trade_id,
@@ -860,7 +879,7 @@ impl Service {
             .as_deref()
             .filter(|address| !address.trim().is_empty())
             .ok_or(super::error::Error::RouteUnavailable)?;
-        let memo = crate::route_engine::first_string(&quote.raw, &["depositMemo", "deposit_memo"]);
+        let memo = intents_memo(&quote.raw)?;
         let token = temp_token(&row.body)?;
         let (reference, signed) = if let Some(chain) = source_chain {
             let rpcs = self
@@ -948,6 +967,8 @@ impl Service {
         };
         match status.status.to_ascii_uppercase().as_str() {
             "SUCCESS" => {
+                repo::temp_wallets::record_intents_progress(client, &row.trade_id, "SUCCESS")
+                    .await?;
                 if intents_output(&status).is_none_or(|delivered| delivered < payout) {
                     return Err(invalid(
                         "Intents success has no verifiable booked payout amount",
@@ -978,6 +999,17 @@ impl Service {
                 )
                 .await?;
             }
+            "PROCESSING" | "INCOMPLETE_DEPOSIT" => {
+                // 1Click has seen funds. A lagging origin RPC must never
+                // invalidate this deposit or trigger a replacement signature.
+                repo::temp_wallets::record_intents_progress(
+                    client,
+                    &row.trade_id,
+                    &status.status.to_ascii_uppercase(),
+                )
+                .await?;
+                repo::temp_wallets::stall_expired_intents(client, &row.trade_id).await?;
+            }
             _ => self.resume_intents_deposit(client, row).await?,
         }
         Ok(false)
@@ -989,6 +1021,10 @@ impl Service {
         row: &repo::temp_wallets::SettlementRow,
     ) -> Result<()> {
         if repo::temp_wallets::stall_expired_intents(client, &row.trade_id).await? {
+            return Ok(());
+        }
+        // A subsequent status outage does not undo evidence of a deposit.
+        if repo::temp_wallets::intents_funds_seen(client, &row.trade_id).await? {
             return Ok(());
         }
         // Older rows have only the reference. Keep polling their original quote.
@@ -1003,7 +1039,31 @@ impl Service {
             .settlement_transfer_confirmed(row, chain, rpcs, reference)
             .await?
         {
-            Some(true) => {}
+            Some(true) => {
+                repo::temp_wallets::record_intents_progress(
+                    client,
+                    &row.trade_id,
+                    "DEPOSIT_CONFIRMED",
+                )
+                .await?;
+                // TON uses a local message reference, not a transaction hash.
+                if chain != Some(TokenChain::Ton) {
+                    if let (Some(provider), Some(address)) =
+                        (&self.near_intents, &row.deposit_address)
+                    {
+                        if let Err(error) = provider
+                            .submit_deposit_tx_with_memo(
+                                reference,
+                                address,
+                                row.deposit_memo.as_deref(),
+                            )
+                            .await
+                        {
+                            tracing::debug!(trade=%row.trade_id, %error, "otc.temp.deposit_notification_failed");
+                        }
+                    }
+                }
+            }
             Some(false) => {
                 repo::temp_wallets::set_state(
                     client, &row.trade_id, "failed",
@@ -1510,7 +1570,9 @@ impl Service {
             .as_deref()
             .filter(|a| !a.trim().is_empty())
             .ok_or(super::error::Error::RouteUnavailable)?;
-        let memo = crate::route_engine::first_string(&quote.raw, &["depositMemo", "deposit_memo"]);
+        if intents_memo(&quote.raw)?.is_some() {
+            return Err(invalid("EVM gas deposits with a memo are unsupported"));
+        }
 
         let material = self.treasury_material(&treasury)?;
         let (signed, gas_cost) = self
@@ -1537,7 +1599,7 @@ impl Service {
             &reference,
             &signed,
             deposit,
-            memo.as_deref(),
+            None,
             &quote.quote_id,
             &source_units.to_string(),
             &target.to_string(),
@@ -1805,9 +1867,9 @@ impl Service {
                     .token_custody_balance(chain, rpcs, &row.address, &token)
                     .await?;
                 if balance < gross {
-                    repo::temp_wallets::set_state(&client, &row.trade_id, "awaiting_payment", None)
-                        .await?;
-                    return Ok(());
+                    return Err(invalid(
+                        "verified payment is below the booked wallet balance",
+                    ));
                 }
                 if !self
                     .ensure_token_native_gas(&client, row, chain, rpcs)
@@ -2171,11 +2233,6 @@ impl Service {
     ) -> Result<(String, Vec<u8>)> {
         match chain {
             TokenChain::Solana => {
-                if memo.is_some() {
-                    return Err(invalid(
-                        "Solana Intents deposits with a memo are unsupported",
-                    ));
-                }
                 let owner = base58_32(address)?;
                 let mint = base58_32(token)?;
                 let destination_owner = base58_32(recipient)?;
@@ -2185,6 +2242,7 @@ impl Service {
                     material.sign_spl_transfer(&super::temp_wallet::solana::SplTransfer {
                         owner,
                         recipient_owner: destination_owner,
+                        memo,
                         mint,
                         create_recipient_account,
                         amount: u64::try_from(amount)
@@ -2816,20 +2874,30 @@ impl Service {
                 .ever_reference
                 .as_deref()
                 .ok_or_else(|| invalid("EVER payout reference is missing"))?;
+            let (units, payee) = Self::ever_payout_terms(row)?;
             let data = self
                 .ever_agree(
-                    "query($id:String!){transactions(filter:{in_msg:{eq:$id}},limit:1){id aborted compute{success}}}",
+                    "query($id:String!){transactions(filter:{in_msg:{eq:$id}},limit:1){id status aborted compute{success} action{success} out_messages{id src dst value bounced}}}",
                     json!({"id": reference}),
                 )
                 .await?;
             let Some(transaction) = data["transactions"]
                 .as_array()
-                .and_then(|rows| rows.first())
+                .ok_or_else(|| invalid("missing EVER transaction list"))?
+                .first()
             else {
-                // A message that never reached the chain expires, and replaying
-                // it would keep failing forever. Sign a fresh one instead.
-                if row.ever_attempts >= 12 {
-                    let (units, payee) = Self::ever_payout_terms(row)?;
+                if row.ever_expired {
+                    // This wallet is unique to the deal and deploys on its
+                    // first send. An active account contradicts a missing
+                    // transaction; never replace the signature in that case.
+                    let account = self.ever_account(&row.address).await?;
+                    if row.ever_attempts >= 59
+                        || account["acc_type"] != 0
+                        || super::chain::number(&account["balance"])?
+                            < ever_required_balance(units)?
+                    {
+                        return Err(invalid("expired EVER message needs reconciliation"));
+                    }
                     let material = self.material_for(
                         &row.chain,
                         row.derivation_index,
@@ -2840,6 +2908,7 @@ impl Service {
                     if !repo::temp_wallets::resign_ever(
                         &client,
                         &row.trade_id,
+                        reference,
                         &fresh,
                         boc.as_bytes(),
                     )
@@ -2866,16 +2935,55 @@ impl Service {
                 .await?;
                 return Ok(());
             };
-            if transaction["aborted"] == true || transaction["compute"]["success"] != true {
+            if transaction["status"] != 3 {
+                return Err(invalid("EVER payout is not finalized yet"));
+            }
+            if transaction["aborted"] != false
+                || transaction["compute"]["success"] != true
+                || transaction["action"]["success"] != true
+            {
                 repo::temp_wallets::set_ever_state(
                     &client,
                     &row.trade_id,
                     "failed",
                     None,
-                    Some("EVER payout transaction aborted"),
+                    Some("EVER payout transaction or send action failed"),
                 )
                 .await?;
                 return Ok(());
+            }
+            // EverWallet uses IGNORE_ERRORS. Successful computation alone
+            // does not prove that the booked internal message was emitted.
+            let outgoing = transaction["out_messages"]
+                .as_array()
+                .and_then(|messages| match messages.as_slice() {
+                    [message] => Some(message),
+                    _ => None,
+                })
+                .ok_or_else(|| invalid("EVER payout message is missing or ambiguous"))?;
+            if outgoing["src"] != row.address
+                || outgoing["dst"] != payee
+                || outgoing["bounced"] != false
+                || super::chain::number(&outgoing["value"])? != units
+            {
+                return Err(invalid(
+                    "EVER outgoing payment differs from the booked payout",
+                ));
+            }
+            let message = outgoing["id"]
+                .as_str()
+                .ok_or_else(|| invalid("EVER payment has no message id"))?;
+            let receipt = self.ever_agree(
+                "query($id:String!){transactions(filter:{in_msg:{eq:$id}},limit:1){status account_addr balance_delta bounce{bounce_type}}}",
+                json!({"id":message}),
+            ).await?;
+            let received = &receipt["transactions"][0];
+            if received["status"] != 3
+                || received["account_addr"] != payee
+                || !received["bounce"].is_null()
+                || super::chain::number(&received["balance_delta"])? == 0
+            {
+                return Err(invalid("EVER receiving credit is not finalized"));
             }
             // The buyer receives EVER first. The USD worker only releases the
             // withheld seller stablecoin once this row is marked paid, so a
@@ -2903,14 +3011,11 @@ impl Service {
         // The deposit carries the booked amount plus `p2p_ever_fee_reserve`,
         // minus the receiving transaction's own fee. Only the outgoing cost has
         // to be covered from what actually arrived.
-        let needed = units
-            .checked_add(EVER_PAYOUT_FEE_ALLOWANCE_UNITS)
-            .ok_or_else(|| invalid("EVER payout amount overflow"))?;
-        if balance < needed {
+        if balance < ever_required_balance(units)? {
             repo::temp_wallets::set_ever_state(
                 &client,
                 &row.trade_id,
-                "pending",
+                "underfunded",
                 None,
                 Some("temporary EVER wallet is not funded enough for payout"),
             )
@@ -3178,10 +3283,14 @@ async fn finish_payout_attempt(
             )
             .await?;
         }
-        Err(Error::IntentsPairUnavailable) => {
+        Err(
+            error @ (Error::IntentsPairUnavailable
+            | Error::IntentsQuoteUnavailable
+            | Error::IntentsQuoteOverBudget),
+        ) => {
             // No deposit was signed. Back off without exhausting the ordinary
             // settlement failure budget during a provider outage.
-            repo::temp_wallets::defer_intents_quote(client, trade).await?;
+            repo::temp_wallets::defer_intents_quote(client, trade, &error).await?;
             tracing::debug!(%trade, "otc.temp.intents_quote_deferred");
         }
         Err(error) => {
@@ -3225,30 +3334,7 @@ fn validate_intents_recipient(body: &Value, status: &Value) -> Result<()> {
     let network = body["stablecoin_network"]
         .as_str()
         .ok_or_else(|| invalid("deal network is missing"))?;
-    for recipient in [
-        status["quoteResponse"]["quoteRequest"]["recipient"].as_str(),
-        status["swapDetails"]["recipient"].as_str(),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        let matches = match network {
-            "ton" => {
-                let expected = super::chain::ton::canonical_address(booked);
-                expected.is_some() && super::chain::ton::canonical_address(recipient) == expected
-            }
-            network if super::config::evm_chain_id(network).is_some() => {
-                booked.eq_ignore_ascii_case(recipient)
-            }
-            _ => booked == recipient,
-        };
-        if !matches {
-            return Err(invalid(
-                "Intents recipient does not match the booked wallet",
-            ));
-        }
-    }
-    Ok(())
+    super::p2p::check_intents_delivery(booked, network, status)
 }
 
 /// Units swept to the fee/treasury recipient once the net is delivered.
@@ -3262,34 +3348,6 @@ fn sweep_amount(balance: u128) -> u128 {
 
 fn fee_sweep_required(balance: u128) -> bool {
     balance >= FEE_SWEEP_THRESHOLD_UNITS
-}
-
-/// Reads the delivered atomic amount from a 1Click status payload.
-fn intents_output(status: &NearSwapStatus) -> Option<u128> {
-    let details = status.raw.get("swapDetails").unwrap_or(&Value::Null);
-    let value = status
-        .output_amount
-        .clone()
-        .or_else(|| {
-            crate::route_engine::first_string(details, &["amountOut", "amount_out", "outputAmount"])
-        })
-        .or_else(|| {
-            crate::route_engine::first_string(
-                &status.raw,
-                &["amountOut", "amount_out", "outputAmount"],
-            )
-        })
-        .or_else(|| {
-            crate::route_engine::first_string(
-                details,
-                &["amountOutFormatted", "amount_out_formatted"],
-            )
-        })?;
-    if value.contains('.') {
-        amount::units(&value, 6).ok()
-    } else {
-        value.parse().ok()
-    }
 }
 
 #[cfg(test)]

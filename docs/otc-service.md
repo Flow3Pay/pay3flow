@@ -117,9 +117,22 @@ network.
 For cross-network temporary-wallet deals, acceptance checks a dry 1Click
 `EXACT_OUTPUT` quote before reserving the offer. The check uses the booked net,
 asset IDs, actual destination and temporary source wallet for refunds. A pair
-refusal returns HTTP 503 and leaves the offer open. A preview never authorizes
-a transfer or locks a price. After payment the worker requests a fresh quote
-and checks the amount and available balance before signing.
+refusal returns HTTP 503 and leaves the offer open. For both Buy and Sell,
+the server books the positive difference between the quoted input and the
+net payout as `fee_policy.route_cost_units` in the payer's stablecoin. Both
+tokens use six decimals. A cheaper quote sets this cost to zero.
+
+The payer sends one deposit of `gross_units = net_units + fee_units +
+route_cost_units`. For example, delivering 1 USDT for a quoted 1.116123 USDT
+requires a deposit of 1.146123 USDT including the 0.03 USDT service fee.
+A booked 0.50 USDT WalletConnect supplement brings it to 1.646123 USDT.
+Only the service and connection fees accrue in `otc_p2p_fees`.
+
+The quote determines the deposit shown before confirmation. It does not lock
+the provider price. The worker requests a fresh quote for the same net payout
+and checks the available balance before signing. Changes in cost affect the
+remaining wallet balance. They never trigger another charge. Retries reuse
+the booked terms, including for older deals without `route_cost_units`.
 
 The preference decides how a cross-network NEAR Intents payout is delivered.
 With it off or absent (the default), the Intents recipient is the payee address
@@ -267,8 +280,8 @@ Reconnecting or retrying never reprices an existing deal. For an unpaid
 legacy deal with a fixed supplement, check its terms and cancel and rebook
 if still eligible. Never send less than a prepared instruction requires.
 
-The stablecoin payment sends `gross - fee` to the seller; the
-fee payer separately authorizes an exact USDT transfer to the configured
+For deals without a temporary wallet, the stablecoin payment sends
+the agreed net to the seller. The fee payer separately authorizes an exact USDT transfer to the configured
 recipient. The fee is not a network cost. It is recorded as `accrued` only after
 payment verification, and the EVER payout remains blocked until fee collection
 is verified. The fee is plain USDT, so it is collected on the network the payer
@@ -493,6 +506,10 @@ Normal release proposals require finalized EVER delivery; normal early refunds r
 At or after expiry, anyone can call `refundExpired()` without Safe signatures, sending the agreed USDT to its original depositor. Release and early refund are then disabled. An unfunded vault expires without transferring tokens. Extra donated tokens cannot count as funding and can be recovered to the depositor only after a terminal state. Real USDT issuer restrictions still apply to token transfers. The UI displays the creation/deadline and exports the vault address, refund ABI and a direct recovery command. Timeout recovery does not depend on the new-trading/signing pause or the factory being available; calling the vault directly also works without this application.
 
 The arbitrator signs into the existing wallet interface with the configured Ethereum EOA. The account sees assigned accepted escrow trades and their evidence/proposals, but receives no desk inventory, pause, incident or administrative permissions. EIP-712 approvals never themselves move funds. All wallet prompts follow explicit review. Durable handoffs serialize each sender wallet across escrow and direct transfers. Reload shows the original unknown/submitted call and blocks another send; tracking accepts only its original reference. Observers can recover a lost reference from the saved nonce, exact calldata and checkpoint. Only a canonical finalized reverted call enables an explicit fresh retry review; elapsed time or a cancelled prompt is insufficient.
+
+For each newly accepted escrow trade, the service saves the Ethereum observer checkpoint in `otc_escrows.scan_from`. If the checkpoint has no block yet, scanning starts at `0x0`. Reopening the deal preserves its original starting block.
+
+While the escrow is `awaiting_consent`, the Safe address, vault address and expiry are all empty. Once both traders have consented, the deployment call can be prepared in this state. Wait for the observer to record the deployment and its expiry before preparing payment or settlement. If the wallet response was lost, reuse the original `Idempotency-Key` to retrieve the saved call and track its receipt.
 
 Both independently operated Ethereum RPCs must agree on chain 1, pinned runtime hashes, original deployment consent, Safe owners/threshold, canonical finalized receipts, vault events and exact USDT Transfer logs. On-chain events are authoritative even if participants execute outside this UI. Credited receipts are revalidated; invalidation preserves audit evidence, moves the trade to review and raises P0. Existing Everscale reconciliation continues independently.
 

@@ -19,7 +19,15 @@ const LOCK_TRADE_BY_ACTOR: &str =
     "SELECT * FROM otc_p2p_trades WHERE id=$1 AND (owner_actor=$2 OR taker_actor=$2) FOR UPDATE";
 const CONFIRM_OWNER: &str = "UPDATE otc_p2p_trades SET owner_confirmed_at=COALESCE(owner_confirmed_at,now()),updated_at=now() WHERE id=$1 RETURNING *";
 const CONFIRM_TAKER: &str = "UPDATE otc_p2p_trades SET taker_confirmed_at=COALESCE(taker_confirmed_at,now()),updated_at=now() WHERE id=$1 RETURNING *";
-const ATTEMPTS_BY_TRADES: &str = "SELECT id,trade_id,kind,state,instructions,reference,temp_wallet_id,deposit_seen_at FROM otc_p2p_attempts WHERE trade_id = ANY($1) ORDER BY created_at";
+const ATTEMPTS_BY_TRADES: &str =
+    "SELECT id,trade_id,kind,state,instructions,reference,temp_wallet_id,deposit_seen_at,
+    CASE WHEN state='confirming' AND intents_progress IS NOT NULL THEN
+        CASE WHEN intents_progress='PROCESSING' AND created_at>=now()-interval '2 hours'
+        THEN 'intents_processing' ELSE 'intents_review' END
+        WHEN state IN ('prepared','submitted','confirming') AND last_polled_at IS NOT NULL
+            AND COALESCE(last_checked_at,created_at)<now()-interval '30 minutes'
+        THEN 'settlement_review' END AS settlement_phase
+    FROM otc_p2p_attempts WHERE trade_id = ANY($1) ORDER BY created_at";
 const ATTEMPT_BY_KEY: &str =
     "SELECT id,state,instructions FROM otc_p2p_attempts WHERE trade_id=$1 AND kind=$2 AND idempotency_key=$3";
 const FEE_COLLECTED: &str = "SELECT id FROM otc_p2p_fees WHERE trade_id=$1 AND state='collected'";
@@ -40,7 +48,7 @@ const UNRESOLVED_FEE_ATTEMPT: &str =
     "SELECT id FROM otc_p2p_attempts WHERE trade_id=$1 AND kind='fee' AND state!='failed'";
 const INSERT_NEAR_FEE_ATTEMPT: &str = "INSERT INTO otc_p2p_attempts(id,trade_id,kind,payer_actor,chain,state,instructions,idempotency_key) VALUES($1,$2,'fee',$3,'near-intents','prepared',$4,$5)";
 const ATTEMPT_SUBMIT_CONTEXT: &str = "SELECT a.trade_id,a.kind,a.reference,a.chain,t.owner_actor,t.taker_actor,a.instructions FROM otc_p2p_attempts a JOIN otc_p2p_trades t ON t.id=a.trade_id WHERE a.id=$1";
-const SUBMIT_ATTEMPT: &str = "UPDATE otc_p2p_attempts SET reference=$2,state=CASE WHEN state IN ('prepared','failed') THEN 'submitted' ELSE state END,updated_at=now() WHERE id=$1";
+const SUBMIT_ATTEMPT: &str = "UPDATE otc_p2p_attempts SET reference=$2,last_polled_at=NULL,last_checked_at=NULL,state=CASE WHEN state IN ('prepared','failed') THEN 'submitted' ELSE state END,updated_at=now() WHERE id=$1";
 const ATTEMPT_STATE: &str = "SELECT state FROM otc_p2p_attempts WHERE id=$1";
 const LOCK_TRADE: &str = "SELECT * FROM otc_p2p_trades WHERE id=$1 FOR UPDATE";
 const OPEN_PAYMENT_ATTEMPT: &str = "SELECT id FROM otc_p2p_attempts WHERE trade_id=$1 AND kind='payment' AND state NOT IN ('failed','verified')";
@@ -48,9 +56,17 @@ const CANCEL_TRADE: &str =
     "UPDATE otc_p2p_trades SET state='cancelled',updated_at=now() WHERE id=$1";
 const REOPEN_OFFER: &str =
     "UPDATE otc_public_offers SET state='open' WHERE id=$1 AND state='taken' AND expires_at>now()";
-const ATTEMPTS_TO_POLL: &str = "SELECT a.id,a.trade_id,a.kind,a.chain,a.instructions,a.reference FROM otc_p2p_attempts a JOIN otc_p2p_trades t ON t.id=a.trade_id WHERE a.state IN ('prepared','submitted','confirming') AND (t.state IN ('payment_pending','delivery_pending') OR (t.state='completed' AND a.kind='fee')) ORDER BY a.created_at LIMIT 50";
-const FAIL_POLLED_ATTEMPT: &str = "UPDATE otc_p2p_attempts SET state='failed',evidence=$2,updated_at=now() WHERE id=$1 AND state IN ('prepared','submitted','confirming')";
-const CONFIRM_POLLED_ATTEMPT: &str = "UPDATE otc_p2p_attempts SET state='confirming',evidence=$2,updated_at=now() WHERE id=$1 AND state IN ('submitted','confirming')";
+const ATTEMPTS_TO_POLL: &str = "WITH due AS (
+    SELECT a.id FROM otc_p2p_attempts a JOIN otc_p2p_trades t ON t.id=a.trade_id
+    WHERE a.state IN ('prepared','submitted','confirming')
+      AND (t.state IN ('payment_pending','delivery_pending') OR (t.state='completed' AND a.kind='fee'))
+    ORDER BY a.last_polled_at NULLS FIRST, a.created_at, a.id LIMIT 50 FOR UPDATE OF a SKIP LOCKED
+) UPDATE otc_p2p_attempts a SET last_polled_at=now() FROM due WHERE a.id=due.id
+  RETURNING a.id,a.trade_id,a.kind,a.chain,a.instructions,a.reference,a.last_polled_at";
+const FAIL_POLLED_ATTEMPT: &str = "UPDATE otc_p2p_attempts SET state='failed',intents_progress=NULL,evidence=$2,updated_at=now() WHERE id=$1 AND state IN ('prepared','submitted','confirming')";
+const CONFIRM_POLLED_ATTEMPT: &str = "UPDATE otc_p2p_attempts SET state='confirming',evidence=$2,
+    intents_progress=COALESCE($3,intents_progress),updated_at=now()
+    WHERE id=$1 AND (state IN ('submitted','confirming') OR (state='prepared' AND $3::text IS NOT NULL))";
 const SET_ATTEMPT_REFERENCE: &str =
     "UPDATE otc_p2p_attempts SET reference=$2,state='submitted' WHERE id=$1 AND reference IS NULL";
 const FAIL_ATTEMPT: &str =
@@ -61,14 +77,22 @@ const KEEP_CONFIRMING: &str = "UPDATE otc_p2p_attempts SET state='confirming',up
 /// the bare `confirming` state kept for an unreadable observer; the first
 /// sighting is pinned and survives later RPC disagreements.
 const MARK_DEPOSIT_SEEN: &str = "UPDATE otc_p2p_attempts SET state=CASE WHEN state IN ('prepared','submitted') THEN 'confirming' ELSE state END,deposit_seen_at=COALESCE(deposit_seen_at,now()),updated_at=now() WHERE id=$1";
-const STALE_TRADES: &str = "SELECT id,offer_id FROM otc_p2p_trades WHERE state='payment_pending' AND pay_by<now() AND NOT EXISTS(SELECT 1 FROM otc_p2p_attempts WHERE trade_id=otc_p2p_trades.id AND kind='payment' AND (state='verified' OR (state='confirming' AND deposit_seen_at IS NOT NULL)))";
-const EXPIRE_TRADE: &str = "UPDATE otc_p2p_trades SET state='expired',updated_at=now() WHERE id=$1 AND state='payment_pending' AND NOT EXISTS(SELECT 1 FROM otc_p2p_attempts WHERE trade_id=$1 AND kind='payment' AND (state='verified' OR (state='confirming' AND deposit_seen_at IS NOT NULL)))";
+const STALE_TRADES: &str = "SELECT id,offer_id FROM otc_p2p_trades WHERE state='payment_pending' AND pay_by<now() AND NOT EXISTS(SELECT 1 FROM otc_p2p_attempts WHERE trade_id=otc_p2p_trades.id AND kind='payment' AND (state='verified'
+        OR (state='confirming' AND (deposit_seen_at IS NOT NULL OR intents_progress IS NOT NULL))
+        OR (state IN ('prepared','submitted','confirming') AND (last_checked_at IS NULL OR last_checked_at<otc_p2p_trades.pay_by))))";
+const EXPIRE_TRADE: &str = "UPDATE otc_p2p_trades SET state='expired',updated_at=now() WHERE id=$1 AND state='payment_pending' AND NOT EXISTS(SELECT 1 FROM otc_p2p_attempts WHERE trade_id=$1 AND kind='payment' AND (state='verified'
+        OR (state='confirming' AND (deposit_seen_at IS NOT NULL OR intents_progress IS NOT NULL))
+        OR (state IN ('prepared','submitted','confirming') AND (last_checked_at IS NULL OR last_checked_at<otc_p2p_trades.pay_by))))";
 const OVERDUE_TRADES: &str = "SELECT id FROM otc_p2p_trades WHERE state='delivery_pending' AND payout_by IS NOT NULL AND payout_by<now()";
 /// Once the seller has deposited EVER into the deal's temporary wallet, both
 /// deposits exist and the deal must be allowed to finish rather than expire and
 /// strand the seller's asset. Unfunded delivery deals still expire normally.
-const EXPIRED_DELIVERY_TRADES: &str = "SELECT id FROM otc_p2p_trades WHERE state='delivery_pending' AND created_at<=now()-interval '24 hours' AND NOT EXISTS(SELECT 1 FROM otc_p2p_attempts WHERE trade_id=otc_p2p_trades.id AND kind='payout' AND (state='verified' OR (state='confirming' AND deposit_seen_at IS NOT NULL)))";
-const EXPIRE_DELIVERY_TRADE: &str = "UPDATE otc_p2p_trades SET state='expired',updated_at=now() WHERE id=$1 AND state='delivery_pending' AND NOT EXISTS(SELECT 1 FROM otc_p2p_attempts WHERE trade_id=$1 AND kind='payout' AND (state='verified' OR (state='confirming' AND deposit_seen_at IS NOT NULL)))";
+const EXPIRED_DELIVERY_TRADES: &str = "SELECT id FROM otc_p2p_trades WHERE state='delivery_pending' AND created_at<=now()-interval '24 hours' AND NOT EXISTS(SELECT 1 FROM otc_p2p_attempts WHERE trade_id=otc_p2p_trades.id AND kind='payout' AND (state='verified'
+        OR (state='confirming' AND (deposit_seen_at IS NOT NULL OR intents_progress IS NOT NULL))
+        OR (state IN ('prepared','submitted','confirming') AND (last_checked_at IS NULL OR last_checked_at<otc_p2p_trades.created_at+interval '24 hours'))))";
+const EXPIRE_DELIVERY_TRADE: &str = "UPDATE otc_p2p_trades SET state='expired',updated_at=now() WHERE id=$1 AND state='delivery_pending' AND NOT EXISTS(SELECT 1 FROM otc_p2p_attempts WHERE trade_id=$1 AND kind='payout' AND (state='verified'
+        OR (state='confirming' AND (deposit_seen_at IS NOT NULL OR intents_progress IS NOT NULL))
+        OR (state IN ('prepared','submitted','confirming') AND (last_checked_at IS NULL OR last_checked_at<otc_p2p_trades.created_at+interval '24 hours'))))";
 const LOCK_FEE_ATTEMPT: &str = "SELECT payer_actor,instructions,chain FROM otc_p2p_attempts WHERE id=$1 AND trade_id=$2 AND kind='fee' FOR UPDATE";
 const VERIFY_FEE_ATTEMPT: &str = "UPDATE otc_p2p_attempts SET state='verified',evidence=$2,updated_at=now() WHERE id=$1 AND kind='fee' AND state IN ('submitted','confirming','prepared')";
 const COLLECT_FEE: &str =
@@ -191,7 +215,8 @@ pub(crate) async fn attempts_by_trades(
                 row.get::<_, Uuid>("trade_id"),
                 serde_json::json!({"id": row.get::<_, Uuid>("id"), "kind": row.get::<_, String>("kind"),
                     "state": state,
-                    "phase": phase(&state, deposit_seen_at.is_some()),
+                    "phase": row.get::<_,Option<String>>("settlement_phase")
+                        .unwrap_or_else(|| phase(&state, deposit_seen_at.is_some()).into()),
                     "deposit_seen_at": deposit_seen_at,
                     "instructions": row.get::<_, Value>("instructions"),
                     "reference": row.get::<_, Option<String>>("reference"),
@@ -457,23 +482,48 @@ pub(crate) async fn reopen_offer(
 
 /// Returns `(id, trade_id, kind, chain, instructions, reference)` per polled attempt.
 #[allow(clippy::type_complexity)]
+pub(crate) type PollAttempt = (Uuid, Uuid, String, String, Value, Option<String>);
+
 pub(crate) async fn attempts_to_poll(
     client: &(impl GenericClient + Sync),
-) -> Result<Vec<(Uuid, Uuid, String, String, Value, Option<String>)>> {
+) -> Result<(Option<DateTime<Utc>>, Vec<PollAttempt>)> {
     let rows = client.query(ATTEMPTS_TO_POLL, &[]).await?;
-    Ok(rows
-        .iter()
-        .map(|row| {
-            (
-                row.get(0),
-                row.get(1),
-                row.get(2),
-                row.get(3),
-                row.get(4),
-                row.get(5),
+    // PostgreSQL now() is constant across the batch. A concurrent worker
+    // or a newly submitted reference invalidates this generation.
+    let polled_at = rows.first().map(|row| row.get("last_polled_at"));
+    Ok((
+        polled_at,
+        rows.iter()
+            .map(|row| {
+                (
+                    row.get(0),
+                    row.get(1),
+                    row.get(2),
+                    row.get(3),
+                    row.get(4),
+                    row.get(5),
+                )
+            })
+            .collect(),
+    ))
+}
+
+// Only completed polls count for expiry. Selecting a batch is not evidence
+// that the worker reached the attempt, especially across a restart.
+pub(crate) async fn mark_attempts_checked(
+    client: &(impl GenericClient + Sync),
+    polled_at: Option<DateTime<Utc>>,
+    attempts: &[Uuid],
+) -> Result<()> {
+    if !attempts.is_empty() {
+        client
+            .execute(
+                "UPDATE otc_p2p_attempts SET last_checked_at=last_polled_at WHERE id=ANY($1) AND last_polled_at=$2",
+                &[&attempts, &polled_at],
             )
-        })
-        .collect())
+            .await?;
+    }
+    Ok(())
 }
 
 pub(crate) async fn fail_polled_attempt(
@@ -491,9 +541,10 @@ pub(crate) async fn confirm_polled_attempt(
     client: &(impl GenericClient + Sync),
     attempt: &Uuid,
     evidence: &Value,
+    progress: Option<&str>,
 ) -> Result<()> {
     client
-        .execute(CONFIRM_POLLED_ATTEMPT, &[attempt, evidence])
+        .execute(CONFIRM_POLLED_ATTEMPT, &[attempt, evidence, &progress])
         .await?;
     Ok(())
 }

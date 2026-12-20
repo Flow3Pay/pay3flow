@@ -131,6 +131,7 @@ test("a buy offer quotes and preserves the payment connector on publication retr
   await page.getByTestId("otc-offer-usdt").fill("1");
   const total = page.getByTestId("otc-offer-payment-total");
   await expect(total).toContainText("Total including fees 1.03 USDT");
+  await expect(total).toContainText("A cross-network route may cost extra.");
   await setConnectedWallet(page, "evm", eth, true);
   await expect(total).toContainText("Total including fees 1.53 USDT");
   await expect(total).toContainText("WalletConnect 0.5 USDT");
@@ -815,3 +816,37 @@ for (const [label, balances] of [["unverified", { state: "unverified" as const }
   await expect(page.getByRole("alert")).toHaveCount(0);
   await expect(page.getByTestId("otc-publish-offer")).toBeEnabled();
 });
+
+for (const [phase, title] of [
+  ["ever_underfunded", "EVER payout needs review"],
+  ["intents_processing", "NEAR Intents settlement in progress"],
+]) {
+  test(`OTC settlement shows ${phase} without requesting a second transfer`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    const deal = {
+      id: "deal-1", offer_id: "offer-1", state: "delivery_pending", role: "owner",
+      counterparty: "https://relay.example/actors/taker",
+      terms: {
+        direction: "sell", ever_amount: "100", usdt_amount: "11.889", ever_units: "100000000000", usdt_units: "11889000",
+        usdt_payer: `0x${"c".repeat(40)}`, usdt_payee: eth,
+        ever_payer: ever, ever_payee: `0:${"c".repeat(64)}`,
+      },
+      my_leg: "payout", counterparty_leg: "payment",
+      my_ever: ever, counterparty_ever: `0:${"c".repeat(64)}`,
+      my_confirmed: true, counterparty_confirmed: true, owner_confirmed: true, taker_confirmed: true,
+      pay_by: "2099-01-01T00:00:00Z", payout_by: "2020-01-01T00:00:00Z",
+      created_at: new Date().toISOString(),
+      temp_wallets: [{ role: "ever", chain: "everscale", status: "active" }],
+      attempts: ["payment", "payout"].map(kind => ({ id: kind, kind, state: "verified", instructions: {} })),
+      settlement_phase: phase,
+    };
+    await setup(page, { signedIn: true, verifiedEthereum: true, deals: [deal] });
+    const modal = page.getByTestId("otc-p2p-modal");
+    await expect(modal).toBeVisible();
+    await expect(modal).toContainText(title);
+    await expect(modal).toContainText("Do not send again");
+    await expect(modal).not.toContainText("EVER delivered");
+    await expect(modal).not.toContainText("You can still complete this transfer");
+    await expect(modal.getByTestId("otc-p2p-confirm")).toHaveCount(0);
+  });
+}

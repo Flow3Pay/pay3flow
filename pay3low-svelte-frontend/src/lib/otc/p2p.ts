@@ -83,9 +83,12 @@ export interface P2pFeePolicy {
   payment_walletconnect?: boolean;
   /** Flat per-deal connection supplement in six-decimal USDT. */
   connection_fee_units?: string;
-  /** Total withheld amount: service_fee_units + connection_fee_units. */
+  /** Quoted NEAR Intents cost in the payer's six-decimal stablecoin. */
+  route_cost_units?: string;
+  /** Platform charge (service_fee_units + connection_fee_units). */
   fee_units: string;
   net_units: string;
+  /** Temporary-wallet deposit including platform and route costs. */
   gross_units?: string;
   precision: number;
 }
@@ -113,12 +116,23 @@ export interface P2pDealTerms {
   temp_wallets?: Array<{ role?: string; chain?: string; status?: string; address?: string }>;
 }
 
+const settlementTones = {
+  ever_pending: "progress", ever_submitted: "progress", ever_delayed: "error",
+  ever_underfunded: "error", ever_failed: "error", gas_delayed: "error",
+  intents_quote_retry: "progress", intents_quote_over_budget: "progress",
+  intents_submitted: "progress", intents_processing: "progress",
+  intents_review: "error", intents_refunded: "error",
+  stablecoin_pending: "progress", settlement_review: "error",
+} as const;
+
 export interface P2pDeal {
   id: string;
   offer_id: string;
   state: string;
   /** Server-computed stage of the leg the deal is waiting on, e.g. `payment_deposit_seen`. */
   phase?: string;
+  /** A service or provider is handling funds. No participant send is due. */
+  settlement_phase?: keyof typeof settlementTones;
   role: "owner" | "taker";
   counterparty: string;
   terms: P2pDealTerms;
@@ -195,16 +209,15 @@ export function p2pPaymentNetwork(deal: P2pDeal): string {
 
 /** What the single primary button would do right now. */
 export function p2pAction(deal: P2pDeal): "confirm" | "send" | "retry" | null {
-  if (!p2pActive(deal)) return null;
+  if (!p2pActive(deal) || deal.settlement_phase) return null;
   if (!deal.my_confirmed) return "confirm";
   if (!p2pBothConfirmed(deal)) return null;
   const kind = p2pKind(deal);
   if (!kind) return null;
-  const tempWalletDeal = !!(deal.temp_wallets?.length || deal.terms?.temp_wallet || deal.terms?.temp_wallets?.length);
   // Temp-wallet deals withhold the service fee on the custodial wallet and settle
   // it only after the EVER leg has moved, so the EVER payout cannot wait for
   // fee collection without deadlocking the deal.
-  if (kind === "payout" && !tempWalletDeal && p2pFeeStatus(deal) !== "collected") return null;
+  if (kind === "payout" && !p2pTempWalletDeal(deal) && p2pFeeStatus(deal) !== "collected") return null;
   const open = p2pOpenAttempt(deal, kind);
   if (open) return open.state === "prepared" ? "send" : null;
   // A verified leg is already paid. Offering "send" again only produces a
@@ -238,15 +251,21 @@ export interface P2pViewerLegs {
   receive: P2pLegAmount;
 }
 
+/** The payer funds the booked gross amount only for a temporary wallet. */
+export function p2pPaymentAmount(deal: P2pDeal): string {
+  return p2pTempWalletDeal(deal) && deal.fee_policy?.gross_units
+    ? p2pFormatUnits(deal.fee_policy.gross_units, deal.fee_policy.precision)
+    : deal.terms.usdt_amount;
+}
+
 /** The exact token amounts this viewer sends and receives in the deal. */
 export function p2pViewerLegs(deal: P2pDeal): P2pViewerLegs | null {
   if (!deal.my_leg) return null;
-  const totalUsdtAmount = deal.terms.usdt_amount;
   const netAmount = deal.fee_policy
     ? p2pFormatUnits(deal.fee_policy.net_units, deal.fee_policy.precision)
-    : totalUsdtAmount;
+    : deal.terms.usdt_amount;
   const send = deal.my_leg === "payment"
-    ? { asset: p2pLegAsset("payment", deal.terms.stablecoin), amount: totalUsdtAmount }
+    ? { asset: p2pLegAsset("payment", deal.terms.stablecoin), amount: p2pPaymentAmount(deal) }
     : { asset: p2pLegAsset("payout"), amount: deal.terms.ever_amount };
   const receive = deal.my_leg === "payment"
     ? { asset: p2pLegAsset("payout"), amount: deal.terms.ever_amount }
@@ -301,7 +320,7 @@ export interface P2pStatus {
   leg: P2pLeg | "fee" | null;
 }
 
-function p2pTempWalletDeal(deal: P2pDeal): boolean {
+export function p2pTempWalletDeal(deal: P2pDeal): boolean {
   return !!(deal.temp_wallets?.length || deal.terms?.temp_wallet || deal.terms?.temp_wallets?.length);
 }
 
@@ -381,6 +400,11 @@ export function p2pStatus(deal: P2pDeal, viewerActor?: string): P2pStatus {
     case "expired":
     case "rejected":
       return { key: deal.state, tone: "closed", leg: null };
+  }
+  if (deal.settlement_phase) {
+    const key = deal.settlement_phase;
+    const tone = settlementTones[key] ?? "waiting";
+    return { key, tone, leg: deal.state === "payment_pending" ? "payment" : "payout" };
   }
   if (!deal.my_confirmed) return { key: "confirm_self", tone: "action", leg: null };
   if (!deal.counterparty_confirmed) return { key: "confirm_counterparty", tone: "waiting", leg: null };

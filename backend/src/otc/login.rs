@@ -422,7 +422,12 @@ mod tests {
                         if body.get("query").is_some() {
                             axum::Json(json!({"data":{"accounts":[account]}}))
                         } else {
-                            axum::Json(json!({"jsonrpc":"2.0","id":body["id"],"result":"0x"}))
+                            let result = match body["method"].as_str() {
+                                Some("eth_chainId") => "0x1",
+                                Some("eth_getCode") => "0x",
+                                other => panic!("unexpected wallet RPC: {other:?}"),
+                            };
+                            axum::Json(json!({"jsonrpc":"2.0","id":body["id"],"result":result}))
                         }
                     }
                 }),

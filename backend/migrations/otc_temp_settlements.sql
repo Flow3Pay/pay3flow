@@ -40,7 +40,8 @@ ALTER TABLE otc_temp_settlements ADD COLUMN IF NOT EXISTS output_signed_transact
 ALTER TABLE otc_temp_settlements ADD COLUMN IF NOT EXISTS payout_signed_transaction BYTEA;
 ALTER TABLE otc_temp_settlements ADD COLUMN IF NOT EXISTS fee_signed_transaction BYTEA;
 ALTER TABLE otc_temp_settlements ADD COLUMN IF NOT EXISTS last_polled_at TIMESTAMPTZ;
--- Pair refusals precede signing and have their own backoff and operator alert.
+-- Persist the reason for an unsigned retry and positive deposit observations.
+ALTER TABLE otc_temp_settlements ADD COLUMN IF NOT EXISTS intents_progress TEXT;
 ALTER TABLE otc_temp_settlements ADD COLUMN IF NOT EXISTS quote_attempts INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE otc_temp_settlements DROP CONSTRAINT IF EXISTS otc_temp_settlements_state_check;
 ALTER TABLE otc_temp_settlements ADD CONSTRAINT otc_temp_settlements_state_check

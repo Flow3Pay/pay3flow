@@ -269,6 +269,26 @@ test("the payout leg reports delivery finality and temp-wallet forwarding", () =
   assert.equal(p2pStatus(temp).key, "payout_forwarding");
 });
 
+test("funded settlement phases suppress repeat transfers for both participants", () => {
+  for (const my_leg of ["payment", "payout"] as const) {
+    const active = deal({ my_leg, state: "delivery_pending", my_confirmed: true, counterparty_confirmed: true });
+    for (const settlement_phase of ["intents_quote_retry", "intents_quote_over_budget", "intents_submitted", "intents_processing", "ever_pending", "ever_submitted", "stablecoin_pending"] as const) {
+      const current = { ...active, settlement_phase };
+      assert.equal(p2pAction(current), null);
+      assert.deepEqual(p2pStatus(current), { key: settlement_phase, tone: "progress", leg: "payout" });
+    }
+    for (const settlement_phase of ["ever_failed", "ever_delayed", "ever_underfunded", "gas_delayed", "intents_review", "intents_refunded", "settlement_review"] as const) {
+      const current = { ...active, settlement_phase };
+      assert.equal(p2pAction(current), null);
+      assert.equal(p2pStatus(current).tone, "error");
+    }
+    const processing = { ...active, state: "payment_pending", settlement_phase: "intents_processing" } as const;
+    assert.equal(p2pAction(processing), null);
+    assert.equal(p2pStatus(processing).leg, "payment");
+    assert.equal(p2pStatus({ ...processing, state: "completed" }).key, "completed");
+  }
+});
+
 test("confirmation, fee, and terminal phases have their own statuses", () => {
   assert.equal(p2pStatus(deal()).key, "confirm_self");
   assert.equal(p2pStatus(deal({ my_confirmed: true })).key, "confirm_counterparty");
@@ -335,6 +355,20 @@ test("the modal names the exact token each viewer sends and receives", () => {
     receive: { asset: "EVER", amount: "100" },
   });
   assert.equal(p2pViewerLegs(deal({ my_leg: undefined })), null);
+});
+
+test("the payer funds the quoted deposit and the seller still receives the net", () => {
+  const payer = deal({
+    terms: { ...deal().terms, usdt_amount: "1", stablecoin: "USDC" },
+    temp_wallets: [{ role: "usd_in", chain: "ethereum" }],
+    fee_policy: {
+      version: "v2", rate: "0.03", floor: "0", basis_units: "1000000", precision: 6,
+      net_units: "1000000", fee_units: "530000", route_cost_units: "116123", gross_units: "1646123",
+    },
+  });
+  assert.deepEqual(p2pViewerLegs(payer)?.send, { asset: "USDC", amount: "1.646123" });
+  assert.deepEqual(p2pViewerLegs({ ...payer, my_leg: "payout" })?.receive, { asset: "USDC", amount: "1" });
+  assert.equal(p2pViewerLegs({ ...payer, temp_wallets: [] })?.send.amount, "1");
 });
 
 test("late windows are visible without blocking a delivery retry", () => {

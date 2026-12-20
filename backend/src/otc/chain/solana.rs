@@ -481,7 +481,7 @@ impl Service {
         endpoints: &[String],
     ) -> Result<Option<String>> {
         if endpoints.is_empty() {
-            return Ok(None);
+            return Err(invalid("no Solana observer available"));
         }
         let endpoint = &endpoints[0];
         let mint = instructions["call"]["mint"]
@@ -498,19 +498,18 @@ impl Service {
             Pubkey::from_str(&leg.recipient).map_err(|_| invalid("invalid recipient"))?;
         let ata = get_associated_token_address(&recipient_pk, &mint_pk);
         let ata_str = ata.to_string();
-        let sigs: Value = match self
+        let sigs = self
             .solana_read(
                 endpoint,
                 "getSignaturesForAddress",
                 json!([ata_str, {"limit": 20, "commitment": "finalized"}]),
             )
-            .await
-        {
-            Ok(value) => value,
-            Err(_) => return Ok(None),
-        };
+            .await?;
         let mut references = Vec::new();
-        for sig_info in sigs.as_array().into_iter().flatten() {
+        for sig_info in sigs
+            .as_array()
+            .ok_or_else(|| invalid("missing Solana signatures"))?
+        {
             let signature = match sig_info["signature"].as_str() {
                 Some(value) if !value.is_empty() => value,
                 _ => continue,
@@ -520,7 +519,7 @@ impl Service {
                     continue;
                 }
             }
-            let tx: Value = match self
+            let tx = self
                 .solana_read(
                     endpoint,
                     "getTransaction",
@@ -530,11 +529,7 @@ impl Service {
                         "maxSupportedTransactionVersion": 0,
                     }]),
                 )
-                .await
-            {
-                Ok(value) => value,
-                Err(_) => continue,
-            };
+                .await?;
             if tx.is_null() {
                 continue;
             }
