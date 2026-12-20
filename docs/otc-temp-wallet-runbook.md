@@ -24,13 +24,33 @@ delivery. Configure that address as the chain's fee recipient. A deal that
 expires or is cancelled before a payout was signed can move through
 `refund_submitted` to `refunded` once the worker returns the deposit to `usdt_payer`.
 
-A settlement that stops moving pages the operator without any scrape. The
-worker's alert tick raises a P1 incident for a live payout or unresolved
-refund whose settlement is `stalled`, `failed` or `intents_refunded` (key
-`custody:<trade-id>`). Gas funding that exhausts its retries or has remained
-submitted for 30 minutes raises `custody-gas:<trade-id>:<role>`. The configured
-`alert_webhook` delivers the incidents, including on P2P-only deployments.
-The incident evidence carries `p2p_trade_id`.
+## What participants and support can see
+
+Use the deal ID from the modal. Authenticated participants get the same
+optional `settlement_phase` in `GET /api/otc/p2p/trades` (each item in
+`deals`) and `GET /api/otc/p2p/trades/{id}` (inside `deal`). While present,
+neither participant should send another transfer. A verified payout attempt
+can mean that EVER has reached the temporary wallet. Only `completed`
+indicates the deal has finished.
+
+| Stage | What to check |
+| --- | --- |
+| `ever_pending`, `ever_submitted` | Both deposits are verified. Wait for the worker and the receiving credit (§7.3). |
+| `ever_underfunded`, `ever_delayed`, `ever_failed` | Review the EVER balance and both transaction receipts (§7.3). |
+| `intents_quote_retry`, `intents_quote_over_budget` | The worker retries an unsigned quote after two minutes (§4.7). |
+| `intents_submitted`, `intents_processing` | Check the origin transaction and provider status using the original memo (§4.4). |
+| `intents_review`, `intents_refunded` | Reconcile the amount and both deal legs with support (§4.4–4.5). |
+| `gas_delayed`, `settlement_review` | Check the treasury transfer or the last failed step (§4.1–4.7). |
+| `stablecoin_pending` | Wait for the stablecoin payout and accounting. |
+
+The alert worker raises a P1 incident with key `custody:<trade-id>` for a
+live payout or unresolved refund in `stalled`, `failed` or `intents_refunded`,
+an incomplete deposit, a delayed or failed EVER send, insufficient EVER
+or ten unsuccessful quotes. Direct Intents handoffs also page on incomplete
+deposits, unverifiable success or processing for two hours from preparation.
+Gas funding that exhausts retries or stays submitted for 30 minutes raises
+`custody-gas:<trade-id>:<role>`. Configure `alert_webhook` to receive
+incidents, including on P2P-only deployments. Evidence includes `p2p_trade_id`.
 
 The desk-only `GET /api/otc/desk/metrics` endpoint requires its bearer session
 and exposes Prometheus text. Treat any stalled settlement or failed gas funding
@@ -90,6 +110,7 @@ Inspect one deal:
 
 ```sql
 SELECT s.trade_id, s.state, s.attempts, s.quote_attempts, s.last_error, s.reference,
+       s.intents_progress, s.intents_started_at, s.last_polled_at,
        s.fee_reference, s.deposit_reference, s.quote_id, s.deposit_address, s.deposit_memo,
        w.id AS wallet_id, w.chain, w.address, w.status, w.derivation_index
 FROM otc_temp_settlements s
@@ -100,7 +121,8 @@ WHERE s.trade_id = '<trade-uuid>';
 Inspect the payment attempt and its custody row:
 
 ```sql
-SELECT a.id, a.state, a.reference, a.temp_wallet_id, w.address, w.chain
+SELECT a.id, a.state, a.reference, a.temp_wallet_id, w.address, a.chain,
+       a.intents_progress, a.last_polled_at, a.last_checked_at
 FROM otc_p2p_attempts a
 LEFT JOIN otc_temp_wallets w ON w.id = a.temp_wallet_id
 WHERE a.trade_id = '<trade-uuid>' AND a.kind = 'payment';
@@ -110,6 +132,13 @@ Never log, copy or export decrypted seeds. Sponsor and sweep operations use the
 worker, not an operator-held key.
 
 ## 3. State machine
+
+The P2P observer rotates through 50 attempts per tick. Compare
+`last_polled_at` (selected) and `last_checked_at` (poll completed).
+An unreadable attempt logs `otc.p2p.poll_failed` with the trade and attempt
+IDs. Other attempts and the settlement worker still run. Before expiry the
+worker requires a check after the deadline. An observed Intents deposit
+keeps a confirming attempt open even if the status API later goes offline.
 
 The settlement worker (`otc::temp_settle`) only picks rows whose trade is
 `delivery_pending` or `completed` and whose settlement can still advance. It
@@ -127,7 +156,7 @@ Claims that stop before an envelope is stored can recover after two minutes.
 | `payout_confirmed` | Final customer delivery recorded | Complete the trade and settle the fee independently |
 | `fee_submitted` | Fee sweep sent; receipt polled by hash | `settled` on status 1, `fee_retained` on revert |
 | `fee_retained` | Net paid, fee left on the temporary address | Manual sweep or ops write-off |
-| `intents_refunded` | Deposit returned to the temporary address | Manual retry or manual return |
+| `intents_refunded` | Deposit returned to the temporary address | Reconcile both legs before any action |
 | `stalled` | The retry or reconciliation window ended | Operator recovery (§4.7) |
 | `settled` / `failed` | Fee settled or settlement ended with a recorded failure | Review any failure before manually moving funds |
 
@@ -152,7 +181,10 @@ row still awaiting payment:
 ```sql
 UPDATE otc_temp_settlements
 SET attempts = 0, last_error = NULL, updated_at = now()
-WHERE trade_id = '<trade-uuid>' AND state = 'awaiting_payment';
+WHERE trade_id = '<trade-uuid>' AND state = 'awaiting_payment'
+  AND reference IS NULL AND deposit_reference IS NULL AND fee_reference IS NULL
+  AND payout_signed_transaction IS NULL AND output_signed_transaction IS NULL
+  AND fee_signed_transaction IS NULL;
 ```
 
 Never reset a row in `payout_submitted`, `intents_submitted` or `fee_submitted`:
@@ -173,59 +205,71 @@ Look up `reference` on a block explorer.
 
 ### 4.4 `intents_submitted` does not advance
 
-Poll the 1Click status with the stored `deposit_address` and `deposit_memo`.
-The worker accepts `SUCCESS` only when the delivered amount is at least
-`minimum_units` (the deal `net_units`).
+Poll 1Click with the stored `deposit_address` and exact `deposit_memo`,
+including leading zeroes. A memo from `quote.depositMemo` is part of the
+deposit instruction. Conflicting memos and unsupported EVM memos stop
+signing. A missing status alone permits replay of the saved transaction
+while its inclusion is unknown. Check `deposit_reference` on both RPCs.
 
-- `SUCCESS` below the minimum: the row intentionally stays put and logs a
-  shortfall. Open an incident; do not pay the EVER leg from the desk until the
-  stablecoin net is delivered or refunded.
-- `REFUNDED`: see §4.5.
-- `FAILED`: the deposit may still sit on the temporary address or be in flight;
-  verify the token balance before any manual action.
-- `PENDING` for two hours: the worker moves the settlement to `stalled` and
-  stops automatic retries. Confirm the deposit transaction is mined and the
-  provider still knows the deposit; escalate with the quote id. The timeout is
-  a manual-review cutoff, not proof that the swap can no longer settle.
+- `DEPOSIT_CONFIRMED` records origin confirmation. The worker also notifies
+  1Click when it has a transaction hash. TON's local message reference is
+  unsuitable for that notification.
+- `PROCESSING` and `INCOMPLETE_DEPOSIT` indicate provider observation.
+  Compare `source_units` with the actual deposit. A later API outage cannot
+  clear this evidence or trigger a replacement. Never ask a participant to
+  top up the deposit.
+- `SUCCESS` requires the booked recipient and at least `minimum_units`.
+  Check actual atomic output before formatted values. A formatted whole
+  number represents whole tokens. For custodial output, also verify the
+  onward payment from `usd_out`. A short or unverifiable delivery requires
+  review. EVER may have already been delivered.
+- For `FAILED`, check origin and destination balances. For `REFUNDED`, see §4.5.
+- After two hours of unresolved delivery the worker stalls the deposit for
+  reconciliation. Escalate with the quote ID. The swap may still settle.
+
+For targeted diagnosis enable `debug` for `pay3flow_backend::otc` and
+correlate `otc.temp.intents_quote_failed`, `otc.temp.intents_over_budget`,
+`otc.temp.intents_status_failed` and `otc.temp.deposit_notification_failed`
+with the deal ID and timestamps. Keep raw provider errors private.
 
 ### 4.5 `intents_refunded`
 
-The refund lands back on the temporary address we control. Only retry after
-confirming the provider status is `REFUNDED` and the gross token balance is back
-on the address:
-
-```sql
-UPDATE otc_temp_settlements
-SET state = 'awaiting_payment', attempts = 0, last_error = NULL, updated_at = now()
-WHERE trade_id = '<trade-uuid>' AND state = 'intents_refunded';
-```
-
-The worker re-quotes and signs a fresh deposit. If the retry also fails, stop
-retrying and return the balance to the payer's verified main wallet; that manual
-return is currently outside the worker and needs an engineering-signed transfer.
+Verify `REFUNDED` and the refund transaction on the originating chain.
+Reconcile the temporary wallet balance, the booked recipient's receipts
+and the EVER payout. A refund to the service wallet still leaves an
+obligation to the appropriate participant. Preserve the signed envelope
+and all references. Escalate to the incident owner for reconciliation
+before any new transfer. Do not reset a signed settlement to
+`awaiting_payment`.
 
 ### 4.6 `failed` or `fee_retained`
 
-Funds remain on the temporary address:
-
-- `failed`: the payee was not paid (or the payout reverted). Verify the token
-  balance, then either return it to the payer or retry by moving the row back to
-  `awaiting_payment` **only** when no payout transaction exists. Check
-  `reference` first.
+- `failed` requires reconciliation. Check the actual balance, signed
+  transactions, delivery receipts and EVER leg. A failed transfer alone
+  does not establish who is owed the balance. Preserve the evidence and
+  escalate before retrying or returning funds.
 - `fee_retained`: the net was delivered. Reconcile `fee_reference` and either
   sweep the remaining fee to the treasury or record a write-off. A reset to
   `awaiting_payment` can pay the net again.
 
 ### 4.7 `stalled` (ten failures or reconciliation deadline)
 
-If 1Click returns HTTP 400 `Quoting for this pair is not available` before
-a deposit is signed, the worker releases the claim to `awaiting_payment`.
-It waits two minutes between quotes and counts these refusals separately
-in `quote_attempts`. At ten refusals a P1 custody incident reports
-`intents_pair_unavailable` while the worker keeps retrying. Check both asset
-IDs, the recipient network and 1Click withdrawal availability. Leave an
-unsigned retrying payout alone. Recording the signed deposit clears the
-counter. A deployment never automatically resets an already stalled payout.
+Before reserving a deal, Accept requires a dry exact-output quote that
+fits the gross deposit plus any available balance in the reserved pool
+wallet. An unavailable or over-budget quote returns HTTP 503 and leaves
+the offer open. Verify the exact asset IDs, destination and withdrawal
+availability. `python3 examples/near-intents-sol-ton.py` checks a public
+dry quote for one USDT without creating a deposit.
+
+A live quote can change. Before signing, the worker checks the actual
+balance. Pair refusals, HTTP 408/429/5xx, request failures or an input
+above the available balance release the unsigned claim. The worker retries
+at intervals of at least two minutes without exhausting `attempts`.
+At ten tries the incident reason is `intents_pair_unavailable`,
+`intents_quote_unavailable` or `intents_quote_over_budget`. Check
+`intents_progress`, `last_error`, `quote_attempts` and the available
+reserve. Leave the automatic retry running. Signing clears the quote
+counter. Already stalled rows require individual reconciliation.
 
 The worker increments `attempts` on other failures and moves the row to `stalled`
 when the count reaches ten, so it stops being selected instead of freezing in a
@@ -240,7 +284,9 @@ payment:
 UPDATE otc_temp_settlements
 SET state = 'awaiting_payment', attempts = 0, last_error = NULL, updated_at = now()
 WHERE trade_id = '<trade-uuid>' AND state = 'stalled'
-  AND reference IS NULL AND deposit_reference IS NULL AND fee_reference IS NULL;
+  AND reference IS NULL AND deposit_reference IS NULL AND fee_reference IS NULL
+  AND payout_signed_transaction IS NULL AND output_signed_transaction IS NULL
+  AND fee_signed_transaction IS NULL;
 ```
 
 ## 5. Recycle pool and dust
@@ -377,17 +423,27 @@ and unlocks the stablecoin payout. Legacy rows may already have settled the
 stablecoin leg. The settlement row records the EVER forward.
 
 ```sql
-SELECT trade_id, ever_state, ever_reference, ever_attempts, ever_error
+SELECT trade_id, ever_state, ever_reference, ever_signed_at, ever_attempts, ever_error
 FROM otc_temp_settlements WHERE ever_state IS NOT NULL ORDER BY updated_at DESC;
 ```
 
-`ever_state = 'pending'` with "not funded enough" means the temp holds less than
-`ever_units + p2p_ever_fee_reserve` (the buffer the payout handoff adds); top it
-up and the next tick retries.
-`submitted` means the signed external message is saved. The worker polls
-`transactions(in_msg: reference)` until it is included. If the message aborts
-or the attempt limit is reached, state becomes `failed`. Inspect the temporary
-address, the `ever_reference` message and the stablecoin settlement state.
+`underfunded` means the agreed wallet balance is below `ever_units` plus
+2,000,000 nanoEVER for sending. Check the original deposit, receiving costs
+and fee reserve. The worker rechecks after two minutes and alerts support.
+
+For `submitted`, inspect `transactions(in_msg: ever_reference)`. Both
+configured GraphQL observers must agree. A missed acknowledgment falls
+back to the other endpoint with identical signed bytes. Check the finalized
+send action, the single outgoing message (source, payee, value, bounce
+flag) and the finalized recipient credit. A successful compute alone can
+mask a skipped transfer. A missing credit holds the USD payout.
+
+After the ten-minute lifetime plus two minutes of margin, replacement
+requires an absent transaction, an undeployed, sufficiently funded wallet
+and a matching stored reference. An active account with a missing
+transaction needs reconciliation. Ten missed checks page support, and
+sixty failures or a failed send action lead to `failed`. Preserve the
+message and check both chains before any recovery.
 
 ## 8. Evidence to collect for an incident
 
