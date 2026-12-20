@@ -1,4 +1,8 @@
 //! P2P service fee and optional WalletConnect supplement.
+use super::{
+    amount,
+    error::{invalid, Result},
+};
 use serde_json::{json, Value};
 
 /// One service fee plus a flat connection supplement per peer-to-peer deal,
@@ -50,9 +54,49 @@ pub(crate) fn at_acceptance(
     }
 }
 
+/// Book the positive cost of an exact-output route in the payer's token.
+/// Both assets have six decimals. Only service and connection fees accrue
+/// to the platform, so keep the route cost out of `fee_units`.
+pub(super) fn book_intents_cost(policy: &mut Value, quoted_input: u128) -> Result<()> {
+    let units = |key: &str| {
+        amount::integer(
+            policy[key]
+                .as_str()
+                .ok_or_else(|| invalid("deal fee terms are malformed"))?,
+        )
+    };
+    let net = units("net_units")?;
+    let gross = quoted_input
+        .max(net)
+        .checked_add(units("fee_units")?)
+        .ok_or_else(|| invalid("deal deposit amount overflow"))?;
+    policy["route_cost_units"] = json!(quoted_input.saturating_sub(net).to_string());
+    policy["gross_units"] = json!(gross.to_string());
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_output_cost_is_separate_from_booked_fees_and_never_reduces_the_net() {
+        let maker = fee_policy(1_000_000, "USDC", 500_000);
+        let mut policy = at_acceptance(1_000_000, "USDC", Some(&maker), false, 800_000);
+        for (input, cost, gross) in [
+            (1_116_123, "116123", "1646123"),
+            (1_000_001, "1", "1530001"),
+            (1_000_000, "0", "1530000"),
+            (999_999, "0", "1530000"),
+        ] {
+            book_intents_cost(&mut policy, input).unwrap();
+            assert_eq!(policy["route_cost_units"], cost);
+            assert_eq!(policy["gross_units"], gross);
+            assert_eq!(policy["net_units"], "1000000");
+            assert_eq!(policy["fee_units"], "530000");
+        }
+        assert!(book_intents_cost(&mut policy, u128::MAX).is_err());
+    }
 
     #[test]
     fn native_payer_never_inherits_a_legacy_or_counterparty_surcharge() {

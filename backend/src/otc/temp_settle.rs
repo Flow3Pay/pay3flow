@@ -825,7 +825,7 @@ impl Service {
         Ok((quote, source_units))
     }
 
-    pub(super) async fn intents_source_balance(
+    async fn intents_source_balance(
         &self,
         body: &Value,
         chain: &str,
@@ -857,9 +857,8 @@ impl Service {
             .await?;
         let source_chain = TokenChain::parse(&row.chain);
         if source_units > gross {
-            // The deal fee can be smaller than the fixed route cost on small
-            // deals. A recycled temporary wallet may still hold enough to fund
-            // the route; never sign more than the wallet actually holds.
+            // A live quote may have risen since acceptance. Legacy deposits
+            // also predate the route cost. Never sign beyond the actual balance.
             let balance = self
                 .intents_source_balance(&row.body, &row.chain, &row.address)
                 .await?;

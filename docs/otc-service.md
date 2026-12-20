@@ -117,9 +117,22 @@ network.
 For cross-network temporary-wallet deals, acceptance checks a dry 1Click
 `EXACT_OUTPUT` quote before reserving the offer. The check uses the booked net,
 asset IDs, actual destination and temporary source wallet for refunds. A pair
-refusal returns HTTP 503 and leaves the offer open. A preview never authorizes
-a transfer or locks a price. After payment the worker requests a fresh quote
-and checks the amount and available balance before signing.
+refusal returns HTTP 503 and leaves the offer open. For both Buy and Sell,
+the server books the positive difference between the quoted input and the
+net payout as `fee_policy.route_cost_units` in the payer's stablecoin. Both
+tokens use six decimals. A cheaper quote sets this cost to zero.
+
+The payer sends one deposit of `gross_units = net_units + fee_units +
+route_cost_units`. For example, delivering 1 USDT for a quoted 1.116123 USDT
+requires a deposit of 1.146123 USDT including the 0.03 USDT service fee.
+A booked 0.50 USDT WalletConnect supplement brings it to 1.646123 USDT.
+Only the service and connection fees accrue in `otc_p2p_fees`.
+
+The quote determines the deposit shown before confirmation. It does not lock
+the provider price. The worker requests a fresh quote for the same net payout
+and checks the available balance before signing. Changes in cost affect the
+remaining wallet balance. They never trigger another charge. Retries reuse
+the booked terms, including for older deals without `route_cost_units`.
 
 The preference decides how a cross-network NEAR Intents payout is delivered.
 With it off or absent (the default), the Intents recipient is the payee address
@@ -267,8 +280,8 @@ Reconnecting or retrying never reprices an existing deal. For an unpaid
 legacy deal with a fixed supplement, check its terms and cancel and rebook
 if still eligible. Never send less than a prepared instruction requires.
 
-The stablecoin payment sends `gross - fee` to the seller; the
-fee payer separately authorizes an exact USDT transfer to the configured
+For deals without a temporary wallet, the stablecoin payment sends
+the agreed net to the seller. The fee payer separately authorizes an exact USDT transfer to the configured
 recipient. The fee is not a network cost. It is recorded as `accrued` only after
 payment verification, and the EVER payout remains blocked until fee collection
 is verified. The fee is plain USDT, so it is collected on the network the payer

@@ -2835,7 +2835,7 @@ async fn solana_usdt_to_ton_checks_delivery_before_accept_and_retries_before_sig
                     "getBalance" => json!({"value": 500_000_000}),
                     "getMinimumBalanceForRentExemption" => json!(2_039_280),
                     "getTokenAccountsByOwner" => {
-                        let amount = if submitted.load(Ordering::SeqCst) { "0" } else { "1135000" };
+                        let amount = if submitted.load(Ordering::SeqCst) { "30000" } else { "1146123" };
                         let account = json!({"data":{"parsed":{"info":{"tokenAmount":{"amount":amount}}}}});
                         json!({"value":[{"account":account}]})
                     }
@@ -2868,9 +2868,8 @@ async fn solana_usdt_to_ton_checks_delivery_before_accept_and_retries_before_sig
                     if phase == 1 {
                         return (StatusCode::TOO_MANY_REQUESTS, Json(json!({})));
                     }
-                    let mut quote = json!({"quoteId":"sol-ton", "amountIn":"1020000", "amountOut":"1000000"});
+                    let mut quote = json!({"quoteId":"sol-ton", "amountIn":"1116123", "amountOut":"1000000"});
                     if !dry {
-                        quote["amountIn"] = json!("1135000");
                         quote["depositMemo"] = json!("00123");
                         quote["deposit_address"] = json!(bs58::encode([2;32]).into_string());
                     }
@@ -2947,19 +2946,17 @@ async fn solana_usdt_to_ton_checks_delivery_before_accept_and_retries_before_sig
     assert_eq!(offer_state(&service, &owner).await, "open");
 
     available.store(true, Ordering::SeqCst);
-    stage.store(2, Ordering::SeqCst);
-    assert!(matches!(
-        service.accept_offer(&taker, id, "accept", source()).await,
-        Err(super::error::Error::IntentsQuoteOverBudget)
-    ));
-    assert_eq!(offer_state(&service, &owner).await, "open");
-    assert_eq!(quotes.try_recv().unwrap()["dry"], true);
-    stage.store(0, Ordering::SeqCst);
     let deal = service
         .accept_offer(&taker, id, "accept", source())
         .await
         .unwrap();
     let trade = deal_id(&deal).await;
+    // A 0.116123 route costs more than the service fee. The payer covers
+    // both in one deposit, even with no previous balance in the wallet.
+    assert_eq!(deal["fee_policy"]["net_units"], "1000000");
+    assert_eq!(deal["fee_policy"]["fee_units"], "30000");
+    assert_eq!(deal["fee_policy"]["route_cost_units"], "116123");
+    assert_eq!(deal["fee_policy"]["gross_units"], "1146123");
     let preview = quotes.try_recv().unwrap();
     assert_eq!(preview["dry"], true);
     assert_eq!(preview["originAsset"], SOL);
@@ -2968,14 +2965,59 @@ async fn solana_usdt_to_ton_checks_delivery_before_accept_and_retries_before_sig
     assert_eq!(preview["amount"], "1000000");
     assert_eq!(preview["swapType"], "EXACT_OUTPUT");
 
-    // Payment has arrived, but the pair closed again while the worker was offline.
+    stage.store(2, Ordering::SeqCst);
+    let replay = service
+        .accept_offer(&taker, id, "accept", source())
+        .await
+        .unwrap();
+    assert_eq!(replay["fee_policy"], deal["fee_policy"]);
+    assert!(quotes.try_recv().is_err());
+    let payment = super::p2p::DealPrepareRequest {
+        source_address: Some(bs58::encode([3; 32]).into_string()),
+        .."payment".into()
+    };
+    let prepared = service
+        .p2p_prepare(&taker, trade, "pay", payment)
+        .await
+        .unwrap();
+    let instructions = &prepared["attempt"]["instructions"];
+    assert_eq!(instructions["leg"]["amount"], "1146123");
+    assert_eq!(instructions["call"]["amount"], "1146123");
+    assert_eq!(instructions["call"]["to"], preview["refundTo"]);
+
+    // Only the platform charge accrues, even though the deposit also
+    // covers the cross-network transfer.
+    let payment = Evidence {
+        chain: "solana".into(),
+        identity: bs58::encode([4; 64]).into_string(),
+        leg: serde_json::from_value(instructions["leg"].clone()).unwrap(),
+        included_at: Utc::now(),
+        canonical: true,
+        finalized: true,
+        successful: true,
+        raw: json!({}),
+    };
+    let attempt = Uuid::parse_str(prepared["attempt"]["id"].as_str().unwrap()).unwrap();
+    service
+        .credit_p2p(attempt, trade, "payment", &payment)
+        .await
+        .unwrap();
     let client = service.pool.get().await.unwrap();
+    let fee = client
+        .query_one(
+            "SELECT fee_units::text FROM otc_p2p_fees WHERE trade_id=$1",
+            &[&trade],
+        )
+        .await
+        .unwrap();
+    assert_eq!(fee.get::<_, String>(0), "30000");
+
+    // Payment has arrived, but the pair closed again while the worker was offline.
     client
-        .batch_execute(&format!(
-            "UPDATE otc_p2p_trades SET state='delivery_pending' WHERE id='{trade}';
-         UPDATE otc_temp_settlements SET state='payout_claim',ever_state='paid',attempts=2,quote_attempts=9
-         WHERE trade_id='{trade}';"
-        ))
+        .execute(
+            "UPDATE otc_temp_settlements SET state='payout_claim',ever_state='paid',attempts=2,quote_attempts=9
+             WHERE trade_id=$1", &[&trade],
+        )
         .await
         .unwrap();
     let advance =
@@ -3071,7 +3113,7 @@ async fn solana_usdt_to_ton_checks_delivery_before_accept_and_retries_before_sig
         .pop()
         .unwrap();
     assert_eq!(stored.state, "intents_submitted");
-    assert_eq!(stored.source_units.as_deref(), Some("1135000"));
+    assert_eq!(stored.source_units.as_deref(), Some("1116123"));
     assert!(stored.payout_signed_transaction.is_some());
     assert!(broadcast.load(Ordering::SeqCst));
     assert_eq!(stored.deposit_memo.as_deref(), Some("00123"));

@@ -632,23 +632,8 @@ impl Service {
                     let (_, required) = self
                         .temp_intents_quote(&body, primary.1.id(), &primary.2, net, true)
                         .await?;
-                    let gross = amount::integer(
-                        body["fee_policy"]["gross_units"]
-                            .as_str()
-                            .ok_or_else(|| invalid("deal gross amount is missing"))?,
-                    )?;
-                    if required > gross {
-                        // Only a reserved pool slot can already hold fee dust.
-                        let reserve = if primary.6.is_some() {
-                            self.intents_source_balance(&body, primary.1.id(), &primary.2)
-                                .await?
-                        } else {
-                            0
-                        };
-                        if required - gross > reserve {
-                            return Err(Error::IntentsQuoteOverBudget);
-                        }
-                    }
+                    super::p2p_fee::book_intents_cost(&mut body["fee_policy"], required)?;
+                    tracing::debug!(trade=%id, net, required, gross=?body["fee_policy"]["gross_units"], "otc.p2p.intents_deposit_booked");
                 }
                 Some(wallets)
             }

@@ -260,9 +260,12 @@ before any new transfer. Do not reset a signed settlement to
 
 ### 4.7 `stalled` (ten failures or reconciliation deadline)
 
-Before reserving a deal, Accept requires a dry exact-output quote that
-fits the gross deposit plus any available balance in the reserved pool
-wallet. An unavailable or over-budget quote returns HTTP 503 and leaves
+Before reserving a cross-network deal, Accept adds the dry exact-output
+quote's cost to the payer's deposit. Check `body.fee_policy` on
+`otc_p2p_trades`. The deposit in `gross_units` includes the payout in
+`net_units`, the platform charge in `fee_units` and the quoted
+`route_cost_units`. Earlier deals may lack that last field. Never reprice
+an existing deposit. An unavailable quote returns HTTP 503 and leaves
 the offer open. Verify the exact asset IDs, destination and withdrawal
 availability. `python3 examples/near-intents-sol-ton.py` checks a public
 dry quote for one USDT without creating a deposit.

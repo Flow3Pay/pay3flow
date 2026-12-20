@@ -335,6 +335,16 @@ fn components() -> Value {
                 "id": {"type":"string","format":"uuid"},
                 "state": {"type":"string"},
                 "phase": {"type":"string","description":"Current participant transfer stage. A verified temporary-wallet deposit is not final delivery."},
+                "fee_policy": {
+                    "type":"object", "additionalProperties":true,
+                    "description":"Amounts are integer strings in six-decimal units. The stablecoin payer reviews the booked gross amount before confirming.",
+                    "properties":{
+                        "net_units":{"type":"string","description":"Agreed stablecoin payout."},
+                        "fee_units":{"type":"string","description":"Service fee plus any booked WalletConnect supplement in USDT."},
+                        "route_cost_units":{"type":"string","description":"Positive difference between the quoted source amount and net, or zero. Set on new cross-network temporary-wallet deals in the payer's token."},
+                        "gross_units":{"type":"string","description":"Single temporary-wallet deposit including net, fee and any route cost."}
+                    }
+                },
                 "settlement_phase": {
                     "type":"string",
                     "description":"Optional service or provider stage. No additional participant transfer is required. Review a delayed, failed, underfunded or refunded leg with support using the deal ID.",
@@ -1381,7 +1391,7 @@ const OPERATIONS: &[Operation] = &[
         "/api/otc/offers/{id}/accept",
         "post",
         "Accept an OTC offer",
-        "Reserve an open offer and create a deal. A Buy offer requires a verified EVER wallet to send EVER. An explicit stablecoin_address is sufficient to receive stablecoin; non-Ethereum destinations also require stablecoin_asset_id. With no Ethereum receiving address, the taker's verified Ethereum address is the fallback. A Sell offer uses the offer's stablecoin receiving terms and accepts taker_ever as an EVER receiving address. The taker needs a verified Ethereum wallet when the booked payment source is EVM. For a non-EVM source, terms.usdt_payer may be null before transfer preparation. Cross-network temporary-wallet payments require a dry exact-output quote for the booked recipient and amount before the offer is reserved.",
+        "Reserve an open offer and create a deal. A Buy offer requires a verified EVER wallet to send EVER. An explicit stablecoin_address is sufficient to receive stablecoin; non-Ethereum destinations also require stablecoin_asset_id. With no Ethereum receiving address, the taker's verified Ethereum address is the fallback. A Sell offer uses the offer's stablecoin receiving terms and accepts taker_ever as an EVER receiving address. The taker needs a verified Ethereum wallet when the booked payment source is EVM. For a non-EVM source, terms.usdt_payer may be null before transfer preparation. Cross-network temporary-wallet payments require a dry exact-output quote for the booked recipient and amount before the offer is reserved. The payer covers any quoted route cost in fee_policy.gross_units.",
         "OTC",
         true,
         true,
@@ -2070,7 +2080,7 @@ fn add_operation(paths: &mut Map<String, Value>, operation: Operation) {
     }
     if path == "/api/otc/offers/{id}/accept" && method == "post" {
         operation["responses"]["503"] = json!({
-            "description": "Payment route unavailable. The offer remains open if the dry quote is unavailable or exceeds the booked deposit plus available reserve.",
+            "description": "Payment route unavailable. The offer remains open if the dry quote is unavailable.",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
         });
     }
@@ -2270,6 +2280,7 @@ fn response_schema(path: &str, method: &str) -> Value {
         ("/api/b2b/projects", "post") => schema_ref("B2BProject"),
         ("/api/b2b/projects/{project_id}/tokens", "get") => array_schema("B2BToken"),
         ("/api/b2b/projects/{project_id}/tokens", "post") => schema_ref("B2BTokenCreated"),
+        ("/api/otc/offers/{id}/accept", "post") => schema_ref("OtcP2pDeal"),
         ("/api/otc/p2p/trades", "get") => {
             json!({"type":"object","properties":{"deals":array_schema("OtcP2pDeal")}})
         }
@@ -2661,6 +2672,14 @@ mod tests {
                 .to_string()
                 .contains("#/components/schemas/OtcP2pDeal"));
         }
+        let accepted = &doc["paths"]["/api/otc/offers/{id}/accept"]["post"]["responses"]["200"];
+        assert_eq!(
+            accepted["content"]["application/json"]["schema"]["$ref"],
+            "#/components/schemas/OtcP2pDeal"
+        );
+        let fees =
+            &doc["components"]["schemas"]["OtcP2pDeal"]["properties"]["fee_policy"]["properties"];
+        assert_eq!(fees["route_cost_units"]["type"], "string");
         let phases =
             &doc["components"]["schemas"]["OtcP2pDeal"]["properties"]["settlement_phase"]["enum"];
         assert!(phases
