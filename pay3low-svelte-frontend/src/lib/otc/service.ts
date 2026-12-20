@@ -6,6 +6,7 @@ import { Buffer } from "buffer";
 import { evmNetworkFor, p2pEvmNetworkFor, walletNetworkName } from "./network";
 import type { RouteExecution } from "$lib/exchange";
 import { sameWalletAddress } from "$lib/wallet-amount";
+import { walletError, walletErrorMessage } from "$lib/wallet-errors";
 
 export type Direction = "buy" | "sell";
 export interface Proposal { id: string; name?: string; publishes: { resourceConformsTo: string }; reciprocal: { resourceConformsTo: string } }
@@ -402,9 +403,9 @@ export async function sendAttempt(token: string, attempt: Attempt): Promise<void
     try {
       reference = await sendTransaction(wallet.config as Parameters<typeof sendTransaction>[0], { chainId: net.chainId, account: wallet.address, to: call.to as `0x${string}`, data: call.data as `0x${string}`, value: 0n, nonce: Number(nonce) });
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const message = walletErrorMessage(error, "");
       if (/insufficient|balance|revert/i.test(message)) throw new Error("Недостаточно USDT в сети EVM для отправки этой суммы");
-      throw error;
+      throw walletError(error, "The EVM wallet did not send the transfer. Try again.");
     }
   } else if (call.family === "everscale") {
     if (wallet.family !== "everscale") throw new Error("Select an EVER Wallet for this transfer.");
@@ -418,7 +419,12 @@ export async function sendAttempt(token: string, attempt: Attempt): Promise<void
     // A deposit into a temporary wallet that is not deployed yet must be
     // non-bounceable, otherwise the network returns it to this wallet.
     const bounce = call.bounce !== false;
-    const result = await wallet.provider.request({ method: "sendMessage", params: { sender: leg.sender, recipient: leg.recipient, amount: leg.transfer_amount, bounce } });
+    let result: { transaction: { id: { hash: string } } };
+    try {
+      result = await wallet.provider.request({ method: "sendMessage", params: { sender: leg.sender, recipient: leg.recipient, amount: leg.transfer_amount, bounce } });
+    } catch (error) {
+      throw walletError(error, "EVER Wallet did not send the transfer. Try again.");
+    }
     reference = result.transaction.id.hash;
   } else {
     const { executeOtcTransfer } = await import("$lib/wallet-execution");

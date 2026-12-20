@@ -2,6 +2,7 @@
   import { onDestroy, onMount, tick } from "svelte";
   import { scrambleText } from "$lib/scramble-on-load";
   import { locale } from "$lib/i18n";
+  import { isWalletRejection, walletErrorMessage } from "$lib/wallet-errors";
   import { otcP2pNetwork, recoverNearOtcReference, request, sendAttempt, walletNetwork, type Attempt, type Config, type Session } from "$lib/otc/service";
   import { connectWallet } from "$lib/wallet-session";
   import type { RouteExecution } from "$lib/exchange";
@@ -477,11 +478,11 @@
   }
 
   function explain(reason: unknown) {
-    const message = reason instanceof Error ? reason.message : say("Request failed", "Запрос не выполнен", "Հարցումը ձախողվեց");
-    if (/user rejected|user denied|rejected by user|denied by user|request rejected|user canceled|user cancelled|action_rejected|отклон/i.test(message)) {
+    const message = walletErrorMessage(reason, "");
+    if (isWalletRejection(reason, message)) {
       return say("You declined the transfer in your wallet.", "Вы отклонили перевод в кошельке.", "Դուք մերժեցիք փոխանցումը ձեր դրամապանակում։");
     }
-    return message;
+    return message || say("Request failed", "Запрос не выполнен", "Հարցումը ձախողվեց");
   }
 
   function applyDeal(updated: P2pDeal, previous?: P2pDeal | null) {
@@ -535,7 +536,8 @@
       if (live) await maybeSettle(live);
     } catch (reason) {
       if (revision !== current) return;
-      if (reason instanceof Error && !/fetch|network|failed to fetch/i.test(reason.message)) {
+      const message = walletErrorMessage(reason, "");
+      if (message && !/fetch|network|failed to fetch/i.test(message)) {
         error = explain(reason);
         onError(error);
       }

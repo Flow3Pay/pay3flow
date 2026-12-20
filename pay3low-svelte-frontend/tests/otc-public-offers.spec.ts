@@ -454,6 +454,56 @@ test("the delivery button names the EVER leg instead of a generic confirmation",
   await expect(modal.getByRole("button", { name: "Send EVER", exact: true })).toBeEnabled();
 });
 
+for (const [label, rejection, expected] of [
+  ["user decline", { code: 3, message: "Rejected by user", data: {}, stack: "RpcError" }, "You declined the transfer in your wallet."],
+  ["wallet error", { code: 2, message: "Specified sender is not allowed", data: {}, stack: "RpcError" }, "Specified sender is not allowed"],
+] as const) test(`EVER Wallet ${label} shows its real message in a P2P deal`, async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.addInitScript(() => sessionStorage.setItem("pay3flow.otc.p2p.auto.deal-1:payout", "1"));
+  const recipient = `0:${"e".repeat(64)}`;
+  const deal = {
+    id: "deal-1", offer_id: "offer-1", state: "delivery_pending", role: "owner",
+    counterparty: "https://relay.example/actors/taker",
+    terms: {
+      direction: "sell", ever_amount: "100", usdt_amount: "11.889", ever_units: "100000000000", usdt_units: "11889000",
+      usdt_payer: `0x${"c".repeat(40)}`, usdt_payee: eth,
+      ever_payer: ever, ever_payee: recipient,
+    },
+    my_leg: "payout", counterparty_leg: "payment",
+    my_ever: ever, counterparty_ever: recipient,
+    my_confirmed: true, counterparty_confirmed: true,
+    owner_confirmed: true, taker_confirmed: true,
+    fee_accrued: true,
+    fee_policy: { net_units: "11889000", precision: 6 },
+    pay_by: "2099-01-01T00:00:00Z", payout_by: "2099-01-01T00:00:00Z",
+    created_at: new Date().toISOString(),
+    attempts: [
+      { id: "fee-attempt", kind: "fee", state: "verified", reference: null, instructions: {} },
+      {
+        id: "payout-attempt", kind: "payout", state: "prepared", reference: null,
+        instructions: {
+          leg: { chain: "everscale", sender: ever, recipient, amount: "100000000000", transfer_amount: "100000000000" },
+          call: { family: "everscale", sender: ever, recipient, amount: "100000000000", bounce: false },
+          submit_path: "/p2p/attempts/payout-attempt/reference",
+        },
+      },
+    ],
+  };
+  await setup(page, { signedIn: true, verifiedEthereum: true, deals: [deal] });
+  await page.evaluate(payload => {
+    const provider = (window as any).__ever;
+    const request = provider.request.bind(provider);
+    provider.request = async (args: any) => {
+      if (args.method === "sendMessage") throw payload;
+      return request(args);
+    };
+  }, rejection);
+  const modal = page.getByTestId("otc-p2p-modal");
+  await modal.getByRole("button", { name: "Send EVER", exact: true }).click();
+  await expect(modal.getByRole("alert")).toHaveText(expected);
+  await expect(modal).toBeVisible();
+});
+
 for (const direction of ["sell","buy"] as const) test(`a lost ${direction} publication restores the exact draft and reuses its key after reload`, async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   const f = await setup(page, { signedIn: true, lostResponse: true });

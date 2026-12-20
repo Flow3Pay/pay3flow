@@ -1,6 +1,8 @@
 /** The injected EVER Wallet RPC API, including its raw string addresses.
  * https://docs.broxus.com/pages/raw/provider-api.html
  */
+import { walletError } from "./wallet-errors.ts";
+
 export interface EverscaleProvider {
   request(args: { method: "getProviderState" }): Promise<EverscaleState>;
   request(args: { method: "requestPermissions"; params: { permissions: ["basic", "accountInteraction"] } }): Promise<EverscalePermissions>;
@@ -63,7 +65,10 @@ function everRequest<T>(provider: EverscaleProvider, args: { method: string; par
   return new Promise<T>((resolve, reject) => {
     const timer = window.setTimeout(() => reject(new Error("EVER Wallet did not respond. Unlock the extension, check its network connection and try again.")), EVER_REQUEST_TIMEOUT_MS);
     (provider.request as unknown as (request: { method: string; params?: unknown }) => Promise<T>)(args)
-      .then(value => { window.clearTimeout(timer); resolve(value); }, error => { window.clearTimeout(timer); reject(error); });
+      .then(value => { window.clearTimeout(timer); resolve(value); }, error => {
+        window.clearTimeout(timer);
+        reject(walletError(error, "EVER Wallet request failed. Try again."));
+      });
   });
 }
 
