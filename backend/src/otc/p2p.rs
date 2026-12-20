@@ -3233,7 +3233,24 @@ async fn deal_view_with(
         .map(str::to_owned)
         .collect::<Vec<_>>();
     let avatars = repo::avatar::avatars_for(client, "everscale", &addresses).await?;
-    Ok(deal(row, actor, &avatars, &attempts))
+    let mut view = deal(row, actor, &avatars, &attempts);
+    if view["state"] == "delivery_pending" && view["phase"] == "payout_verified" {
+        if let Some(phase) = repo::temp_wallets::settlement_phase(client, &row.get("id")).await? {
+            view["settlement_phase"] = json!(phase);
+        }
+    } else if matches!(
+        view["state"].as_str(),
+        Some("payment_pending" | "delivery_pending")
+    ) {
+        if let Some(phase) = attempts.iter().find_map(|attempt| {
+            attempt["phase"]
+                .as_str()
+                .filter(|phase| phase.starts_with("intents_"))
+        }) {
+            view["settlement_phase"] = json!(phase);
+        }
+    }
+    Ok(view)
 }
 
 /// The leg the deal is waiting on, as reported by the server. A `_deposit_seen`

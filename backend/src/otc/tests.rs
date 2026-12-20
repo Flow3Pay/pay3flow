@@ -3029,6 +3029,18 @@ async fn solana_usdt_to_ton_checks_delivery_before_accept_and_retries_before_sig
             .unwrap();
         assert_eq!(row.attempts, 2);
         assert_eq!(row.state, "awaiting_payment");
+        let expected = if phase == 1 {
+            "intents_quote_retry"
+        } else {
+            "intents_quote_over_budget"
+        };
+        assert_eq!(
+            wallets::settlement_phase(&client, &trade)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(expected)
+        );
     }
     stage.store(0, Ordering::SeqCst);
     service.temp_settlement_tick().await.unwrap();
@@ -3165,11 +3177,22 @@ async fn ever_forwarding_recovers_without_paying_twice_or_releasing_usd_early() 
         workers::stalled_settlements(&client).await.unwrap(),
         vec![(trade, "ever_underfunded".into())]
     );
+    let detail = &service.p2p_deal(&owner, trade).await.unwrap()["deal"];
+    assert_eq!(detail["settlement_phase"], "ever_underfunded");
+    assert!(detail.get("ever_error").is_none());
+    assert_eq!(
+        service.p2p_trades(&taker).await.unwrap()["deals"][0]["settlement_phase"],
+        "ever_underfunded"
+    );
     assert!(messages.try_recv().is_err());
     assert!(wallets::due_ever_payouts(&client).await.unwrap().is_empty());
     stage.store(1, Ordering::SeqCst);
     client.execute(advance, &[&trade]).await.unwrap();
     service.temp_settlement_tick().await.unwrap();
+    assert_eq!(
+        service.p2p_deal(&owner, trade).await.unwrap()["deal"]["settlement_phase"],
+        "ever_submitted"
+    );
     let original = messages.try_recv().unwrap();
     assert_eq!(original, messages.try_recv().unwrap());
     client.execute(advance, &[&trade]).await.unwrap();
@@ -3263,6 +3286,28 @@ async fn p2p_poll_rotates_past_bad_rows_and_keeps_funded_intents_open() {
     super::repo::p2p::confirm_polled_attempt(&client, &attempt, &json!({}), None)
         .await
         .unwrap();
+    assert_eq!(
+        service.p2p_deal(&taker, trade).await.unwrap()["deal"]["settlement_phase"],
+        "intents_processing"
+    );
+    super::repo::p2p::confirm_polled_attempt(
+        &client,
+        &attempt,
+        &json!({}),
+        Some("INCOMPLETE_DEPOSIT"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        service.p2p_deal(&taker, trade).await.unwrap()["deal"]["settlement_phase"],
+        "intents_review"
+    );
+    assert_eq!(
+        super::repo::workers::stalled_settlements(&client)
+            .await
+            .unwrap(),
+        vec![(trade, "intents_review".into())]
+    );
     assert!(!super::repo::p2p::expire_trade(&client, &trade)
         .await
         .unwrap());

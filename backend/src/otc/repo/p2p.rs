@@ -19,7 +19,12 @@ const LOCK_TRADE_BY_ACTOR: &str =
     "SELECT * FROM otc_p2p_trades WHERE id=$1 AND (owner_actor=$2 OR taker_actor=$2) FOR UPDATE";
 const CONFIRM_OWNER: &str = "UPDATE otc_p2p_trades SET owner_confirmed_at=COALESCE(owner_confirmed_at,now()),updated_at=now() WHERE id=$1 RETURNING *";
 const CONFIRM_TAKER: &str = "UPDATE otc_p2p_trades SET taker_confirmed_at=COALESCE(taker_confirmed_at,now()),updated_at=now() WHERE id=$1 RETURNING *";
-const ATTEMPTS_BY_TRADES: &str = "SELECT id,trade_id,kind,state,instructions,reference,temp_wallet_id,deposit_seen_at FROM otc_p2p_attempts WHERE trade_id = ANY($1) ORDER BY created_at";
+const ATTEMPTS_BY_TRADES: &str =
+    "SELECT id,trade_id,kind,state,instructions,reference,temp_wallet_id,deposit_seen_at,
+    CASE WHEN state='confirming' AND intents_progress IS NOT NULL THEN
+        CASE WHEN intents_progress='PROCESSING' AND created_at>=now()-interval '2 hours'
+        THEN 'intents_processing' ELSE 'intents_review' END END AS settlement_phase
+    FROM otc_p2p_attempts WHERE trade_id = ANY($1) ORDER BY created_at";
 const ATTEMPT_BY_KEY: &str =
     "SELECT id,state,instructions FROM otc_p2p_attempts WHERE trade_id=$1 AND kind=$2 AND idempotency_key=$3";
 const FEE_COLLECTED: &str = "SELECT id FROM otc_p2p_fees WHERE trade_id=$1 AND state='collected'";
@@ -207,7 +212,8 @@ pub(crate) async fn attempts_by_trades(
                 row.get::<_, Uuid>("trade_id"),
                 serde_json::json!({"id": row.get::<_, Uuid>("id"), "kind": row.get::<_, String>("kind"),
                     "state": state,
-                    "phase": phase(&state, deposit_seen_at.is_some()),
+                    "phase": row.get::<_,Option<String>>("settlement_phase")
+                        .unwrap_or_else(|| phase(&state, deposit_seen_at.is_some()).into()),
                     "deposit_seen_at": deposit_seen_at,
                     "instructions": row.get::<_, Value>("instructions"),
                     "reference": row.get::<_, Option<String>>("reference"),

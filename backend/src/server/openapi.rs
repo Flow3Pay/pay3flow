@@ -328,6 +328,24 @@ fn components() -> Value {
         schemas.insert(name, schema);
     }
     schemas.insert(
+        "OtcP2pDeal".into(),
+        json!({
+            "type": "object", "additionalProperties": true,
+            "properties": {
+                "id": {"type":"string","format":"uuid"},
+                "state": {"type":"string"},
+                "phase": {"type":"string","description":"Current participant transfer stage. A verified temporary-wallet deposit is not final delivery."},
+                "settlement_phase": {
+                    "type":"string",
+                    "description":"Optional service or provider stage. No additional participant transfer is required. Review a delayed, failed, underfunded or refunded leg with support using the deal ID.",
+                    "enum":["ever_pending","ever_submitted","ever_delayed","ever_underfunded","ever_failed",
+                        "intents_quote_retry","intents_quote_over_budget","intents_submitted","intents_processing",
+                        "intents_review","intents_refunded","gas_delayed","stablecoin_pending","settlement_review"]
+                }
+            }
+        }),
+    );
+    schemas.insert(
         "OtcConfig".into(),
         json!({
             "type": "object",
@@ -1369,6 +1387,24 @@ const OPERATIONS: &[Operation] = &[
         true,
     ),
     (
+        "/api/otc/p2p/trades",
+        "get",
+        "List OTC deals",
+        "Return the authenticated participant's deals with transfer and settlement progress.",
+        "OTC",
+        true,
+        false,
+    ),
+    (
+        "/api/otc/p2p/trades/{id}",
+        "get",
+        "Get an OTC deal",
+        "Return the participant's deal, including the current settlement stage when available.",
+        "OTC",
+        true,
+        false,
+    ),
+    (
         "/api/otc/p2p/trades/{id}/prepare",
         "post",
         "Prepare an OTC deal transfer",
@@ -2020,7 +2056,7 @@ fn add_operation(paths: &mut Map<String, Value>, operation: Operation) {
 
     if path == "/api/otc/offers/{id}/accept" && method == "post" {
         operation["responses"]["503"] = json!({
-            "description": "Payment route unavailable. The offer remains open if the dry quote fails.",
+            "description": "Payment route unavailable. The offer remains open if the dry quote is unavailable or exceeds the booked deposit plus available reserve.",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
         });
     }
@@ -2214,6 +2250,12 @@ fn response_schema(path: &str, method: &str) -> Value {
         ("/api/b2b/projects", "post") => schema_ref("B2BProject"),
         ("/api/b2b/projects/{project_id}/tokens", "get") => array_schema("B2BToken"),
         ("/api/b2b/projects/{project_id}/tokens", "post") => schema_ref("B2BTokenCreated"),
+        ("/api/otc/p2p/trades", "get") => {
+            json!({"type":"object","properties":{"deals":array_schema("OtcP2pDeal")}})
+        }
+        ("/api/otc/p2p/trades/{id}", "get") => {
+            json!({"type":"object","properties":{"deal":schema_ref("OtcP2pDeal"),"attempts":{"type":"array","items":{"type":"object"}}}})
+        }
         ("/api/otc/config", "get") => schema_ref("OtcConfig"),
         ("/api/otc/wallet/challenge", "post") => schema_ref("OtcWalletChallenge"),
         ("/api/otc/wallet/proof", "post") => schema_ref("OtcWalletProof"),
@@ -2577,6 +2619,24 @@ mod tests {
                 ["type"],
             "array"
         );
+    }
+
+    #[test]
+    fn documents_otc_settlement_progress() {
+        let doc = api_document(false);
+        for path in ["/api/otc/p2p/trades", "/api/otc/p2p/trades/{id}"] {
+            let response = &doc["paths"][path]["get"]["responses"]["200"];
+            assert!(response
+                .to_string()
+                .contains("#/components/schemas/OtcP2pDeal"));
+        }
+        let phases =
+            &doc["components"]["schemas"]["OtcP2pDeal"]["properties"]["settlement_phase"]["enum"];
+        assert!(phases
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|phase| phase == "intents_processing"));
     }
 
     #[test]

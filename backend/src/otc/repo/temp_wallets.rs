@@ -310,6 +310,40 @@ pub(crate) async fn release_payout_claim(
     Ok(())
 }
 
+/// Only publish an allowlisted stage. RPC errors, signatures and wallet
+/// material stay on the operator side of the API.
+pub(crate) async fn settlement_phase(
+    client: &(impl GenericClient + Sync),
+    trade_id: &Uuid,
+) -> Result<Option<String>> {
+    let row = client.query_opt(
+        "SELECT CASE
+            WHEN s.ever_state='failed' THEN 'ever_failed'
+            WHEN s.ever_state='underfunded' THEN 'ever_underfunded'
+            WHEN s.ever_state='submitted' AND s.ever_attempts>=10 THEN 'ever_delayed'
+            WHEN s.ever_state='submitted' THEN 'ever_submitted'
+            WHEN s.ever_state IS DISTINCT FROM 'paid' AND EXISTS (
+                SELECT 1 FROM otc_temp_wallets w WHERE w.trade_id=s.trade_id AND w.role='ever' AND w.status='active'
+            ) THEN 'ever_pending'
+            WHEN s.state='intents_refunded' THEN 'intents_refunded'
+            WHEN s.state IN ('failed','stalled') THEN 'settlement_review'
+            WHEN EXISTS (SELECT 1 FROM otc_temp_gas g WHERE g.trade_id=s.trade_id
+                AND (g.state='failed' OR (g.state='submitted' AND g.submitted_at<now()-interval '30 minutes')))
+                THEN 'gas_delayed'
+            WHEN s.state='awaiting_payment' AND s.intents_progress='intents_quote_over_budget'
+                THEN 'intents_quote_over_budget'
+            WHEN s.state='awaiting_payment' AND s.quote_attempts>0 THEN 'intents_quote_retry'
+            WHEN s.state='intents_submitted' AND s.intents_progress='INCOMPLETE_DEPOSIT'
+                THEN 'intents_review'
+            WHEN s.state='intents_submitted' AND s.intents_progress IN ('PROCESSING','DEPOSIT_CONFIRMED')
+                THEN 'intents_processing'
+            WHEN s.state='intents_submitted' AND s.intents_progress IS NULL THEN 'intents_submitted'
+            ELSE 'stablecoin_pending' END
+         FROM otc_temp_settlements s WHERE s.trade_id=$1", &[trade_id],
+    ).await?;
+    Ok(row.map(|row| row.get(0)))
+}
+
 pub(crate) async fn settlement_state(
     client: &(impl GenericClient + Sync),
     trade_id: &Uuid,
