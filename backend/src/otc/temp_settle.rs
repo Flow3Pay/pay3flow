@@ -10,13 +10,12 @@
 use super::{
     amount,
     error::{invalid, Error, Result},
+    p2p::{intents_memo, intents_output},
     repo,
     temp_wallet::{self, WalletMaterial},
     Service,
 };
-use crate::route_engine::{
-    Amount, Asset, NearPairUnavailable, NearQuote, NearQuoteRequest, NearSwapStatus,
-};
+use crate::route_engine::{Amount, Asset, NearPairUnavailable, NearQuote, NearQuoteRequest};
 use serde_json::{json, Value};
 
 const FEE_SWEEP_THRESHOLD_UNITS: u128 = 1_000_000;
@@ -860,7 +859,7 @@ impl Service {
             .as_deref()
             .filter(|address| !address.trim().is_empty())
             .ok_or(super::error::Error::RouteUnavailable)?;
-        let memo = crate::route_engine::first_string(&quote.raw, &["depositMemo", "deposit_memo"]);
+        let memo = intents_memo(&quote.raw)?;
         let token = temp_token(&row.body)?;
         let (reference, signed) = if let Some(chain) = source_chain {
             let rpcs = self
@@ -1510,7 +1509,9 @@ impl Service {
             .as_deref()
             .filter(|a| !a.trim().is_empty())
             .ok_or(super::error::Error::RouteUnavailable)?;
-        let memo = crate::route_engine::first_string(&quote.raw, &["depositMemo", "deposit_memo"]);
+        if intents_memo(&quote.raw)?.is_some() {
+            return Err(invalid("EVM gas deposits with a memo are unsupported"));
+        }
 
         let material = self.treasury_material(&treasury)?;
         let (signed, gas_cost) = self
@@ -1537,7 +1538,7 @@ impl Service {
             &reference,
             &signed,
             deposit,
-            memo.as_deref(),
+            None,
             &quote.quote_id,
             &source_units.to_string(),
             &target.to_string(),
@@ -2171,11 +2172,6 @@ impl Service {
     ) -> Result<(String, Vec<u8>)> {
         match chain {
             TokenChain::Solana => {
-                if memo.is_some() {
-                    return Err(invalid(
-                        "Solana Intents deposits with a memo are unsupported",
-                    ));
-                }
                 let owner = base58_32(address)?;
                 let mint = base58_32(token)?;
                 let destination_owner = base58_32(recipient)?;
@@ -2185,6 +2181,7 @@ impl Service {
                     material.sign_spl_transfer(&super::temp_wallet::solana::SplTransfer {
                         owner,
                         recipient_owner: destination_owner,
+                        memo,
                         mint,
                         create_recipient_account,
                         amount: u64::try_from(amount)
@@ -3262,34 +3259,6 @@ fn sweep_amount(balance: u128) -> u128 {
 
 fn fee_sweep_required(balance: u128) -> bool {
     balance >= FEE_SWEEP_THRESHOLD_UNITS
-}
-
-/// Reads the delivered atomic amount from a 1Click status payload.
-fn intents_output(status: &NearSwapStatus) -> Option<u128> {
-    let details = status.raw.get("swapDetails").unwrap_or(&Value::Null);
-    let value = status
-        .output_amount
-        .clone()
-        .or_else(|| {
-            crate::route_engine::first_string(details, &["amountOut", "amount_out", "outputAmount"])
-        })
-        .or_else(|| {
-            crate::route_engine::first_string(
-                &status.raw,
-                &["amountOut", "amount_out", "outputAmount"],
-            )
-        })
-        .or_else(|| {
-            crate::route_engine::first_string(
-                details,
-                &["amountOutFormatted", "amount_out_formatted"],
-            )
-        })?;
-    if value.contains('.') {
-        amount::units(&value, 6).ok()
-    } else {
-        value.parse().ok()
-    }
 }
 
 #[cfg(test)]

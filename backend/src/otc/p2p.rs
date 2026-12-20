@@ -1718,8 +1718,7 @@ impl Service {
                 "The route quote must match the exact deal amount".into(),
             ));
         }
-        let deposit_memo =
-            crate::route_engine::first_string(&quote.raw, &["depositMemo", "deposit_memo"]);
+        let deposit_memo = intents_memo(&quote.raw)?;
         if deposit_memo.is_some() && !matches!(network, "near" | "solana" | "ton") {
             return Err(invalid(
                 "This payment requires a wallet instruction that is not supported on the selected network",
@@ -1930,8 +1929,7 @@ impl Service {
             ));
         }
         let source_amount = quote.input.value.clone();
-        let deposit_memo =
-            crate::route_engine::first_string(&quote.raw, &["depositMemo", "deposit_memo"]);
+        let deposit_memo = intents_memo(&quote.raw)?;
         if deposit_memo.is_some() && !matches!(network, "near" | "solana" | "ton") {
             return Err(invalid(
                 "This service-fee route requires a memo that is not supported on the selected network",
@@ -2523,6 +2521,46 @@ mod tron_route_tests {
         ));
     }
 }
+/// 1Click wraps deposit instructions in `quote`. Older adapters returned
+/// them at the top level. Never sign a transfer with ambiguous routing data.
+pub(super) fn intents_memo(raw: &Value) -> Result<Option<String>> {
+    let mut memo = None;
+    for payload in [&raw["quote"], raw] {
+        for key in ["depositMemo", "deposit_memo"] {
+            if payload[key].is_null() {
+                continue;
+            }
+            let value = crate::route_engine::first_string(payload, &[key])
+                .filter(|value| !value.trim().is_empty())
+                .ok_or_else(|| invalid("invalid Intents deposit memo"))?;
+            if memo.as_ref().is_some_and(|previous| previous != &value) {
+                return Err(invalid("conflicting Intents deposit memos"));
+            }
+            memo = Some(value);
+        }
+    }
+    Ok(memo)
+}
+
+/// Use actual delivery fields only. A formatted integer still denotes whole
+/// tokens. A short atomic fill must take precedence over a rounded display.
+pub(super) fn intents_output(status: &crate::route_engine::NearSwapStatus) -> Option<u128> {
+    let details = &status.raw["swapDetails"];
+    let atomic_keys = &["amountOut", "amount_out", "outputAmount"];
+    if let Some(value) = status
+        .output_amount
+        .clone()
+        .or_else(|| crate::route_engine::first_string(details, atomic_keys))
+        .or_else(|| crate::route_engine::first_string(&status.raw, atomic_keys))
+    {
+        return provider_amount_units(&value, 6);
+    }
+    let formatted_keys = &["amountOutFormatted", "amount_out_formatted"];
+    let value = crate::route_engine::first_string(details, formatted_keys)
+        .or_else(|| crate::route_engine::first_string(&status.raw, formatted_keys))?;
+    amount::units(&value, 6).ok()
+}
+
 fn provider_amount_units(value: &str, decimals: u32) -> Option<u128> {
     if value.contains('.') {
         amount::units(value, decimals).ok()
@@ -2679,46 +2717,10 @@ fn near_status_outcome(
     match status.status.to_ascii_uppercase().as_str() {
         "REFUNDED" => NearStatusOutcome::Refunded,
         "FAILED" => NearStatusOutcome::Failed,
-        "SUCCESS" => {
-            // The delivered amount lives in `swapDetails` on current 1Click
-            // responses. Older responses used a top-level field, and formatted
-            // decimals appear when the atomic value is absent.
-            let details = status
-                .raw
-                .get("swapDetails")
-                .unwrap_or(&serde_json::Value::Null);
-            let output = status
-                .output_amount
-                .clone()
-                .or_else(|| {
-                    crate::route_engine::first_string(
-                        details,
-                        &["amountOut", "amount_out", "outputAmount"],
-                    )
-                })
-                .or_else(|| {
-                    crate::route_engine::first_string(
-                        &status.raw,
-                        &["amountOut", "amount_out", "outputAmount"],
-                    )
-                })
-                .or_else(|| {
-                    crate::route_engine::first_string(
-                        details,
-                        &["amountOutFormatted", "amount_out_formatted"],
-                    )
-                });
-            // A fill may deliver slightly more than the quoted minimum when the
-            // market moves in the trader's favour. Anything at or above the
-            // agreed net amount settles the leg; a real shortfall must not.
-            match output
-                .as_deref()
-                .and_then(|value| provider_amount_units(value, 6))
-            {
-                Some(units) if units >= minimum => NearStatusOutcome::Success(units),
-                _ => NearStatusOutcome::Pending,
-            }
-        }
+        "SUCCESS" => match intents_output(status) {
+            Some(units) if units >= minimum => NearStatusOutcome::Success(units),
+            _ => NearStatusOutcome::Pending,
+        },
         _ => NearStatusOutcome::Pending,
     }
 }
@@ -3101,6 +3103,38 @@ mod route_status_tests {
                 NearStatusOutcome::Pending
             ));
         }
+    }
+
+    #[test]
+    fn intents_memo_follows_the_deposit_address_and_rejects_conflicts() {
+        assert_eq!(
+            intents_memo(&json!({"quote":{"depositMemo":"00123"}}))
+                .unwrap()
+                .as_deref(),
+            Some("00123")
+        );
+        assert_eq!(
+            intents_memo(&json!({"deposit_memo":"legacy"}))
+                .unwrap()
+                .as_deref(),
+            Some("legacy")
+        );
+        assert!(intents_memo(&json!({"quote":{"depositMemo":"a"},"depositMemo":"b"})).is_err());
+        assert!(intents_memo(&json!({"quote":{"depositMemo":{}}})).is_err());
+    }
+
+    #[test]
+    fn formatted_whole_tokens_are_distinct_from_atomic_units() {
+        let mut status = crate::route_engine::NearSwapStatus {
+            status: "SUCCESS".into(),
+            output_amount: None,
+            raw: json!({"swapDetails":{"amountOutFormatted":"1"}}),
+        };
+        assert_eq!(intents_output(&status), Some(1_000_000));
+        status.raw["swapDetails"]["amountOut"] = json!("1");
+        assert_eq!(intents_output(&status), Some(1));
+        status.raw = json!({"quoteResponse":{"quote":{"amountOut":"1000000"}}});
+        assert_eq!(intents_output(&status), None);
     }
 
     #[test]

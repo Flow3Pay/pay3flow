@@ -9,7 +9,8 @@ use solana_pubkey::Pubkey;
 use solana_transaction::Transaction;
 
 /// An SPL-token transfer between the source and recipient's associated accounts.
-pub(crate) struct SplTransfer {
+pub(crate) struct SplTransfer<'a> {
+    pub memo: Option<&'a str>,
     /// The temporary wallet that owns the source token account.
     pub owner: [u8; 32],
     /// Owner of the receiving token account, used when it must be created.
@@ -137,7 +138,7 @@ impl WalletMaterial {
             .map_err(|_| invalid("Solana transaction could not be serialized"))
     }
 
-    pub(crate) fn sign_spl_transfer(&self, transfer: &SplTransfer) -> Result<Vec<u8>> {
+    pub(crate) fn sign_spl_transfer(&self, transfer: &SplTransfer<'_>) -> Result<Vec<u8>> {
         if self.chain() != super::Chain::Solana {
             return Err(invalid("SPL transfers require a Solana temporary wallet"));
         }
@@ -164,6 +165,17 @@ impl WalletMaterial {
                     &spl_token_interface::id(),
                 ),
             );
+        }
+        if let Some(memo) = transfer.memo {
+            // Use the same SPL Memo program as the wallet handoff. Keep the
+            // token transfer last so persisted envelopes remain verifiable.
+            instructions.push(solana_instruction::Instruction {
+                program_id: "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr"
+                    .parse()
+                    .map_err(|_| invalid("invalid SPL memo program"))?,
+                accounts: Vec::new(),
+                data: memo.as_bytes().to_vec(),
+            });
         }
         let built = spl_token_interface::instruction::transfer(
             &spl_token_interface::id(),
@@ -237,6 +249,7 @@ mod tests {
                 recipient_owner: [9u8; 32],
                 mint: [8u8; 32],
                 create_recipient_account: false,
+                memo: None,
                 amount: 29_000_000,
                 recent_blockhash: [5u8; 32],
             })
@@ -263,12 +276,14 @@ mod tests {
                 recipient_owner: payee,
                 mint,
                 create_recipient_account: true,
+                memo: Some("00123"),
                 amount: 29_000_000,
                 recent_blockhash: [5u8; 32],
             })
             .unwrap();
         let transaction: Transaction = bincode::deserialize(&bytes).unwrap();
-        assert_eq!(transaction.message.instructions.len(), 2);
+        assert_eq!(transaction.message.instructions.len(), 3);
+        assert_eq!(transaction.message.instructions[1].data, b"00123");
         assert_eq!(
             transaction.message.account_keys
                 [usize::from(transaction.message.instructions[0].program_id_index)]
