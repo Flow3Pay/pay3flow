@@ -14,7 +14,7 @@ const custodyAddresses = {
   ton: "UQC4PWxCucg-jsDID6jHrvaEFQL0CY9N3Nq4jpLSBXanotqc",
 };
 
-type Fixture = { receivingNetworks?: string[]; confirmation?: "direct" | "legacy"; takerEver: string | null; takerUsdt: string | null; acceptError?: string; offerDirection?: "sell" | "buy"; offerNetwork?: string; sessionEver?: boolean; sessionEthereum?: boolean; bookedNearSource?: boolean; custodyNetwork?: keyof typeof custodyAddresses };
+type Fixture = { receivingNetworks?: string[]; confirmation?: "direct" | "legacy" | "routed"; takerEver: string | null; takerUsdt: string | null; acceptError?: string; offerDirection?: "sell" | "buy"; offerNetwork?: string; sessionEver?: boolean; sessionEthereum?: boolean; bookedNearSource?: boolean; custodyNetwork?: keyof typeof custodyAddresses };
 
 async function setup(page: Page, options: Fixture) {
   const session = {
@@ -44,9 +44,10 @@ async function setup(page: Page, options: Fixture) {
     my_confirmed: !options.confirmation, counterparty_confirmed: true, owner_confirmed: true, taker_confirmed: !options.confirmation, attempts: [],
     fee_policy: options.confirmation ? {
       precision: 6, net_units: "1000000", service_fee_units: "30000",
-      connection_fee_units: options.confirmation === "direct" ? "0" : "500000",
-      fee_units: options.confirmation === "direct" ? "30000" : "530000",
-      gross_units: options.confirmation === "direct" ? "1030000" : "1530000",
+      connection_fee_units: options.confirmation === "legacy" ? "500000" : "0",
+      fee_units: options.confirmation === "legacy" ? "530000" : "30000",
+      route_cost_units: options.confirmation === "routed" ? "116123" : undefined,
+      gross_units: options.confirmation === "routed" ? "1146123" : options.confirmation === "direct" ? "1030000" : "1530000",
     } : undefined,
     terms: {
       ...offer.terms, stablecoin_asset_id: `nep141:${offer.terms.stablecoin_network}-usdt`,
@@ -233,6 +234,20 @@ for (const confirmation of ["direct", "legacy"] as const) {
   });
 }
 
+test("the payer sees the NEAR Intents cost and full deposit before confirmation", async ({ page }) => {
+  const { calls } = await setup(page, {
+    takerEver: "2", takerUsdt: "500", custodyNetwork: "ethereum", offerNetwork: "solana", confirmation: "routed",
+  });
+  const modal = page.getByTestId("otc-p2p-modal");
+  await expect(modal.locator(".token.usdt b")).toHaveText("1.146123");
+  const fee = modal.getByTestId("otc-p2p-fee");
+  await expect(fee).toContainText("Seller receives 1 USDT");
+  await expect(fee).toContainText("service fee 0.03 USDT");
+  await expect(fee).toContainText("NEAR Intents route cost 0.116123 USDT");
+  await expect(modal.getByTestId("otc-p2p-confirm")).toHaveText("Confirm");
+  expect(calls.some(call => call.path.endsWith("/prepare"))).toBe(false);
+});
+
 test("a direct NEAR payment lets a disconnected payer use and dismiss the wallet selector", async ({ page }, testInfo) => {
   const { calls } = await setup(page, { takerEver: "2", takerUsdt: "500", custodyNetwork: "near", offerNetwork: "near" });
   const modal = page.getByTestId("otc-p2p-modal");
@@ -353,6 +368,7 @@ test("the receiving network picker excludes TRON and keeps the verified EVM addr
   await expect(dialog.getByTestId("otc-accept-offer")).toBeEnabled();
   await choices.nth(1).click();
   await expect(choices.nth(1)).toHaveAttribute("aria-pressed", "true");
+  await expect(dialog.locator(".feeSummary")).toContainText("Subtotal before route costs 10.3 USDT");
   await expect(address).toHaveText(eth);
   await expect(choices.getByText("TRON")).toHaveCount(0);
 });

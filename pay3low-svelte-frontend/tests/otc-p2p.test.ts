@@ -357,6 +357,20 @@ test("the modal names the exact token each viewer sends and receives", () => {
   assert.equal(p2pViewerLegs(deal({ my_leg: undefined })), null);
 });
 
+test("the payer funds the quoted deposit and the seller still receives the net", () => {
+  const payer = deal({
+    terms: { ...deal().terms, usdt_amount: "1", stablecoin: "USDC" },
+    temp_wallets: [{ role: "usd_in", chain: "ethereum" }],
+    fee_policy: {
+      version: "v2", rate: "0.03", floor: "0", basis_units: "1000000", precision: 6,
+      net_units: "1000000", fee_units: "530000", route_cost_units: "116123", gross_units: "1646123",
+    },
+  });
+  assert.deepEqual(p2pViewerLegs(payer)?.send, { asset: "USDC", amount: "1.646123" });
+  assert.deepEqual(p2pViewerLegs({ ...payer, my_leg: "payout" })?.receive, { asset: "USDC", amount: "1" });
+  assert.equal(p2pViewerLegs({ ...payer, temp_wallets: [] })?.send.amount, "1");
+});
+
 test("late windows are visible without blocking a delivery retry", () => {
   const now = Date.parse("2026-11-03T12:00:00Z");
   assert.equal(p2pOverdue(deal({ pay_by: "2026-11-03T11:59:59Z" }), now), true);

@@ -16,7 +16,7 @@
   import type { PaymentMethod } from "$lib/payment-methods";
   import {
     otcNetworkAllowed, p2pAction, p2pActive, p2pBothConfirmed, p2pCompatibleSources, p2pDefaultSourceAsset, p2pDirectAssetMatch, p2pKind, p2pLegActive, p2pLegAsset, p2pLegDone,
-    p2pFeeStatus, p2pFormatUnits, p2pLegFailed, p2pOpenAttempt, p2pOverdue, p2pPaymentNetwork, p2pShortAddress, p2pStatus,
+    p2pFeeStatus, p2pFormatUnits, p2pLegFailed, p2pOpenAttempt, p2pOverdue, p2pPaymentAmount, p2pPaymentNetwork, p2pShortAddress, p2pStatus, p2pTempWalletDeal,
     type P2pDeal, type P2pLeg, type P2pStatus,
   } from "$lib/otc/p2p";
 
@@ -238,8 +238,9 @@
   $: feeAmount = deal?.fee_policy ? p2pFormatUnits(deal.fee_policy.fee_units, deal.fee_policy.precision) : "";
   $: serviceFeeAmount = deal?.fee_policy?.service_fee_units ? p2pFormatUnits(deal.fee_policy.service_fee_units, deal.fee_policy.precision) : feeAmount;
   $: connectionFeeAmount = deal?.fee_policy?.connection_fee_units ? p2pFormatUnits(deal.fee_policy.connection_fee_units, deal.fee_policy.precision) : "";
+  $: routeCostAmount = deal?.fee_policy?.route_cost_units ? p2pFormatUnits(deal.fee_policy.route_cost_units, deal.fee_policy.precision) : "";
   $: netAmount = deal?.fee_policy ? p2pFormatUnits(deal.fee_policy.net_units, deal.fee_policy.precision) : deal?.terms.usdt_amount || "";
-  $: tempWalletDeal = !!deal && ((Array.isArray(deal.temp_wallets) && deal.temp_wallets.length > 0) || !!deal.terms?.temp_wallet || (Array.isArray(deal.terms?.temp_wallets) && deal.terms.temp_wallets.length > 0));
+  $: tempWalletDeal = !!deal && p2pTempWalletDeal(deal);
   $: isFeePayer = !!deal && deal.terms.fee_payer_actor === session?.actor;
   $: canPrepareFee = isFeePayer && feeStatus === "accrued" && !tempWalletDeal;
   $: flowActive = deal ? p2pLegActive(deal, "payment") || p2pLegActive(deal, "payout") : false;
@@ -892,7 +893,7 @@
     <div class="flow" class:active={flowActive} class:done={paymentDone && payoutDone}>
       <span class="token usdt" class:done={paymentDone} class:active={p2pLegActive(deal, "payment")} class:failed={p2pLegFailed(deal, "payment")}>
         <img src={deal.terms.stablecoin === "USDC" ? "/icons/assets/usdc.png" : "/icons/assets/usdt.png"} alt="" width="24" height="24" />
-        <b>{tempWalletDeal && deal.fee_policy?.gross_units ? p2pFormatUnits(deal.fee_policy.gross_units, deal.fee_policy.precision) : deal.terms.usdt_amount}</b>
+        <b>{p2pPaymentAmount(deal)}</b>
       </span>
       <span class="rail" aria-hidden="true"><img src="/icons/assets/p2p-flow-icon.png" alt="" width="32" height="32" /></span>
       <span class="token ever" class:done={payoutDone} class:active={p2pLegActive(deal, "payout")} class:failed={p2pLegFailed(deal, "payout")}>
@@ -922,6 +923,9 @@
             + {deal.fee_policy?.payment_walletconnect ? "WalletConnect" : say("connection fee", "комиссия подключения", "կապի միջնորդավճար")} {connectionFeeAmount} USDT
           {/if}
         </strong>
+        {#if routeCostAmount && routeCostAmount !== "0"}
+          <strong>{say("NEAR Intents route cost", "Стоимость маршрута NEAR Intents", "NEAR Intents երթուղու արժեքը")} {routeCostAmount} {deal.terms.stablecoin || "USDT"}</strong>
+        {/if}
         {#if deal.fee_accrued}
           {#if feeStatus === "collected"}
             <small>{say(`Payment confirmed on ${outputNetwork}.`, `Платёж подтверждён в сети ${outputNetwork}.`, `Վճարումը հաստատվեց ${outputNetwork} ցանցում։`)}</small>

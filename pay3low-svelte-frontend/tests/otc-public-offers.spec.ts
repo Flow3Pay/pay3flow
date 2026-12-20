@@ -131,6 +131,7 @@ test("a buy offer quotes and preserves the payment connector on publication retr
   await page.getByTestId("otc-offer-usdt").fill("1");
   const total = page.getByTestId("otc-offer-payment-total");
   await expect(total).toContainText("Total including fees 1.03 USDT");
+  await expect(total).toContainText("A cross-network route may cost extra.");
   await setConnectedWallet(page, "evm", eth, true);
   await expect(total).toContainText("Total including fees 1.53 USDT");
   await expect(total).toContainText("WalletConnect 0.5 USDT");
