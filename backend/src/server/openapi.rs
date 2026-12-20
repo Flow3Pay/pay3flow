@@ -1414,6 +1414,15 @@ const OPERATIONS: &[Operation] = &[
         true,
     ),
     (
+        "/api/otc/trades/{id}/escrow/prepare",
+        "post",
+        "Prepare an OTC escrow transaction",
+        "After both traders consent, prepare deployment before the vault has an expiry. Funding and settlement require an observed deployment. Timeout refunds require the on-chain deadline to have passed. Reuse the same Idempotency-Key to recover a saved call without preparing another transaction.",
+        "OTC",
+        true,
+        true,
+    ),
+    (
         "/api/otc/config",
         "get",
         "Get OTC configuration",
@@ -2054,6 +2063,11 @@ fn add_operation(paths: &mut Map<String, Value>, operation: Operation) {
         }
     });
 
+    if path == "/api/otc/trades/{id}/escrow/prepare" && method == "post" {
+        operation["responses"]["409"] = json!({
+            "description": "Escrow action unavailable, unresolved wallet call or conflicting idempotency key"
+        });
+    }
     if path == "/api/otc/offers/{id}/accept" && method == "post" {
         operation["responses"]["503"] = json!({
             "description": "Payment route unavailable. The offer remains open if the dry quote is unavailable or exceeds the booked deposit plus available reserve.",
@@ -2172,6 +2186,12 @@ fn request_schema(path: &str, method: &str) -> Value {
             "taker_ever":{"type":"string","description":"EVER receiving address for the taker of a Sell offer."}
         }});
     }
+    if path == "/api/otc/trades/{id}/escrow/prepare" && method == "post" {
+        return json!({"type":"object","additionalProperties":false,"required":["action"],"properties":{
+            "action":{"type":"string","enum":["deploy","approve","approve_reset","fund","execute","refund_expired"]},
+            "proposal_id":{"type":"string","format":"uuid","nullable":true,"description":"Required for execute."}
+        }});
+    }
     if path == "/api/otc/p2p/trades/{id}/prepare" && method == "post" {
         return json!({"type":"object", "additionalProperties":false, "required":["kind"], "properties":{
             "kind":{"type":"string","enum":["payment","payout","fee","near-intents","near-intents-fee"]},
@@ -2256,6 +2276,14 @@ fn response_schema(path: &str, method: &str) -> Value {
         ("/api/otc/p2p/trades/{id}", "get") => {
             json!({"type":"object","properties":{"deal":schema_ref("OtcP2pDeal"),"attempts":{"type":"array","items":{"type":"object"}}}})
         }
+        ("/api/otc/trades/{id}/escrow/prepare", "post") => json!({
+            "type":"object","properties":{
+                "id":{"type":"string","format":"uuid"},"action":{"type":"string"},
+                "proposal_id":{"type":"string","format":"uuid","nullable":true},
+                "actor":{"type":"string"},"instructions":{"type":"object"},
+                "state":{"type":"string"},"reference":{"type":"string","nullable":true}
+            }
+        }),
         ("/api/otc/config", "get") => schema_ref("OtcConfig"),
         ("/api/otc/wallet/challenge", "post") => schema_ref("OtcWalletChallenge"),
         ("/api/otc/wallet/proof", "post") => schema_ref("OtcWalletProof"),
@@ -2364,7 +2392,10 @@ fn extra_parameters(path: &str, method: &str) -> Vec<Value> {
     let mut parameters = Vec::new();
     if matches!(
         path,
-        "/api/otc/offers" | "/api/otc/offers/{id}/accept" | "/api/otc/p2p/trades/{id}/prepare"
+        "/api/otc/offers"
+            | "/api/otc/offers/{id}/accept"
+            | "/api/otc/p2p/trades/{id}/prepare"
+            | "/api/otc/trades/{id}/escrow/prepare"
     ) && method == "post"
     {
         parameters.push(json!({
@@ -2637,6 +2668,24 @@ mod tests {
             .unwrap()
             .iter()
             .any(|phase| phase == "intents_processing"));
+    }
+
+    #[test]
+    fn documents_escrow_deployment() {
+        let doc = api_document(false);
+        let prepare = &doc["paths"]["/api/otc/trades/{id}/escrow/prepare"]["post"];
+        let body = &prepare["requestBody"]["content"]["application/json"]["schema"];
+        assert!(body["properties"]["action"]["enum"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|action| action == "deploy"));
+        assert!(prepare["parameters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| { p["name"] == "Idempotency-Key" && p["required"] == true }));
+        assert!(prepare["responses"]["409"].is_object());
     }
 
     #[test]

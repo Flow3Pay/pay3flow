@@ -443,6 +443,33 @@ async fn local_chain_roundtrip() {
             )
             .await
             .unwrap();
+        // The expiry only exists after deployment. No payment or refund can use it yet.
+        let (payer, sender, kind) = match direction {
+            Direction::Buy => (&customer, &service.cfg.desk_actor, "payout"),
+            Direction::Sell => (&service.cfg.desk_actor, &customer, "payment"),
+        };
+        for action in ["fund", "refund_expired"] {
+            let result = service
+                .escrow_prepare(
+                    payer,
+                    t.id,
+                    action,
+                    CallRequest {
+                        action: action.into(),
+                        proposal_id: None,
+                    },
+                )
+                .await;
+            assert!(matches!(
+                (action, result),
+                ("fund", Err(crate::otc::Error::Conflict(_)))
+                    | ("refund_expired", Err(crate::otc::Error::NotFound))
+            ));
+        }
+        assert!(matches!(
+            service.prepare_escrow_ever(sender, &t, "early", kind).await,
+            Err(crate::otc::Error::Conflict(_))
+        ));
         let call = service
             .escrow_prepare(
                 &customer,
@@ -463,11 +490,6 @@ async fn local_chain_roundtrip() {
             current["state"], "created",
             "deployment did not reconcile: {current}; reference={reference}"
         );
-        let payer = if direction == Direction::Buy {
-            &customer
-        } else {
-            &service.cfg.desk_actor
-        };
         let payer_address = if direction == Direction::Buy {
             &buyer
         } else {

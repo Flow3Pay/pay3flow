@@ -496,6 +496,8 @@ The arbitrator signs into the existing wallet interface with the configured Ethe
 
 For each newly accepted escrow trade, the service saves the Ethereum observer checkpoint in `otc_escrows.scan_from`. If the checkpoint has no block yet, scanning starts at `0x0`. Reopening the deal preserves its original starting block.
 
+While the escrow is `awaiting_consent`, the Safe address, vault address and expiry are all empty. Once both traders have consented, the deployment call can be prepared in this state. Wait for the observer to record the deployment and its expiry before preparing payment or settlement. If the wallet response was lost, reuse the original `Idempotency-Key` to retrieve the saved call and track its receipt.
+
 Both independently operated Ethereum RPCs must agree on chain 1, pinned runtime hashes, original deployment consent, Safe owners/threshold, canonical finalized receipts, vault events and exact USDT Transfer logs. On-chain events are authoritative even if participants execute outside this UI. Credited receipts are revalidated; invalidation preserves audit evidence, moves the trade to review and raises P0. Existing Everscale reconciliation continues independently.
 
 ### Escrow application routes
