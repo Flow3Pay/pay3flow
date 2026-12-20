@@ -3335,30 +3335,7 @@ fn validate_intents_recipient(body: &Value, status: &Value) -> Result<()> {
     let network = body["stablecoin_network"]
         .as_str()
         .ok_or_else(|| invalid("deal network is missing"))?;
-    for recipient in [
-        status["quoteResponse"]["quoteRequest"]["recipient"].as_str(),
-        status["swapDetails"]["recipient"].as_str(),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        let matches = match network {
-            "ton" => {
-                let expected = super::chain::ton::canonical_address(booked);
-                expected.is_some() && super::chain::ton::canonical_address(recipient) == expected
-            }
-            network if super::config::evm_chain_id(network).is_some() => {
-                booked.eq_ignore_ascii_case(recipient)
-            }
-            _ => booked == recipient,
-        };
-        if !matches {
-            return Err(invalid(
-                "Intents recipient does not match the booked wallet",
-            ));
-        }
-    }
-    Ok(())
+    super::p2p::check_intents_delivery(booked, network, status)
 }
 
 /// Units swept to the fee/treasury recipient once the net is delivered.

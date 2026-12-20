@@ -2181,7 +2181,22 @@ impl Service {
             else {
                 return Err(invalid("NEAR Intents minimum output is malformed"));
             };
-            match near_status_outcome(&status, minimum_units) {
+            let mut outcome = near_status_outcome(&status, minimum_units);
+            if matches!(outcome, NearStatusOutcome::Success(_)) {
+                let booked = instructions["recipient"].as_str().unwrap_or_default();
+                let network = instructions["destination_asset"]
+                    .as_str()
+                    .and_then(|asset| asset.split_once('@'))
+                    .map(|(_, network)| network)
+                    .unwrap_or_default();
+                if booked.is_empty()
+                    || check_intents_delivery(booked, network, &status.raw).is_err()
+                {
+                    // Preserve the deposit for review and continue polling.
+                    outcome = NearStatusOutcome::Pending;
+                }
+            }
+            match outcome {
                 NearStatusOutcome::Success(output_units) => {
                     let identity = reference
                         .clone()
@@ -2233,7 +2248,7 @@ impl Service {
                 }
                 NearStatusOutcome::Pending => {
                     if status.status.eq_ignore_ascii_case("SUCCESS") {
-                        tracing::warn!(trade=%id, attempt=%attempt, "NEAR Intents success output is missing or below the deal minimum");
+                        tracing::warn!(trade=%id, attempt=%attempt, "NEAR Intents success does not verify the booked amount and recipient");
                     }
                     // A funded quote cannot expire as an unpaid deal,
                     // even if a later status read is unavailable.
@@ -2560,6 +2575,36 @@ mod tron_route_tests {
         ));
     }
 }
+
+/// A successful routing status must not override a conflicting destination.
+/// Compare every recipient field returned by 1Click against the original deal.
+pub(super) fn check_intents_delivery(booked: &str, network: &str, status: &Value) -> Result<()> {
+    for recipient in [
+        status["quoteResponse"]["quoteRequest"]["recipient"].as_str(),
+        status["swapDetails"]["recipient"].as_str(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let matches = match network {
+            "ton" => {
+                let expected = super::chain::ton::canonical_address(booked);
+                expected.is_some() && super::chain::ton::canonical_address(recipient) == expected
+            }
+            network if super::config::evm_chain_id(network).is_some() => {
+                booked.eq_ignore_ascii_case(recipient)
+            }
+            _ => booked == recipient,
+        };
+        if !matches {
+            return Err(invalid(
+                "Intents recipient does not match the booked wallet",
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// 1Click wraps deposit instructions in `quote`. Older adapters returned
 /// them at the top level. Never sign a transfer with ambiguous routing data.
 pub(super) fn intents_memo(raw: &Value) -> Result<Option<String>> {

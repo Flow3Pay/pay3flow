@@ -3203,7 +3203,27 @@ async fn ever_forwarding_recovers_without_paying_twice_or_releasing_usd_early() 
         assert_eq!(retry["body"], original["body"]);
         assert_eq!(retry["id"], original["id"]);
     }
-    client.execute("UPDATE otc_temp_settlements SET ever_signed_at=now()-interval '15 minutes',ever_attempts=12 WHERE trade_id=$1",&[&trade]).await.unwrap();
+    let expire = "UPDATE otc_temp_settlements SET ever_signed_at=now()-interval '15 minutes',updated_at=now()-interval '3 minutes',ever_attempts=12 WHERE trade_id=$1 RETURNING ever_reference";
+    let previous: String = client.query_one(expire, &[&trade]).await.unwrap().get(0);
+    // Expired on an undeployed, funded wallet. The replacement is stored
+    // before failover and a stale worker cannot overwrite it.
+    service.temp_settlement_tick().await.unwrap();
+    let fresh = messages.try_recv().unwrap();
+    assert_ne!(fresh["id"], original["id"]);
+    assert_eq!(messages.try_recv().unwrap(), fresh);
+    let current: String = client.query_one(expire, &[&trade]).await.unwrap().get(0);
+    assert_ne!(current, previous);
+    assert!(
+        !wallets::resign_ever(&client, &trade, &previous, "stale", b"stale")
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        workers::stalled_settlements(&client).await.unwrap(),
+        vec![(trade, "ever_delayed".into())]
+    );
+    // The next missing transaction contradicts an active account. Wait for
+    // the actual send and recipient credit without another signature.
     for phase in 2..=5 {
         stage.store(phase, Ordering::SeqCst);
         client.execute(advance, &[&trade]).await.unwrap();
@@ -3221,6 +3241,7 @@ async fn ever_forwarding_recovers_without_paying_twice_or_releasing_usd_early() 
 #[ignore = "requires OTC_TEST_DATABASE_URL"]
 async fn p2p_poll_rotates_past_bad_rows_and_keeps_funded_intents_open() {
     use axum::{routing::get, Json, Router};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     let (mut service, task, owner, taker) = p2p_fixture().await;
     let offer = published_offer(&service, &owner, Direction::Sell).await;
     let deal = service
@@ -3237,6 +3258,7 @@ async fn p2p_poll_rotates_past_bad_rows_and_keeps_funded_intents_open() {
     )).await.unwrap();
     let attempt = Uuid::new_v4();
     let instructions = json!({"minimum_output":"1","deposit_address":"deposit","deposit_memo":"007",
+        "recipient":"0xabc","destination_asset":"USDT@ethereum","quote_id":"q",
         "leg":{"sender":"payer","recipient":"payee","chain":"ethereum","amount":"1000000","transfer_amount":"1000000"}});
     super::repo::p2p::insert_attempt(
         &client,
@@ -3253,9 +3275,23 @@ async fn p2p_poll_rotates_past_bad_rows_and_keeps_funded_intents_open() {
     .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
+    let stage = Arc::new(AtomicUsize::new(0));
+    let rpc_stage = stage.clone();
     let app = Router::new().route(
         "/v0/status",
-        get(|| async { Json(json!({"status":"PROCESSING"})) }),
+        get(move || {
+            let phase = rpc_stage.load(Ordering::SeqCst);
+            async move {
+                if phase == 0 {
+                    return Json(json!({"status":"PROCESSING"}));
+                }
+                let recipient = if phase == 1 { "0xdef" } else { "0xABC" };
+                Json(
+                    json!({"status":"SUCCESS","swapDetails":{"amountOut":"1000000"},
+                    "quoteResponse":{"quoteRequest":{"recipient":recipient}}}),
+                )
+            }
+        }),
     );
     let rpc = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     service.near_intents = Some(fixture_intents(&base));
@@ -3313,6 +3349,16 @@ async fn p2p_poll_rotates_past_bad_rows_and_keeps_funded_intents_open() {
         .await
         .unwrap());
     assert_eq!(offer_state(&service, &owner).await, "taken");
+    stage.store(1, Ordering::SeqCst);
+    service.p2p_tick().await.unwrap();
+    assert_eq!(trade_state(&service, trade).await, "payment_pending");
+    assert_eq!(
+        service.p2p_deal(&taker, trade).await.unwrap()["deal"]["settlement_phase"],
+        "intents_review"
+    );
+    stage.store(2, Ordering::SeqCst);
+    service.p2p_tick().await.unwrap();
+    assert_eq!(trade_state(&service, trade).await, "delivery_pending");
     drop(client);
     rpc.abort();
     cleanup(service, task).await;
