@@ -269,6 +269,26 @@ test("the payout leg reports delivery finality and temp-wallet forwarding", () =
   assert.equal(p2pStatus(temp).key, "payout_forwarding");
 });
 
+test("funded settlement phases suppress repeat transfers for both participants", () => {
+  for (const my_leg of ["payment", "payout"] as const) {
+    const active = deal({ my_leg, state: "delivery_pending", my_confirmed: true, counterparty_confirmed: true });
+    for (const settlement_phase of ["intents_quote_retry", "intents_quote_over_budget", "intents_submitted", "intents_processing", "ever_pending", "ever_submitted", "stablecoin_pending"] as const) {
+      const current = { ...active, settlement_phase };
+      assert.equal(p2pAction(current), null);
+      assert.deepEqual(p2pStatus(current), { key: settlement_phase, tone: "progress", leg: "payout" });
+    }
+    for (const settlement_phase of ["ever_failed", "ever_delayed", "ever_underfunded", "gas_delayed", "intents_review", "intents_refunded", "settlement_review"] as const) {
+      const current = { ...active, settlement_phase };
+      assert.equal(p2pAction(current), null);
+      assert.equal(p2pStatus(current).tone, "error");
+    }
+    const processing = { ...active, state: "payment_pending", settlement_phase: "intents_processing" } as const;
+    assert.equal(p2pAction(processing), null);
+    assert.equal(p2pStatus(processing).leg, "payment");
+    assert.equal(p2pStatus({ ...processing, state: "completed" }).key, "completed");
+  }
+});
+
 test("confirmation, fee, and terminal phases have their own statuses", () => {
   assert.equal(p2pStatus(deal()).key, "confirm_self");
   assert.equal(p2pStatus(deal({ my_confirmed: true })).key, "confirm_counterparty");

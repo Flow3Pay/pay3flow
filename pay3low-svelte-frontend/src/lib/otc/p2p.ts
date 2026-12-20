@@ -113,12 +113,23 @@ export interface P2pDealTerms {
   temp_wallets?: Array<{ role?: string; chain?: string; status?: string; address?: string }>;
 }
 
+const settlementTones = {
+  ever_pending: "progress", ever_submitted: "progress", ever_delayed: "error",
+  ever_underfunded: "error", ever_failed: "error", gas_delayed: "error",
+  intents_quote_retry: "progress", intents_quote_over_budget: "progress",
+  intents_submitted: "progress", intents_processing: "progress",
+  intents_review: "error", intents_refunded: "error",
+  stablecoin_pending: "progress", settlement_review: "error",
+} as const;
+
 export interface P2pDeal {
   id: string;
   offer_id: string;
   state: string;
   /** Server-computed stage of the leg the deal is waiting on, e.g. `payment_deposit_seen`. */
   phase?: string;
+  /** A service or provider is handling funds. No participant send is due. */
+  settlement_phase?: keyof typeof settlementTones;
   role: "owner" | "taker";
   counterparty: string;
   terms: P2pDealTerms;
@@ -195,7 +206,7 @@ export function p2pPaymentNetwork(deal: P2pDeal): string {
 
 /** What the single primary button would do right now. */
 export function p2pAction(deal: P2pDeal): "confirm" | "send" | "retry" | null {
-  if (!p2pActive(deal)) return null;
+  if (!p2pActive(deal) || deal.settlement_phase) return null;
   if (!deal.my_confirmed) return "confirm";
   if (!p2pBothConfirmed(deal)) return null;
   const kind = p2pKind(deal);
@@ -381,6 +392,11 @@ export function p2pStatus(deal: P2pDeal, viewerActor?: string): P2pStatus {
     case "expired":
     case "rejected":
       return { key: deal.state, tone: "closed", leg: null };
+  }
+  if (deal.settlement_phase) {
+    const key = deal.settlement_phase;
+    const tone = settlementTones[key] ?? "waiting";
+    return { key, tone, leg: deal.state === "payment_pending" ? "payment" : "payout" };
   }
   if (!deal.my_confirmed) return { key: "confirm_self", tone: "action", leg: null };
   if (!deal.counterparty_confirmed) return { key: "confirm_counterparty", tone: "waiting", leg: null };
