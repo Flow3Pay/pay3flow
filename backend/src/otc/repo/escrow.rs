@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 const ESCROW_TRADE: &str = "SELECT * FROM otc_trades t WHERE id=$1 AND (customer_actor=$2 OR desk_actor=$2 OR (state NOT IN ('quoted','booking_pending','rejected') AND EXISTS(SELECT 1 FROM otc_login_wallets w WHERE w.actor=$2 AND w.chain='ethereum' AND w.address=t.terms->'escrow'->>'arbitrator')))";
 const ESCROW_EXISTS: &str = "SELECT trade_id FROM otc_escrows WHERE trade_id=$1";
-const OBSERVER_CHECKPOINT: &str = "SELECT checkpoint FROM otc_observers WHERE chain='ethereum'";
+const OBSERVER_CHECKPOINT: &str = "SELECT checkpoint FROM otc_observers WHERE chain=$1";
 const INSERT_ESCROW: &str = "INSERT INTO otc_escrows(trade_id,deployment,policy,scan_from) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING";
 const ESCROW_DETAILS: &str = "SELECT deployment,safe,vault,deployed_at,expires_at,state,observed_at FROM otc_escrows WHERE trade_id=$1";
 const CONSENT_OWNERS: &str =

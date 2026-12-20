@@ -494,6 +494,8 @@ At or after expiry, anyone can call `refundExpired()` without Safe signatures, s
 
 The arbitrator signs into the existing wallet interface with the configured Ethereum EOA. The account sees assigned accepted escrow trades and their evidence/proposals, but receives no desk inventory, pause, incident or administrative permissions. EIP-712 approvals never themselves move funds. All wallet prompts follow explicit review. Durable handoffs serialize each sender wallet across escrow and direct transfers. Reload shows the original unknown/submitted call and blocks another send; tracking accepts only its original reference. Observers can recover a lost reference from the saved nonce, exact calldata and checkpoint. Only a canonical finalized reverted call enables an explicit fresh retry review; elapsed time or a cancelled prompt is insufficient.
 
+For each newly accepted escrow trade, the service saves the Ethereum observer checkpoint in `otc_escrows.scan_from`. If the checkpoint has no block yet, scanning starts at `0x0`. Reopening the deal preserves its original starting block.
+
 Both independently operated Ethereum RPCs must agree on chain 1, pinned runtime hashes, original deployment consent, Safe owners/threshold, canonical finalized receipts, vault events and exact USDT Transfer logs. On-chain events are authoritative even if participants execute outside this UI. Credited receipts are revalidated; invalidation preserves audit evidence, moves the trade to review and raises P0. Existing Everscale reconciliation continues independently.
 
 ### Escrow application routes
