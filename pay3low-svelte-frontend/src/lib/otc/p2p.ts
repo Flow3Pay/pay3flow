@@ -177,6 +177,22 @@ export function p2pFailedAttempt(deal: P2pDeal, kind: P2pLeg): Attempt | null {
   return null;
 }
 
+/**
+ * Network the deal's payment transfer is actually sent on.
+ *
+ * `stablecoin_network` is where the recipient receives the coin and can differ
+ * from the payer's chain in a cross-network deal. The open payment attempt's
+ * leg records the chain its transfer was prepared and observed on; the booked
+ * payer network is the fallback before an attempt exists.
+ */
+export function p2pPaymentNetwork(deal: P2pDeal): string {
+  const open = p2pOpenAttempt(deal, "payment");
+  const chain = open?.instructions?.leg?.chain?.trim()
+    || open?.instructions?.source_network?.trim();
+  return chain || deal.terms.payer_network?.trim()
+    || deal.terms.stablecoin_network?.trim() || "ethereum";
+}
+
 /** What the single primary button would do right now. */
 export function p2pAction(deal: P2pDeal): "confirm" | "send" | "retry" | null {
   if (!p2pActive(deal)) return null;

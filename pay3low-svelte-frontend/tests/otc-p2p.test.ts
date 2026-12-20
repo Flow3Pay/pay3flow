@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   p2pAction, p2pActive, p2pBothConfirmed, p2pCompatibleSources, p2pDefaultSourceAsset, p2pDirectAssetMatch, p2pKind, p2pLegActive, p2pLegAsset, p2pLegDone,
-  p2pFeeStatus, p2pFormatUnits, p2pLegFailed, p2pOpenAttempt, p2pOverdue, p2pShortAddress, p2pStatus, p2pViewerLegs,
+  p2pFeeStatus, p2pFormatUnits, p2pLegFailed, p2pOpenAttempt, p2pOverdue, p2pPaymentNetwork, p2pShortAddress, p2pStatus, p2pViewerLegs,
   type P2pDeal,
 } from "../src/lib/otc/p2p.ts";
 
@@ -209,6 +209,45 @@ test("the deal status follows the open leg through signature, broadcast and fina
   // A deal-level phase is enough when the attempt does not carry one.
   assert.equal(p2pStatus(deal({ ...payee, phase: "payment_deposit_seen", attempts: [attempt("confirming")] })).key, "payment_finalizing");
   assert.equal(p2pStatus(deal({ ...payee, attempts: [attempt("failed")] })).key, "payment_failed_other");
+});
+
+test("payment leg status names the payment chain, not the settlement chain", () => {
+  const both = { my_confirmed: true, counterparty_confirmed: true };
+  const crossNetwork = deal({
+    ...both,
+    terms: {
+      ...deal().terms,
+      stablecoin: "USDT",
+      stablecoin_network: "solana",
+      payer_network: "ethereum",
+    },
+  });
+  const sender = { ...crossNetwork, attempts: [deposited()] };
+  assert.equal(p2pStatus(sender).key, "payment_confirming");
+  assert.equal(p2pPaymentNetwork(sender), "ethereum");
+  const payee = { ...crossNetwork, my_leg: "payout" as const, attempts: [deposited()] };
+  assert.equal(p2pStatus(payee).key, "payment_finalizing");
+  assert.equal(p2pPaymentNetwork(payee), "ethereum");
+  // The attempt's own leg is authoritative when a route was started from another source.
+  const routed = deal({
+    ...both,
+    terms: { ...crossNetwork.terms, payer_network: "solana" },
+    attempts: [{
+      ...deposited(),
+      instructions: { leg: { chain: "base" }, source_network: "base", source_asset: "USDT@base" },
+    }],
+  });
+  assert.equal(p2pPaymentNetwork(routed), "base");
+  // Older attempts without leg metadata fall back to the booked payer network.
+  const legacy = { ...crossNetwork, attempts: [{ ...deposited(), instructions: {} }] };
+  assert.equal(p2pPaymentNetwork(legacy as P2pDeal), "ethereum");
+  // Without any payer network recorded, the settlement network remains the fallback.
+  const noPayer = deal({
+    ...both,
+    terms: { ...crossNetwork.terms, payer_network: undefined },
+    attempts: [{ ...deposited(), instructions: {} }],
+  });
+  assert.equal(p2pPaymentNetwork(noPayer), "solana");
 });
 
 test("the payout leg reports delivery finality and temp-wallet forwarding", () => {
