@@ -3632,3 +3632,46 @@ async fn release_gate_catalog_failure_preserves_a_warm_snapshot() {
     service.refresh_all_provider_capabilities().await;
     assert!(service.cached_provider_assets().contains(&asset));
 }
+
+struct BankFilterRetrySource;
+
+#[async_trait]
+impl P2pSource for BankFilterRetrySource {
+    fn name(&self) -> &str {
+        "bybit"
+    }
+
+    async fn search(&self, query: &P2pSearchQuery) -> Result<Vec<P2pOffer>> {
+        if query.payment_method.is_some() {
+            return Ok(vec![]);
+        }
+        // Let the first, empty snapshot reach the composer before the retry.
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let price = match query.side {
+            P2pSide::BuyCrypto => "400",
+            P2pSide::SellCrypto => "80",
+        };
+        Ok(vec![offer(self.name(), query.side, price, "1", "1000000")])
+    }
+}
+
+#[tokio::test]
+async fn fiat_retry_can_replace_empty_offers_from_the_same_sources() {
+    let service = P2pSearchService::with_sources(
+        vec![Arc::new(BankFilterRetrySource)],
+        Duration::from_secs(1),
+    );
+    let mut request = crypto_cycle_request(100_000.0);
+    request.source_fiat = "AMD".into();
+    request.target_fiat = "RUB".into();
+    request.source_network = None;
+    request.target_network = None;
+    request.intermediary_assets = Some("USDT".into());
+    request.source_payment_method = Some("IDBank".into());
+    request.target_payment_method = Some("Sberbank".into());
+    request.exchange_mode = ExchangeMode::P2p;
+
+    let response = service.search_routes(request).await.unwrap();
+    assert_eq!(response.routes.len(), 1);
+    assert!(!response.routes[0].payment_methods_verified);
+}
