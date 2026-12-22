@@ -390,6 +390,9 @@ cargo test live_amd_to_rub_route_search -- --ignored --nocapture
 
 ## Converter display
 
+Before a search, the panel previews the selected pair. Choose **Enter an amount**
+to focus the sending amount. The preview respects reduced motion settings.
+
 A short swap URL keeps compatible sending and receiving banks saved on the
 device. An explicit method in the URL takes priority. Shared guides still
 validate their own methods and networks. The first result appears immediately.

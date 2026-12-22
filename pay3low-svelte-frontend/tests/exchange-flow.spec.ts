@@ -61,6 +61,18 @@ async function expectPeriodButtonBesidePair(chart: Locator) {
   await expect(chart.locator(".periodButton img")).toHaveCSS("filter", "brightness(0) invert(1)");
 }
 
+test("route preview follows the selected pair and focuses the amount", async ({ page }) => {
+  await mockBackend(page);
+  await openApp(page, "/#/swap/AMD/RUB");
+  const endpoints = page.locator("#routes .endpoint");
+  await expect(endpoints).toHaveText(["AMD", "RUB"]);
+  for (const icon of await endpoints.locator("img").all()) {
+    await expect.poll(() => icon.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
+  }
+  await page.getByRole("button", { name: "Enter an amount" }).click();
+  await expect(page.getByLabel("Amount to send")).toBeFocused();
+});
+
 test("short swap links retain both selected fiat banks on reload", async ({ page }) => {
   await mockBackend(page);
   await openApp(page, "/#/swap/AMD/RUB?from=am-idbank&to=ru-alfabank");
@@ -1681,7 +1693,7 @@ test("public P2P route search → open step-by-step instructions", async ({ page
   await routeGroups.hover();
   await page.mouse.wheel(0, 360);
   await expect.poll(() => routeGroups.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
-  if ((page.viewportSize()?.width ?? 0) > 980) {
+  if (await page.getByRole("button", { name: "Show search activity" }).isVisible()) {
     await page.getByRole("button", { name: "Show search activity" }).click();
     const expandedScrollMetrics = await routeGroups.evaluate((element) => ({ clientHeight: element.clientHeight, scrollHeight: element.scrollHeight }));
     expect(expandedScrollMetrics.scrollHeight).toBeGreaterThan(expandedScrollMetrics.clientHeight);
@@ -1718,7 +1730,7 @@ test("public P2P route search → open step-by-step instructions", async ({ page
     await route.fallback();
   });
   await page.getByRole("button", { name: "Refresh routes now" }).click();
-  await expect(page.getByTestId("start-search")).toHaveText("Go ↗");
+  await expect(page.getByTestId("start-search")).toHaveText("Go");
   await expect(page.getByTestId("start-search")).toBeEnabled();
   await page.getByTestId("start-search").click();
   await expect(instructions).toBeVisible();

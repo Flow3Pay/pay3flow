@@ -234,20 +234,34 @@
       </div>
     {:else}
       <div class="emptyState">
-        <div class="emptyIllustration" aria-hidden="true">
-          <svg width="160" height="96" viewBox="0 0 160 96" fill="none">
-            <path class="routeAlternative" d="M34 48h30c18 0 14 28 32 28h20" stroke-width="1.5" stroke-dasharray="3 5" stroke-linecap="round" />
-            <path class="routePrimary" d="M34 48h30c18 0 14-28 32-28h20" stroke-width="2" stroke-linecap="round" />
-            <rect class="routeOrigin" x="8" y="30" width="36" height="36" rx="12" stroke-width="1.5" />
-            <path class="routeOriginMark" d="M21 48h10m-4-4 4 4-4 4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
-            <rect class="routeDestination" x="116" y="2" width="36" height="36" rx="12" stroke-width="1.5" />
-            <path class="routeCheck" d="m128 20 4 4 8-8" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
-            <rect class="routeOption" x="116" y="58" width="36" height="36" rx="12" stroke-width="1.5" />
-            <circle class="routeAlternative" cx="134" cy="76" r="3" stroke-width="1.5" />
-            <circle class="routeJunction" cx="64" cy="48" r="3" />
+        <div class="routePreview" class:idle={!hasAmount} aria-hidden="true">
+          <svg viewBox="0 0 360 160" fill="none" stroke-linecap="round" stroke-linejoin="round">
+            <g class="alternatives" stroke-width="1.5" stroke-dasharray="3 6">
+              <path d="M56 80C112 80 96 24 152 24H208C264 24 248 80 304 80"/>
+              <path d="M56 80C112 80 96 136 152 136H208C264 136 248 80 304 80"/>
+            </g>
+            <circle class="waypoint" cx="180" cy="24" r="6"/>
+            <circle class="waypoint" cx="144" cy="136" r="6"/>
+            <circle class="waypoint" cx="216" cy="136" r="6"/>
+            <path class="track" d="M56 80H304" stroke-width="2"/>
+            <path class="signal" d="M56 80H304" stroke-width="4" stroke-dasharray="9 115"/>
+            <rect x="156" y="56" width="48" height="48" rx="14" fill="var(--color-accent)" transform="rotate(45 180 80)"/>
+            <path d="M168 75H191L185 69M192 85H169L175 91" stroke="#172009" stroke-width="2.5"/>
           </svg>
+          {#each [sourceCurrency, targetCurrency] as currency}
+            <span class="endpoint">
+              <img src={fiatFlagUrl(currency) ?? assetIcon(currency)} alt="" />
+              {currency}
+            </span>
+          {/each}
         </div>
-        <div><strong>{t(searched && hasAmount ? searchIncomplete ? "Search incomplete" : "No routes found" : hasAmount ? "Preparing market scan" : "Find your route", {}, $locale)}</strong><p>{t(searched && hasAmount ? searchIncomplete ? "Some sources are still being checked. Refresh routes to continue the search." : circularSearch ? "No profitable quoted cycle was found for this amount and selected providers." : "No compatible live offers were found for this amount and payment method." : hasAmount ? "Pay3Flow is ready to compare entry assets, venues and recipient payout options." : "Choose currencies and enter an amount. We’ll compare available routes for you.", {}, $locale)}</p></div>
+        <div><strong>{t(searched && hasAmount ? searchIncomplete ? "Search incomplete" : "No routes found" : hasAmount ? "Preparing market scan" : "Find your route", {}, $locale)}</strong><p>{t(searched && hasAmount ? searchIncomplete ? "Some sources are still being checked. Refresh routes to continue the search." : circularSearch ? "No profitable quoted cycle was found for this amount and selected providers." : "No compatible live offers were found for this amount and payment method." : hasAmount ? "Pay3Flow is ready to compare entry assets, venues and recipient payout options." : "Choose currencies and enter an amount. We’ll compare available routes for you.", {}, $locale)}</p>
+          {#if !hasAmount}
+            <button type="button" class="enterAmount" on:click={() => document.getElementById("exchange-amount")?.focus()}>
+              {t("Enter an amount", {}, $locale)} <span aria-hidden="true">↗</span>
+            </button>
+          {/if}
+        </div>
       </div>
     {/if}
   </div>
@@ -855,21 +869,70 @@
   text-align: center;
 }
 
-.emptyIllustration { flex: 0 0 auto; }
-.emptyIllustration svg { display: block; width: 160px; height: 96px; overflow: visible; }
-.routePrimary { stroke: var(--color-accent-strong); }
-.routeAlternative { stroke: var(--color-border-strong); }
-.routeOrigin, .routeOption { fill: var(--color-panel); stroke: var(--color-border-strong); }
-.routeOriginMark { stroke: var(--color-text-soft); }
-.routeDestination { fill: var(--color-accent-soft); stroke: var(--color-accent-strong); }
-.routeCheck { stroke: var(--color-text); }
-.routeJunction { fill: var(--color-accent-strong); }
+.routePreview {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: 0 0 auto;
+  width: min(100%, 390px);
+  aspect-ratio: 360 / 160;
+}
+.routePreview::before {
+  content: "";
+  position: absolute;
+  inset: -18% -5%;
+  background: radial-gradient(var(--color-border-strong) 1px, transparent 1px) center / 14px 14px,
+    radial-gradient(ellipse, var(--color-accent-soft), transparent 62%);
+  mask-image: radial-gradient(ellipse, black, transparent 72%);
+}
+.routePreview svg { position: absolute; width: 100%; }
+.alternatives, .waypoint { stroke: var(--color-border-strong); }
+.waypoint { fill: var(--color-panel); stroke-width: 2; }
+.track { stroke: var(--color-accent-strong); }
+.signal { stroke: var(--color-accent-text); }
+@media (prefers-reduced-motion: no-preference) {
+  .idle .signal { animation: traceRoute 2.2s linear infinite; }
+}
+@keyframes traceRoute { to { stroke-dashoffset: -124; } }
+.endpoint {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  gap: 7px;
+  min-width: 22%;
+  padding: 12px 6px;
+  background: var(--color-panel);
+  border: 1px solid var(--color-border-strong);
+  border-radius: 17px;
+  box-shadow: 0 6px 16px #0001;
+  font: 600 13px var(--font-mono);
+  color: var(--color-text);
+}
+.endpoint img { width: 30px; height: 30px; object-fit: cover; border-radius: 50%; }
+.enterAmount {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 20px;
+  padding: 0 18px;
+  min-height: 44px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: 24px;
+  background: var(--color-panel);
+  color: var(--color-text);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.enterAmount span { color: var(--color-accent-text); font-size: 18px; }
+.enterAmount:hover, .enterAmount:focus-visible { background: var(--color-accent-soft); border-color: var(--color-accent-strong); }
 
 .emptyState > div:last-child { width: 100%; max-width: 280px; }
 .emptyState strong {
   display: block;
   color: var(--color-text);
-  font-size: 16px;
+  font-size: 22px;
   font-weight: 650;
   line-height: 1.5;
   letter-spacing: -.025em;
