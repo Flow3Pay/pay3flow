@@ -130,6 +130,22 @@ The public website endpoints can change without notice. Keep the adapters
 enabled, monitor `sources[].ok`, and do not treat a search result as a firm
 quote until the platform confirms it.
 
+## Streaming fiat searches
+
+On `/ws/p2p/routes`, a mixed search publishes the first usable P2P or direct
+exchange offers while the other market is still running. A fiat-to-fiat path
+needs a compatible offer on both sides. A single-leg search can use the first
+matching venue. Later snapshots can replace offers, including after a filter
+retry with the same source count.
+
+Replace the displayed window on each `routes_updated`. When several fiat
+routes arrive together, the first update previews the highest-ranked one
+with `routes_exhaustive: false`. The full window follows without a pacing delay.
+`routes_found` still counts candidates before the display limit. Use
+`search_finished` for the final ranking. Enable debug tracing for
+`pay3flow_backend::p2p` to compare `p2p.route_search.first_result` with
+`p2p.route_search.completed` for a search ID.
+
 ## Find one P2P leg
 
 ```text
@@ -328,6 +344,22 @@ Symbiosis execution additionally requires audited
 `chain_id=MetaRouter,MetaRouterGateway[,OnchainGateway]` form; returned calldata and approval
 spenders are rejected when they do not match.
 
+## Combining fiat legs
+
+A direct cash quote and a composed route can stream independently within the
+same provider search budget. For all three fiat directions the per-leg ad cap
+applies after matching the network, available balance and fiat limits. The
+exit uses the quoted crypto output. This lets a lower-ranked listing fill an
+order when better advertised prices are available only for small amounts.
+
+With both P2P and Spot enabled a venue can contribute a P2P buy followed by a
+Spot trade, or a Spot trade followed by a P2P sale. The latter uses the bid
+(or inverse ask) and deducts the estimated 0.1% Spot fee before matching the
+exit ad. For example, selling 100 SUI at 1.9 USDT leaves 189.81 USDT for the
+P2P sale. The response includes a `market_path` and an `exit_offer` in this
+case. Confirm the network, actual fill, fees and bank availability on the
+venue. These are indicative quotes.
+
 ## Configuration
 
 The backend search settings are TOML keys in [`config.toml`](../config.toml):
@@ -355,3 +387,20 @@ Run the opt-in live smoke test:
 cd backend
 cargo test live_amd_to_rub_route_search -- --ignored --nocapture
 ```
+
+## Converter display
+
+Before a search, the panel previews the selected pair. Choose **Enter an amount**
+to focus the sending amount. The preview respects reduced motion settings.
+
+A short swap URL keeps compatible sending and receiving banks saved on the
+device. An explicit method in the URL takes priority. Shared guides still
+validate their own methods and networks. The first result appears immediately.
+The converter adds the next visible cards one per animation frame and uses the
+latest ranking when new snapshots arrive.
+
+For instructions, an offer’s market and source determine the exchange scene.
+P2P listings without a dedicated advertiser profile show the venue, ad ID,
+advertised terms and payment checks for the selected direction. Spot and P2P
+steps follow the route order. The illustrations describe what to verify and
+do not confirm that an order was filled or a payment arrived.

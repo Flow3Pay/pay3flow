@@ -3410,6 +3410,64 @@ async fn regression_intermediate_budget_retains_symbols_after_many_networks() {
     );
 }
 
+struct CrowdedBalanceSource;
+
+#[async_trait]
+impl P2pSource for CrowdedBalanceSource {
+    fn name(&self) -> &str {
+        "bncex"
+    }
+
+    async fn search(&self, request: &P2pSearchQuery) -> Result<Vec<P2pOffer>> {
+        let mut offers = NetworkFiatSource.search(request).await?;
+        if let Some(valid) = offers.first().cloned() {
+            for index in 0..=MAX_PROVIDER_OFFERS_PER_LEG {
+                let mut small = valid.clone();
+                small.ad_id = format!("small-{index}");
+                small.available_asset = "0.01".into();
+                small.price = if request.side == P2pSide::BuyCrypto {
+                    "399"
+                } else {
+                    "401"
+                }
+                .into();
+                offers.push(small);
+            }
+        }
+        Ok(offers)
+    }
+}
+
+#[tokio::test]
+async fn insufficient_balances_do_not_use_up_provider_offer_slots() {
+    let service = P2pSearchService::with_sources(
+        vec![Arc::new(CrowdedBalanceSource)],
+        Duration::from_secs(1),
+    )
+    .with_route_providers(vec![Arc::new(NamedFiatSwapProvider("symbiosis"))]);
+    let mut query = query(true);
+    query.assets = vec!["USDT".into(), "USDC".into()];
+    query.assets_explicit = true;
+    let (routes, _) = service.search_fiat_provider_routes(&query, None).await;
+    assert_eq!(routes[0].target_amount, "98000.00");
+
+    let mut buy = query.clone();
+    buy.target_currency = "USDC".into();
+    buy.target_network = Some("solana".into());
+    let routes = service
+        .search_fiat_to_crypto_provider_routes(&buy, None)
+        .await;
+    assert_eq!(routes[0].target_amount.parse::<f64>().unwrap(), 245.0);
+
+    query.source_currency = "USDT".into();
+    query.source_network = Some("tron".into());
+    query.source_amount = 250.0;
+    let routes = service
+        .search_crypto_to_fiat_provider_routes(&query, None)
+        .await;
+    assert_eq!(routes[0].target_amount, "98000.00");
+}
+
 struct CrowdedNetworkSource;
 
 #[async_trait]
@@ -3573,4 +3631,47 @@ async fn release_gate_catalog_failure_preserves_a_warm_snapshot() {
     )]));
     service.refresh_all_provider_capabilities().await;
     assert!(service.cached_provider_assets().contains(&asset));
+}
+
+struct BankFilterRetrySource;
+
+#[async_trait]
+impl P2pSource for BankFilterRetrySource {
+    fn name(&self) -> &str {
+        "bybit"
+    }
+
+    async fn search(&self, query: &P2pSearchQuery) -> Result<Vec<P2pOffer>> {
+        if query.payment_method.is_some() {
+            return Ok(vec![]);
+        }
+        // Let the first, empty snapshot reach the composer before the retry.
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let price = match query.side {
+            P2pSide::BuyCrypto => "400",
+            P2pSide::SellCrypto => "80",
+        };
+        Ok(vec![offer(self.name(), query.side, price, "1", "1000000")])
+    }
+}
+
+#[tokio::test]
+async fn fiat_retry_can_replace_empty_offers_from_the_same_sources() {
+    let service = P2pSearchService::with_sources(
+        vec![Arc::new(BankFilterRetrySource)],
+        Duration::from_secs(1),
+    );
+    let mut request = crypto_cycle_request(100_000.0);
+    request.source_fiat = "AMD".into();
+    request.target_fiat = "RUB".into();
+    request.source_network = None;
+    request.target_network = None;
+    request.intermediary_assets = Some("USDT".into());
+    request.source_payment_method = Some("IDBank".into());
+    request.target_payment_method = Some("Sberbank".into());
+    request.exchange_mode = ExchangeMode::P2p;
+
+    let response = service.search_routes(request).await.unwrap();
+    assert_eq!(response.routes.len(), 1);
+    assert!(!response.routes[0].payment_methods_verified);
 }

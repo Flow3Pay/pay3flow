@@ -1,24 +1,27 @@
-use std::sync::Arc;
-
 use anyhow::Result;
 use futures::stream::{FuturesUnordered, StreamExt};
 use tokio::sync::mpsc;
 
 use crate::p2p::routes::{
-    compose_fiat_spot_routes, conversion_quote, intermediary_asset_priority, leg_query,
-    matching_offers, reject_price_outliers, NormalizedRouteQuery, MAX_PROVIDER_ASSETS,
+    compose_fiat_spot_routes, conversion_quote, intermediary_asset_priority, matching_offers,
+    reject_price_outliers, NormalizedRouteQuery, MAX_PROVIDER_ASSETS,
 };
-use crate::p2p::{P2pSearchService, P2pSide};
+use crate::p2p::{P2pOfferMarket, P2pSearchService, P2pSide};
 
 use super::super::model::RouteBatch;
 use super::super::streaming::send_batch;
 
-/// Streams same-venue P2P entry plus Spot conversion as each market finishes discovery.
+/// Streams same-venue P2P and Spot combinations in either direction as each market finishes discovery.
 pub(super) async fn produce_fiat_spot_routes(
     service: &P2pSearchService,
     query: &NormalizedRouteQuery,
+    side: P2pSide,
     batches: mpsc::Sender<RouteBatch>,
 ) -> Result<()> {
+    let (fiat, crypto) = match side {
+        P2pSide::BuyCrypto => (&query.source_currency, &query.target_currency),
+        P2pSide::SellCrypto => (&query.target_currency, &query.source_currency),
+    };
     let (updates, mut markets) = mpsc::channel(8);
     let market_search = service.stream_market_tickers(query.sources.as_deref(), updates);
     tokio::pin!(market_search);
@@ -39,27 +42,30 @@ pub(super) async fn produce_fiat_spot_routes(
                     }
                 };
                 let mut assets = query.assets.iter()
-                    .filter(|asset| !asset.eq_ignore_ascii_case(&query.target_currency))
-                    .filter(|asset| conversion_quote(&tickers, asset, &query.target_currency).is_some())
-                    .cloned().collect::<Vec<_>>();
-                assets.sort_by_key(|asset| intermediary_asset_priority(asset, &query.target_currency));
-                assets.dedup();
-                let tickers = Arc::new(tickers);
-                for asset in assets.into_iter().take(MAX_PROVIDER_ASSETS) {
-                    let tickers = Arc::clone(&tickers);
+                    .filter(|asset| !asset.eq_ignore_ascii_case(crypto))
+                    .filter_map(|asset| {
+                        let quote = match side {
+                            P2pSide::BuyCrypto => conversion_quote(&tickers, asset, crypto),
+                            P2pSide::SellCrypto => conversion_quote(&tickers, crypto, asset),
+                        }?;
+                        Some((asset, quote))
+                    }).collect::<Vec<_>>();
+                assets.sort_by_key(|(asset, _)| intermediary_asset_priority(asset, crypto));
+                assets.dedup_by_key(|(asset, _)| *asset);
+                for (asset, conversion) in assets.into_iter().take(MAX_PROVIDER_ASSETS) {
                     let venue = venue.clone();
                     entries.push(async move {
-                        let mut leg = leg_query(
-                            &query.source_currency, &asset, P2pSide::BuyCrypto,
-                            Some(query.source_amount), query.source_payment_method.clone(), query,
-                        );
-                        // P2P purchase and Spot trade must belong to the same venue.
+                        let mut leg = super::leg_query_for(query, fiat, asset, side);
+                        // Filter sell ads by the post-fee quantity before the venue's offer limit.
+                        if side == P2pSide::SellCrypto {
+                            leg.asset_amount = Some(conversion.after_spot_fee(query.source_amount));
+                        }
                         leg.sources = Some(venue.clone());
-                        let response = service.search_market(leg, query.offer_market()).await.ok()?;
+                        let response = service.search_market(leg, Some(P2pOfferMarket::P2p)).await.ok()?;
                         let offers = reject_price_outliers(
                             matching_offers(&response.offers, query), query.max_price_deviation_bps,
                         );
-                        Some(compose_fiat_spot_routes(query, &venue, &asset, &offers, &tickers))
+                        Some(compose_fiat_spot_routes(query, &venue, asset, side, &offers, &conversion))
                     });
                 }
             }

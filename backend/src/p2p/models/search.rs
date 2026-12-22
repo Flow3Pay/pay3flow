@@ -76,7 +76,7 @@ pub(crate) enum P2pOfferMarket {
 fn default_p2p_offer_market() -> P2pOfferMarket {
     P2pOfferMarket::P2p
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SourceStatus {
     pub source: String,
     pub ok: bool,

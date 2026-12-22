@@ -1286,3 +1286,58 @@ fn georgian_banks_do_not_match_other_countries_by_substring() {
         PaymentMethodMatch::Unknown
     );
 }
+
+#[tokio::test]
+async fn market_stream_does_not_wait_for_either_partition_and_replaces_its_quotes() {
+    let query = P2pSearchQuery {
+        fiat: "AMD".into(),
+        asset: "USDT".into(),
+        side: P2pSide::BuyCrypto,
+        amount: Some(10000.0),
+        asset_amount: None,
+        payment_method: None,
+        merchant_only: None,
+        min_orders: None,
+        min_completion_rate: None,
+        limit: Some(5),
+        sources: None,
+    };
+    for direct_first in [true, false] {
+        let (ads, ads_rx) = mpsc::channel(1);
+        let (direct, direct_rx) = mpsc::channel(1);
+        let (tx, mut rx) = mpsc::channel::<P2pSearchResponse>(1);
+        let snapshot = |exchange, price: &str| {
+            let ad = if exchange {
+                offer("whitebird", price, "1", "100000", 0)
+                    .with_market(P2pOfferMarket::DirectExchange)
+            } else {
+                offer("bybit", price, "1", "100000", 0)
+            };
+            build_search_response(query.clone(), &[ad], vec![], false, "provider", false, None)
+        };
+        let drive = async {
+            let (first, second) = if direct_first {
+                (&direct, &ads)
+            } else {
+                (&ads, &direct)
+            };
+            first.send(snapshot(direct_first, "400")).await.unwrap();
+            assert_eq!(rx.recv().await.unwrap().offers.len(), 1);
+            second.send(snapshot(!direct_first, "410")).await.unwrap();
+            assert_eq!(rx.recv().await.unwrap().offers.len(), 2);
+            first.send(snapshot(direct_first, "390")).await.unwrap();
+            let latest = rx.recv().await.unwrap();
+            assert_eq!(latest.offers.len(), 2);
+            assert_eq!(latest.offers[0].price, "390");
+            drop((ads, direct));
+        };
+        tokio::time::timeout(Duration::from_secs(1), async {
+            tokio::join!(
+                publish_market_partitions(&query, ads_rx, direct_rx, &tx),
+                drive
+            );
+        })
+        .await
+        .unwrap();
+    }
+}

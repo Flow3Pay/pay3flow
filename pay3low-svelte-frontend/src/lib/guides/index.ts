@@ -35,6 +35,7 @@ export type GuideP2pCardProps = GuideSwapCardProps;
 
 export const guideSpotCards: Record<string, ComponentType<SvelteComponent<GuideSwapCardProps>> | undefined> = {
   binance: SpotCard,
+  okx: SpotCard,
   bybit: SpotCard,
   mexc: SpotCard,
   bitget: SpotCard,

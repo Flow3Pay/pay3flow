@@ -13,7 +13,7 @@ test("spot direction follows the market base and quote for arbitrary crypto pair
 });
 
 test("each spot venue explains the correct spending field and actual fills", () => {
-  for (const provider of ["binance", "bybit", "mexc", "bitget", "whitebird", "gate"]) {
+  for (const provider of ["binance", "bybit", "mexc", "bitget", "okx", "whitebird", "gate"]) {
     const buy = buildSpotFrames({ provider, venue: provider, pair: "BTCETH", from: "ETH", to: "BTC", amount: "0.5 ETH" }, copy)!;
     assert.equal(buy.length, 5);
     assert.match(buy[1].text, /select Buy: you spend ETH to receive BTC/);

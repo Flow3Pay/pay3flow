@@ -69,7 +69,7 @@ export function buildRouteTutorial(route: RouteCandidate, names: Record<string, 
     const key = data.provider.toLowerCase();
     const spotGuide = data.kind === "swap" && data.pair ? spotGuideLinks[key] : undefined;
     const spotFrames = data.kind === "swap" && data.pair ? buildSpotFrames(data, copy) : null;
-    const frames = spotFrames ?? (data.kind === "transfer" ? data.frames
+    const frames = spotFrames ?? (data.kind === "transfer" || (data.offer && !data.direct) ? data.frames
       : key === "pay3flow-otc" ? buildOtcFrames(data, copy)
       : key === "cifra-broker" ? buildCifraFrames(data, copy)
       : key === "bestchange" ? buildBestchangeFrames(data.from, data.to, copy)
@@ -153,22 +153,22 @@ export function buildRouteTutorial(route: RouteCandidate, names: Record<string, 
     const addMarket = (id: "market_source" | "market_target", from: string, to: string, pair: string, rate: string) => add({
       id, kind: "swap", provider: market.venue, venue: name, from, to, pair, rate,
       amount: id === "market_source" ? route.route_kind === "fiat_to_crypto" && route.acquired_asset_amount ? `${route.acquired_asset_amount} ${from}` : tutorialMoney(route.source_amount_minor, from, route.source_amount) : market.intermediary_amount ? `${market.intermediary_amount} ${from}` : undefined,
-      output: id === "market_source" && route.bridge_currency ? market.intermediary_amount ? `${market.intermediary_amount} ${to}` : undefined : tutorialMoney(route.target_amount_minor, to, route.target_amount),
+      output: id === "market_source" && (route.bridge_currency || route.exit_offer_snapshot) ? market.intermediary_amount ? `${market.intermediary_amount} ${to}` : undefined : tutorialMoney(route.target_amount_minor, to, route.target_amount),
       network: network(route.source_network ?? route.entry_network), targetNetwork: network(route.target_network ?? route.entry_network),
       title: copy("Convert {from} to {to}", { from, to }), summary: copy("This is a normal exchange on {venue}. There is no separate person to message.", { venue: name }),
       frames: swapFrames(name, from, to), checkpoint: receive,
       serviceLink: route.service_links?.find((link) => link.kind === id), url: spotTutorialUrl(market.venue, pair, from, to),
       notes: [copy("Before withdrawing, check the receiving asset and the network one more time.")],
     });
-    addMarket("market_source", route.entry_offer_snapshot?.asset ?? route.source_currency, route.bridge_currency ?? route.target_currency ?? route.entry_asset, market.source_pair, market.source_rate);
+    addMarket("market_source", route.entry_offer_snapshot?.asset ?? route.source_currency, route.bridge_currency ?? route.exit_offer_snapshot?.asset ?? route.target_currency ?? route.entry_asset, market.source_pair, market.source_rate);
     if (route.bridge_currency) addMarket("market_target", route.bridge_currency, route.target_currency ?? route.entry_asset, market.target_pair, market.target_rate);
   };
-  if (crypto) addMarketRoute();
+  if (crypto || route.route_kind === "crypto_to_fiat") addMarketRoute();
 
   const addOffer = (side: "entry" | "exit", offer: P2pOffer) => {
     const buying = side === "entry" ? !crypto : crypto;
-    const provider = route.legs.find((leg) => leg.kind === side)?.provider ?? offer.source, name = venue(provider);
-    const direct = offer.advertiser.user_type === "service" || offer.source.toLowerCase() === "whitebird";
+    const provider = offer.source.trim().toLowerCase(), name = venue(provider);
+    const direct = offer.market ? offer.market === "direct_exchange" : offer.advertiser.user_type === "service" || provider === "whitebird";
     const directFiat = route.route_kind === "fiat_to_fiat" && side === "entry" && direct && !route.exit_offer_snapshot && !route.route_provider;
     const from = side === "entry" ? route.source_currency : crypto ? route.bridge_currency ?? route.entry_asset : offer.asset;
     const to = directFiat ? route.target_currency ?? offer.fiat : side === "entry" ? crypto ? route.bridge_currency ?? route.entry_asset : offer.asset : route.target_currency ?? offer.fiat;
@@ -182,7 +182,7 @@ export function buildRouteTutorial(route: RouteCandidate, names: Record<string, 
         : side === "entry" ? (crypto ? copy("Sell {asset} for {amount}", { asset: route.source_currency, amount: route.bridge_currency ?? route.entry_asset }) : copy("Buy {asset} for {amount}", { asset: offer.asset, amount: tutorialMoney(route.source_amount_minor, route.source_currency, route.source_amount) }))
         : crypto ? copy("Buy {asset} with {bridge}", { asset: route.target_currency ?? "", bridge: route.bridge_currency ?? route.entry_asset }) : copy("Sell {asset} for {amount}", { asset: offer.asset, amount: tutorialMoney(route.target_amount_minor, route.target_currency, route.target_amount) }),
       summary: binanceP2p ? copy("Open the Binance advertiser profile, inspect More details and choose the advertisement for your exchange.") : profileP2p ? copy("Open the advertiser's {venue} profile, read the reviews and choose the advertisement for your exchange.", { venue: profileVenue }) : direct ? copy("Open the direct exchange on {venue}, check the final amount, and follow the provider's instructions.", { venue: name }) : copy("Open the P2P listing on {venue}. Check the offer inside the platform before placing an order.", { venue: name }),
-      amount: side === "entry" ? tutorialMoney(route.source_amount_minor, route.source_currency, route.source_amount) : undefined,
+      amount: side === "entry" ? tutorialMoney(route.source_amount_minor, route.source_currency, route.source_amount) : route.market_path && route.acquired_asset_amount ? `${route.acquired_asset_amount} ${offer.asset}` : undefined,
       output: side === "exit" || directFiat ? tutorialMoney(route.target_amount_minor, route.target_currency, route.target_amount) : undefined,
       network: network(offer.network ?? (side === "entry" ? route.source_network ?? route.entry_network : route.target_network ?? route.entry_network)),
       frames: binanceP2p ? buildBinanceProfileFrames(buying, offer.asset, offer.fiat, copy) : profileP2p ? buildP2pProfileFrames(profileVenue, buying, offer.asset, offer.fiat, copy) : [frame("open", direct ? "Open the exchange" : "Find the offer", direct ? copy("Check the currencies, amount, current rate, fee, and limits before continuing.") : copy("Before creating the order, compare the nickname and advertisement ID.")),
@@ -200,7 +200,7 @@ export function buildRouteTutorial(route: RouteCandidate, names: Record<string, 
   if (providerSwap) addProvider();
 
   const entry = route.legs.find((leg) => leg.kind === "entry"), exit = route.legs.find((leg) => leg.kind === "exit");
-  if (entry && exit && !route.route_provider && entry.provider !== exit.provider) {
+  if (entry && exit && !route.route_provider && entry.provider.toLowerCase() !== exit.provider.toLowerCase()) {
     const chain = network(route.entry_network);
     const endpoint = (provider: string, offer?: P2pOffer) => ({
       provider: provider.toLowerCase() === "bestchange" ? "generic" : provider,

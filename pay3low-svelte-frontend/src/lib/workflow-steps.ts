@@ -17,7 +17,7 @@ function pathStepProvider(route: RouteCandidate, index: number, lastIndex: numbe
   }
   if (route.route_kind === "crypto_to_fiat") {
     if (index === lastIndex && route.exit_offer_snapshot) return route.exit_offer_snapshot.source;
-    return route.route_provider ?? undefined;
+    return route.route_provider ?? route.market_path?.venue ?? undefined;
   }
   return route.route_provider ?? undefined;
 }

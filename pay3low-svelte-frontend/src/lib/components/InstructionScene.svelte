@@ -7,6 +7,7 @@
   import { guideP2pCards, guideSwapCards } from "$lib/guides";
   import { isSpotStep } from "$lib/guides/spot/frames";
   import SpotTerminal from "$lib/guides/spot/SpotTerminal.svelte";
+  import OfferCard from "$lib/guides/p2p/OfferCard.svelte";
   import TransferCard from "$lib/guides/transfer/TransferCard.svelte";
   export let route: RouteCandidate;
   export let steps: TutorialStep[];
@@ -17,7 +18,7 @@
   export let progress = 1;
   $: copy = (key: string, params: Record<string, string | number> = {}) => t(key, params, $locale);
   $: swapCard = step && step.kind !== "transfer" ? guideSwapCards[step.provider.toLowerCase()] : undefined;
-  $: p2pCard = step?.offer && !step.direct && (step.kind === "buy" || step.kind === "sell") ? guideP2pCards[step.provider.toLowerCase()] : undefined;
+  $: p2pCard = step?.offer && !step.direct && (step.kind === "buy" || step.kind === "sell") ? guideP2pCards[step.provider.toLowerCase()] ?? OfferCard : undefined;
   $: spot = Boolean(step && isSpotStep(step));
 </script>
 
@@ -49,10 +50,10 @@
     <div class="browser">
       <div class="browserChrome"><div><i></i><i></i><i></i></div><span>{step.venue}</span><span>↗</span></div>
       <div class="browserContent">
-        <div class="platform"><img src={venueIcon(step.provider)} alt="" /><strong>{step.venue}</strong><span>{copy(step.offer && !step.direct ? "P2P exchange" : "Exchange")}</span></div>
+        <div class="platform"><img src={venueIcon(step.provider)} alt="" /><strong>{step.venue}</strong><span>{copy("Exchange")}</span></div>
         <div class="offerIdentity" class:highlight={frame === 0}>
           <span class="identityIcon">⇄</span>
-          <div><small>{copy(step.offer && !step.direct ? "Advertiser" : "Selected route")}</small><strong>{step.offer && !step.direct ? step.offer.advertiser.nickname : step.pair ?? `${step.from} → ${step.to}`}</strong>{#if step.offer && !step.direct}<small>ID {step.offer.ad_id}</small>{/if}</div><span class="verified">✓</span>
+          <div><small>{copy("Selected route")}</small><strong>{step.pair ?? `${step.from} → ${step.to}`}</strong></div><span class="verified">✓</span>
         </div>
         <div class="assetFields" class:highlight={frame === 1}>
           <div><small>{copy("You send")}</small><strong>{step.amount ?? step.from}</strong><img src={fiatFlagUrl(step.from) ?? assetIcon(step.from)} class:fiatFlag={Boolean(fiatFlagUrl(step.from))} alt="" /></div>
@@ -64,15 +65,6 @@
       </div>
       <svg class="demoCursor" class:cursorVerify={frame === 1} class:cursorAct={frame === 2} class:cursorReceive={frame === 3} viewBox="0 0 32 38" fill="none"><path d="M3 2L27 22L15 24L9 35L3 2Z" fill="#b5f500" stroke="#132015" stroke-width="2.5" /></svg>
     </div>
-    {/if}
-    {#if step.offer && !step.direct && !p2pCard && frame >= 2}
-      <div class="paymentPreview">
-        <div class="phoneSpeaker"></div><span class="paymentIcon">{step.kind === "sell" ? "↓" : "↗"}</span>
-        <small>{copy(step.kind === "sell" ? "Verify incoming payment" : "Payment details in order")}</small>
-        <strong>{step.kind === "sell" ? route.target_payment_method ?? step.offer.payment_methods[0] : route.source_payment_method ?? step.offer.payment_methods[0]}</strong>
-        <span class="phoneAmount">{step.kind === "sell" ? step.output ?? step.to : step.amount ?? step.from}</span>
-        <div class="phoneNote">{copy("Check in your bank")}</div>
-      </div>
     {/if}
     {#if !spot}{#key frame}<div class="sceneAnnotation"><span>{String(frame + 1).padStart(2, "0")}</span><strong>{step.frames[frame]?.title}</strong></div>{/key}
     <div class="sceneFootnote">{copy("Illustration · the platform interface may differ")}</div>{/if}
@@ -116,8 +108,6 @@
   .sceneAnnotation > span { display: grid; place-items: center; width: 25px; height: 25px; background: #17251012; border-radius: 50%; font: 10px var(--font-mono); }
   .sceneAnnotation strong { font-size: 11px; }
   .sceneFootnote { background: var(--scene-background); padding: 4px 6px; border-radius: 4px; width: fit-content; margin: 0 auto; position: absolute; inset: auto 20px 20px; color: var(--color-text-soft); font-size: 10px; text-align: center; }
-  .paymentPreview { position: absolute; left: 19px; bottom: 93px; width: 149px; display: grid; justify-items: center; gap: 8px; padding: 13px 12px; border: 3px solid #ccd4c5; border-radius: 19px; background: #f4f6ed; color: #182414; box-shadow: 0 12px 40px var(--scene-shadow); transform: rotate(-6deg); animation: phoneIn .65s cubic-bezier(.22,1,.36,1) both; }
-  .phoneSpeaker { width: 29px; height: 3px; border-radius: 3px; background: #b1bca5; }.paymentIcon { display: grid; place-items: center; width: 29px; height: 29px; margin-top: 3px; border-radius: 50%; background: #b5f500; font-size: 20px; }.paymentPreview small { text-align: center; font-size: 8px; line-height: 1.5; }.paymentPreview strong { text-align: center; font-size: 10px; max-width: 100%; overflow-wrap: anywhere; }.phoneAmount { font-size: 13px; font-weight: 800; text-align: center; overflow-wrap: anywhere; }.phoneNote { margin-top: 4px; padding-top: 9px; border-top: 1px solid #18241422; font-size: 8px; color: #4a5746; }
   .orbit { position: absolute; border: 1px solid var(--scene-orbit); border-radius: 50%; width: 390px; height: 390px; top: 45px; left: calc(50% - 195px); }.orbitTwo { width: 520px; height: 520px; top: -20px; left: calc(50% - 260px); }
   .journey { display: flex; align-items: center; justify-content: center; gap: 24px; margin: 94px 0 0; }
   .journeyCoin { display: grid; place-items: center; gap: 9px; }.journeyCoin img { width: 56px; height: 56px; border-radius: 50%; box-shadow: 0 0 0 10px var(--scene-halo); }.journeyCoin > span { font: 11px var(--font-mono); }
@@ -132,7 +122,6 @@
   .finished .journeyCard { transform: rotate(0); }.paused .demoCursor, .paused .sourceCoin, .paused .targetCoin, .paused .journeyLine span, .paused .floatTag { animation-play-state: paused !important; }
   @keyframes browserIn { from { opacity: 0; transform: perspective(1200px) rotateY(-12deg) rotateX(5deg) translateY(25px); } }
   @keyframes annotationIn { from { opacity: 0; transform: translateX(20px); } }
-  @keyframes phoneIn { from { opacity: 0; transform: translateY(20px) rotate(-10deg); } }
   @keyframes cardIn { from { opacity: 0; transform: rotate(-9deg) translateY(30px); } }
   @keyframes rowIn { from { opacity: 0; transform: translateX(-12px); } }
   @keyframes float { 50% { translate: 0 -8px; } }
@@ -140,12 +129,12 @@
   @keyframes cursorPulse { 0%,100% { scale: 1; } 50% { scale: .9; } }
   @media (max-height: 820px) and (min-width: 761px) {
 
-    .scene { min-height: 360px; height: 360px; }.browser { margin-top: 50px; scale: .7; transform-origin: top center; }.sceneAnnotation { bottom: 38px; }.sceneFootnote { bottom: 12px; }.paymentPreview { bottom: 65px; scale: .8; transform-origin: bottom left; }
+    .scene { min-height: 360px; height: 360px; }.browser { margin-top: 50px; scale: .7; transform-origin: top center; }.sceneAnnotation { bottom: 38px; }.sceneFootnote { bottom: 12px; }
     .journey { margin-top: 65px; }.journeyCoin img { width: 39px; height: 39px; }.journeyCard { margin-top: 18px; padding: 12px; }.journeyCardTop { padding-bottom: 8px; }.journeyChapters { max-height: 113px; gap: 4px; }.journeyChapters > div { padding: 7px; }.floatTag { bottom: 16px; padding: 8px 11px; }
   }
   @media (max-width: 760px) {
 
-    .scene { min-height: 340px; height: 340px; border-radius: 18px; }.browser { margin-top: 52px; scale: .65; transform-origin: top center; }.sceneAnnotation { bottom: 32px; right: 18px; padding: 8px 12px 8px 8px; }.sceneFootnote { bottom: 12px; font-size: 8px; }.paymentPreview { left: 10px; bottom: 54px; scale: .75; transform-origin: bottom left; }
+    .scene { min-height: 340px; height: 340px; border-radius: 18px; }.browser { margin-top: 52px; scale: .65; transform-origin: top center; }.sceneAnnotation { bottom: 32px; right: 18px; padding: 8px 12px 8px 8px; }.sceneFootnote { bottom: 12px; font-size: 8px; }
     .journey { margin-top: 65px; gap: 20px; }.journeyCoin img { width: 39px; height: 39px; }.journeyCard { width: 260px; margin-top: 18px; padding: 12px; }.journeyCardTop { font-size: 10px; padding-bottom: 8px; }.journeyChapters { max-height: 113px; gap: 4px; }.journeyChapters > div { padding: 7px; font-size: 10px; }.journeyCardBottom { font-size: 8px; }.floatTag { bottom: 16px; right: 20px; padding: 8px 11px; font-size: 9px; }
   }
   .scene.spot { container-type: inline-size; min-height: 490px; height: auto; border-radius: 16px; background: #0b0e11; color: #edf0f4; box-shadow: 0 16px 48px #00000020; }
