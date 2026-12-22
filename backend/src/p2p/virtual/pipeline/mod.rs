@@ -146,6 +146,7 @@ impl P2pSearchService {
         let mut provider_statuses = HashMap::new();
         let mut routes_exhaustive = true;
         let mut channel_open = true;
+        let mut first_route = true;
         while channel_open || !producers.is_empty() {
             tokio::select! {
                 _ = async { match updates.as_ref() { Some(sender) => sender.closed().await, None => std::future::pending::<()>().await } } => break,
@@ -188,15 +189,19 @@ impl P2pSearchService {
                         }
                         RouteBatch::Routes { routes: discovered, exhaustive } => {
                             routes_exhaustive &= exhaustive;
-                            merge_routes(&mut routes, discovered) > 0
+                            merge_routes(&query, &mut routes, discovered) > 0
                         }
                         RouteBatch::ProviderResult { status, routes: discovered, exhaustive } => {
                             provider_statuses.insert(status.source.clone(), status);
                             routes_exhaustive &= exhaustive;
-                            merge_routes(&mut routes, discovered);
+                            merge_routes(&query, &mut routes, discovered);
                             true
                         }
                     };
+                    if first_route && !routes.is_empty() {
+                        first_route = false;
+                        tracing::debug!(%search_id, elapsed_ms = started.elapsed().as_millis(), candidates = routes.len(), "p2p.route_search.first_result");
+                    }
                     if changed && updates.is_some() {
                         let mut snapshot = response_snapshot(
                             search_id, &query, &routes, &asset_statuses, &provider_statuses,
@@ -222,6 +227,7 @@ impl P2pSearchService {
         );
         response.routes_exhaustive &= routes_exhaustive;
         tracing::info!(
+            %search_id,
             source_currency = %query.source_currency,
             target_currency = %query.target_currency,
             routes_found = response.routes_found,

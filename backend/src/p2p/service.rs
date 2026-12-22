@@ -958,21 +958,51 @@ impl P2pSearchService {
         query: P2pSearchQuery,
         updates: Option<&mpsc::Sender<P2pSearchResponse>>,
     ) -> Result<P2pSearchResponse> {
-        let (p2p, direct) = tokio::join!(
-            self.search_fmatch_market(query.clone(), Some(P2pOfferMarket::P2p), None),
-            self.search_fmatch_market(query.clone(), Some(P2pOfferMarket::DirectExchange), None,)
-        );
+        let query = query.normalize()?;
+        let query_ref = &query;
+        let (p2p, direct) = if let Some(updates) = updates {
+            // Keep each partition's latest snapshot while the other one is still
+            // fetching. Both producers run inside this future so cancellation
+            // drops their network requests and semaphore permits too.
+            let (ads_tx, ads_rx) = mpsc::channel(4);
+            let (direct_tx, direct_rx) = mpsc::channel(4);
+            let partitions = async move {
+                tokio::join!(
+                    self.search_fmatch_market(
+                        query_ref.clone(),
+                        Some(P2pOfferMarket::P2p),
+                        Some(&ads_tx)
+                    ),
+                    self.search_fmatch_market(
+                        query_ref.clone(),
+                        Some(P2pOfferMarket::DirectExchange),
+                        Some(&direct_tx)
+                    ),
+                )
+            };
+            let (results, ()) = tokio::join!(
+                partitions,
+                publish_market_partitions(&query, ads_rx, direct_rx, updates)
+            );
+            results
+        } else {
+            tokio::join!(
+                self.search_fmatch_market(query_ref.clone(), Some(P2pOfferMarket::P2p), None),
+                self.search_fmatch_market(
+                    query_ref.clone(),
+                    Some(P2pOfferMarket::DirectExchange),
+                    None
+                ),
+            )
+        };
         let response = match (p2p, direct) {
-            (Ok(p2p), Ok(direct)) => merge_market_responses(query.normalize()?, p2p, direct),
+            (Ok(p2p), Ok(direct)) => merge_market_responses(query, p2p, direct),
             (Ok(response), Err(error)) | (Err(error), Ok(response)) => {
                 tracing::warn!(%error, "one Fmatch market partition failed");
                 response
             }
             (Err(error), Err(_)) => return Err(error),
         };
-        if let Some(updates) = updates {
-            let _ = updates.send(response.clone()).await;
-        }
         Ok(response)
     }
 
@@ -1743,6 +1773,40 @@ fn build_search_response(
         source: source.into(),
         stale,
         observed_at,
+    }
+}
+
+async fn publish_market_partitions(
+    query: &P2pSearchQuery,
+    mut ads: mpsc::Receiver<P2pSearchResponse>,
+    mut exchanges: mpsc::Receiver<P2pSearchResponse>,
+    updates: &mpsc::Sender<P2pSearchResponse>,
+) {
+    let (mut p2p, mut direct) = (None, None);
+    loop {
+        tokio::select! {
+            Some(snapshot) = ads.recv() => p2p = Some(snapshot),
+            Some(snapshot) = exchanges.recv() => direct = Some(snapshot),
+            else => break,
+        }
+        let response = match (&p2p, &direct) {
+            (Some(p2p), Some(direct)) => {
+                merge_market_responses(query.clone(), p2p.clone(), direct.clone())
+            }
+            (Some(single), None) | (None, Some(single)) => build_search_response(
+                query.clone(),
+                &single.offers,
+                single.sources.clone(),
+                single.cached,
+                &single.source,
+                single.stale,
+                single.observed_at,
+            ),
+            _ => unreachable!(),
+        };
+        if updates.send(response).await.is_err() {
+            break;
+        }
     }
 }
 

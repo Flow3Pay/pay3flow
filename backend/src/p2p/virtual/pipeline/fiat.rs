@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use anyhow::{anyhow, Result};
 use futures::stream::{self, StreamExt};
@@ -71,6 +71,16 @@ pub(super) async fn produce_fiat_to_fiat(
     Ok(())
 }
 
+// Retries with relaxed filters can replace every offer without changing
+// the number of sources. Only suppress a repeated snapshot, ignoring clocks.
+fn same_results(previous: &P2pSearchResponse, next: &P2pSearchResponse) -> bool {
+    previous.source == next.source
+        && previous.stale == next.stale
+        && previous.cached == next.cached
+        && previous.sources == next.sources
+        && previous.offers == next.offers
+}
+
 async fn stream_asset(
     service: &P2pSearchService,
     asset: String,
@@ -92,42 +102,45 @@ async fn stream_asset(
     let mut exit_done = false;
     let mut entry_channel_open = true;
     let mut exit_channel_open = true;
-    let mut published = HashSet::new();
 
     while !entry_done || !exit_done {
-        tokio::select! {
+        let (leg, next) = tokio::select! {
             snapshot = entry_snapshots.recv(), if entry_channel_open => match snapshot {
-                Some(snapshot) => entry = Some(snapshot),
-                None => entry_channel_open = false,
+                Some(snapshot) => (&mut entry, snapshot),
+                None => { entry_channel_open = false; continue; },
             },
             snapshot = exit_snapshots.recv(), if exit_channel_open => match snapshot {
-                Some(snapshot) => exit = Some(snapshot),
-                None => exit_channel_open = false,
+                Some(snapshot) => (&mut exit, snapshot),
+                None => { exit_channel_open = false; continue; },
             },
             result = &mut entry_search, if !entry_done => {
-                entry = Some(result?);
                 entry_done = true;
                 entry_channel_open = false;
+                (&mut entry, result?)
             },
             result = &mut exit_search, if !exit_done => {
-                exit = Some(result?);
                 exit_done = true;
                 exit_channel_open = false;
+                (&mut exit, result?)
             },
+        };
+        if leg
+            .as_ref()
+            .is_some_and(|previous| same_results(previous, &next))
+        {
+            continue;
         }
-
+        *leg = Some(next);
         if let (Some(entry), Some(exit)) = (&entry, &exit) {
-            let signature = (entry.sources.len(), exit.sources.len());
-            if published.insert(signature)
-                && !send_batch(
-                    &batches,
-                    RouteBatch::FiatAsset {
-                        asset: asset.clone(),
-                        entry: Box::new(entry.clone()),
-                        exit: Box::new(exit.clone()),
-                    },
-                )
-                .await
+            if !send_batch(
+                &batches,
+                RouteBatch::FiatAsset {
+                    asset: asset.clone(),
+                    entry: Box::new(entry.clone()),
+                    exit: Box::new(exit.clone()),
+                },
+            )
+            .await
             {
                 return Ok(());
             }
@@ -172,7 +185,7 @@ async fn stream_single_leg(
     let (updates, mut snapshots) = mpsc::channel(16);
     let search = service.stream_search_market(leg, updates, query.offer_market());
     tokio::pin!(search);
-    let mut published_source_counts = HashSet::new();
+    let mut previous = None;
     let mut channel_open = true;
 
     loop {
@@ -184,15 +197,20 @@ async fn stream_single_leg(
                     continue;
                 },
             },
-            result = &mut search => {
-                let response = result?;
-                if published_source_counts.contains(&response.sources.len()) {
-                    break;
-                }
-                (response, true)
-            },
+            result = &mut search => (result?, true),
         };
-        published_source_counts.insert(response.sources.len());
+        if previous
+            .as_ref()
+            .is_some_and(|old| same_results(old, &response))
+        {
+            if finished {
+                break;
+            }
+            continue;
+        }
+        if !finished {
+            previous = Some(response.clone());
+        }
         let batch = if is_entry {
             RouteBatch::FiatToCrypto {
                 asset: asset.clone(),
@@ -241,7 +259,7 @@ pub(super) fn apply_fiat_asset(
             || route.entry_offer.is_none()
             || route.exit_offer.is_none()
     });
-    merge_routes(routes, discovered);
+    merge_routes(query, routes, discovered);
     upsert_asset_status(
         statuses,
         asset.to_string(),
@@ -272,7 +290,7 @@ pub(super) fn apply_fiat_to_crypto(
             || route.route_provider.is_some()
             || route.market_path.is_some()
     });
-    merge_routes(routes, discovered);
+    merge_routes(query, routes, discovered);
     upsert_asset_status(
         statuses,
         asset.to_string(),
@@ -300,7 +318,7 @@ pub(super) fn apply_crypto_to_fiat(
     let routes_built = discovered.len();
     routes
         .retain(|_, route| route.route_kind != "crypto_to_fiat" || route.route_provider.is_some());
-    merge_routes(routes, discovered);
+    merge_routes(query, routes, discovered);
     upsert_asset_status(
         statuses,
         asset.to_string(),

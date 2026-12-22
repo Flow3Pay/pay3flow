@@ -130,6 +130,22 @@ The public website endpoints can change without notice. Keep the adapters
 enabled, monitor `sources[].ok`, and do not treat a search result as a firm
 quote until the platform confirms it.
 
+## Streaming fiat searches
+
+On `/ws/p2p/routes`, a mixed search publishes the first usable P2P or direct
+exchange offers while the other market is still running. A fiat-to-fiat path
+needs a compatible offer on both sides. A single-leg search can use the first
+matching venue. Later snapshots can replace offers, including after a filter
+retry with the same source count.
+
+Replace the displayed window on each `routes_updated`. When several fiat
+routes arrive together, the first update previews the highest-ranked one
+with `routes_exhaustive: false`. The full window follows without a pacing delay.
+`routes_found` still counts candidates before the display limit. Use
+`search_finished` for the final ranking. Enable debug tracing for
+`pay3flow_backend::p2p` to compare `p2p.route_search.first_result` with
+`p2p.route_search.completed` for a search ID.
+
 ## Find one P2P leg
 
 ```text

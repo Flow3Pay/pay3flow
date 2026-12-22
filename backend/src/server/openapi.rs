@@ -1761,7 +1761,7 @@ const OPERATIONS: &[Operation] = &[
         "/ws/p2p/routes",
         "get",
         "P2P routes WebSocket",
-        "WebSocket stream for P2P route updates.",
+        "Send a route query. Cumulative routes_updated snapshots include available P2P or direct exchange results while other markets are pending. A multi-route fiat window starts with a one-route preview. Replace the window on each update and use search_finished for the final ranking. routes_found counts candidates before the display limit.",
         "WebSockets",
         false,
         false,

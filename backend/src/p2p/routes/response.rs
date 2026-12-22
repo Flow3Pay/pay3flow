@@ -9,16 +9,20 @@ pub(in crate::p2p) fn response_snapshot(
     provider_statuses: &HashMap<String, SourceStatus>,
 ) -> P2pRouteSearchResponse {
     let routes_found = routes.len();
-    let mut ranked = routes.values().cloned().collect::<Vec<P2pRoute>>();
-    for route in &mut ranked {
-        route.profitability = profitability_for_route(route, query);
-    }
+    // A dense fiat book may have thousands of combinations. Rank references
+    // and only copy the visible window into each cumulative update.
+    let mut ranked = routes.values().collect::<Vec<_>>();
     sort_routes(&mut ranked);
     truncate_routes_preserving_providers(&mut ranked, query.limit);
-    for (index, route) in ranked.iter_mut().enumerate() {
-        route.rank = index + 1;
-    }
-    let visible_routes = ranked;
+    let visible_routes = ranked
+        .into_iter()
+        .cloned()
+        .enumerate()
+        .map(|(index, mut route)| {
+            route.rank = index + 1;
+            route
+        })
+        .collect();
     let (source, stale) = route_discovery_source(asset_statuses);
     let mut provider_statuses = provider_statuses.values().cloned().collect::<Vec<_>>();
     provider_statuses.sort_by(|left, right| left.source.cmp(&right.source));
@@ -69,8 +73,8 @@ pub(in crate::p2p) fn route_discovery_source(
     }
 }
 
-pub(in crate::p2p) fn truncate_routes_preserving_providers(
-    routes: &mut Vec<P2pRoute>,
+pub(in crate::p2p) fn truncate_routes_preserving_providers<T: std::borrow::Borrow<P2pRoute>>(
+    routes: &mut Vec<T>,
     limit: usize,
 ) {
     if routes.len() <= limit {
@@ -80,7 +84,7 @@ pub(in crate::p2p) fn truncate_routes_preserving_providers(
     let reserved_indices = {
         let provider_count = routes
             .iter()
-            .flat_map(route_provider_names)
+            .flat_map(|route| route_provider_names(route.borrow()))
             .collect::<HashSet<_>>()
             .len();
         if provider_count == 0 {
@@ -93,7 +97,7 @@ pub(in crate::p2p) fn truncate_routes_preserving_providers(
             .iter()
             .enumerate()
             .filter_map(|(index, route)| {
-                let providers = route_provider_names(route);
+                let providers = route_provider_names(route.borrow());
                 if providers.iter().any(|provider| {
                     provider_counts.get(provider).copied().unwrap_or(0) < per_provider
                 }) {
@@ -123,53 +127,6 @@ pub(in crate::p2p) fn truncate_routes_preserving_providers(
     });
 }
 
-fn keep_routes_preserving_providers<'a>(
-    routes: impl Iterator<Item = &'a P2pRoute>,
-    limit: usize,
-) -> HashSet<usize> {
-    let routes = routes.collect::<Vec<_>>();
-    if routes.len() <= limit {
-        return (0..routes.len()).collect();
-    }
-
-    let provider_count = routes
-        .iter()
-        .flat_map(|route| route_provider_names(route))
-        .collect::<HashSet<_>>()
-        .len();
-    if provider_count == 0 {
-        return (0..limit).collect();
-    }
-    let per_provider = (limit / provider_count).clamp(1, 8);
-    let mut provider_counts = HashMap::new();
-    let mut reserved = HashSet::new();
-    for (index, route) in routes.iter().enumerate() {
-        if reserved.len() >= limit {
-            break;
-        }
-        let providers = route_provider_names(route);
-        if providers
-            .iter()
-            .any(|provider| provider_counts.get(provider).copied().unwrap_or(0) < per_provider)
-        {
-            for provider in providers {
-                *provider_counts.entry(provider).or_insert(0) += 1;
-            }
-            reserved.insert(index);
-        }
-    }
-    let mut remaining = limit.saturating_sub(reserved.len());
-    for index in 0..routes.len() {
-        if remaining == 0 {
-            break;
-        }
-        if reserved.insert(index) {
-            remaining -= 1;
-        }
-    }
-    reserved
-}
-
 pub(in crate::p2p) fn route_provider_names(route: &P2pRoute) -> Vec<&str> {
     let mut providers = Vec::new();
     if let Some(provider) = route.route_provider.as_deref() {
@@ -194,8 +151,8 @@ pub(in crate::p2p) fn route_provider_names(route: &P2pRoute) -> Vec<&str> {
     providers
 }
 
-pub(in crate::p2p) fn sort_routes(routes: &mut [P2pRoute]) {
-    routes.sort_by(compare_routes);
+pub(in crate::p2p) fn sort_routes<T: std::borrow::Borrow<P2pRoute>>(routes: &mut [T]) {
+    routes.sort_by(|left, right| compare_routes(left.borrow(), right.borrow()));
 }
 
 fn compare_routes(left: &P2pRoute, right: &P2pRoute) -> Ordering {
@@ -350,21 +307,24 @@ fn profit_bps(profit_minor: i64, source_minor: i64) -> Option<i32> {
 }
 
 pub(in crate::p2p) fn merge_routes(
+    query: &NormalizedRouteQuery,
     routes: &mut HashMap<String, P2pRoute>,
     discovered: Vec<P2pRoute>,
 ) -> usize {
-    let before = routes.len();
+    let mut changes = 0;
     for mut route in discovered {
         let route_id = route_fingerprint(&route);
         route.route_id.clone_from(&route_id);
         match routes.get(&route_id) {
             Some(current) if route_target(current) >= route_target(&route) => {}
             _ => {
+                route.profitability = profitability_for_route(&route, query);
                 routes.insert(route_id, route);
+                changes += 1;
             }
         }
     }
-    routes.len() - before
+    changes
 }
 
 pub(in crate::p2p) fn route_fingerprint(route: &P2pRoute) -> String {

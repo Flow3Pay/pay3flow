@@ -262,7 +262,7 @@ async fn route_socket(state: AppState, mut socket: WebSocket) {
             return;
         }
         crate::provider_profile::observe_search(&state, &response).await;
-        if send_search_response(&mut socket, "routes_updated", response.clone())
+        if send_route_update(&mut socket, response.clone(), true)
             .await
             .is_ok()
         {
@@ -291,8 +291,10 @@ async fn route_socket(state: AppState, mut socket: WebSocket) {
             }
             update = updates_rx.recv() => {
                 let Some(mut response) = update else { break };
-                // Updates are cumulative. Enrich only the newest queued snapshot.
+                // Preserve the first usable result, even if a large batch is
+                // already queued. Coalesce obsolete snapshots after that.
                 for _ in 0..updates_rx.len() {
+                    if last_routes_found == 0 && !response.routes.is_empty() { break; }
                     if let Ok(newer) = updates_rx.try_recv() { response = newer; }
                 }
                 if let Err(error) = enrich_routes(&state, &mut response, Some(request.anonymous_id)).await {
@@ -305,12 +307,13 @@ async fn route_socket(state: AppState, mut socket: WebSocket) {
                     })).await;
                     return;
                 }
+                let first = last_routes_found == 0 && !response.routes.is_empty();
                 last_routes_found = response.routes_found;
                 if state.reputation.update_search(search_id, last_routes_found, "searching").await.is_err() {
                     search_task.abort();
                     return;
                 }
-                if send_search_response(&mut socket, "routes_updated", response).await.is_err() {
+                if send_route_update(&mut socket, response, first).await.is_err() {
                     search_task.abort();
                     let _ = state.reputation.update_search(search_id, last_routes_found, "failed").await;
                     return;
@@ -740,6 +743,32 @@ fn spot_url(venue: &str, symbol: &str, first_asset: &str, second_asset: &str) ->
     }
 }
 
+async fn send_route_update(
+    socket: &mut WebSocket,
+    mut response: P2pRouteSearchResponse,
+    first: bool,
+) -> Result<(), axum::Error> {
+    // A single provider (or cache hit) can fill the whole window. Send a
+    // small first frame without delaying the rest or repeating enrichment.
+    if first {
+        if let Some(preview) = fiat_preview(&mut response) {
+            send_search_response(socket, "routes_updated", preview).await?;
+        }
+    }
+    send_search_response(socket, "routes_updated", response).await
+}
+
+fn fiat_preview(response: &mut P2pRouteSearchResponse) -> Option<P2pRouteSearchResponse> {
+    if response.routes.len() <= 1 || !response.routes[0].route_kind.contains("fiat") {
+        return None;
+    }
+    let remaining = response.routes.split_off(1);
+    let mut preview = response.clone();
+    preview.routes_exhaustive = false;
+    response.routes.extend(remaining);
+    Some(preview)
+}
+
 async fn send_search_response(
     socket: &mut WebSocket,
     event_type: &str,
@@ -996,6 +1025,26 @@ mod tests {
         })).unwrap();
         response.routes[0].provider_input_amount = Some("12.345678".into());
         response
+    }
+
+    #[test]
+    fn first_fiat_frame_previews_the_best_without_mutating_the_full_window() {
+        for kind in ["fiat_to_fiat", "fiat_to_crypto", "crypto_to_fiat"] {
+            let mut response = provider_route_response();
+            response.routes[0].route_kind = kind.into();
+            assert!(super::fiat_preview(&mut response).is_none());
+            let mut second = response.routes[0].clone();
+            second.rank = 2;
+            response.routes.push(second);
+            response.routes_found = 10;
+            let preview = super::fiat_preview(&mut response).unwrap();
+            assert_eq!(preview.routes.len(), 1);
+            assert_eq!(preview.routes[0].rank, 1);
+            assert_eq!(preview.routes_found, 10);
+            assert!(!preview.routes_exhaustive);
+            assert_eq!(response.routes[1].rank, 2);
+            assert!(response.routes_exhaustive);
+        }
     }
 
     #[test]
