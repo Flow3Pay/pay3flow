@@ -387,3 +387,11 @@ Run the opt-in live smoke test:
 cd backend
 cargo test live_amd_to_rub_route_search -- --ignored --nocapture
 ```
+
+## Converter display
+
+A short swap URL keeps compatible sending and receiving banks saved on the
+device. An explicit method in the URL takes priority. Shared guides still
+validate their own methods and networks. The first result appears immediately.
+The converter adds the next visible cards one per animation frame and uses the
+latest ranking when new snapshots arrive.

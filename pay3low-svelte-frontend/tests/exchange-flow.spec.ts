@@ -61,6 +61,18 @@ async function expectPeriodButtonBesidePair(chart: Locator) {
   await expect(chart.locator(".periodButton img")).toHaveCSS("filter", "brightness(0) invert(1)");
 }
 
+test("short swap links retain both selected fiat banks on reload", async ({ page }) => {
+  await mockBackend(page);
+  await openApp(page, "/#/swap/AMD/RUB?from=am-idbank&to=ru-alfabank");
+  await expect(page).toHaveURL(/#\/swap\/AMD\/RUB$/);
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Select sending bank: IDBank" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Select recipient bank: Alfa-Bank" })).toBeVisible();
+  await page.goto("about:blank");
+  await openApp(page, "/#/swap/AMD/RUB?from=am-ameriabank&to=ru-sberbank");
+  await expect(page.getByRole("button", { name: "Select sending bank: Ameriabank" })).toBeVisible();
+});
+
 test("shared fiat and crypto link restores its currencies in a new browser", async ({ page }) => {
   await mockBackend(page);
   await page.goto("/#/swap/USDT/KZT?amount=287.0062069");
@@ -1625,6 +1637,7 @@ test("public P2P route search → open step-by-step instructions", async ({ page
   const routeRenderSamples = await page.evaluate(() =>
     (window as Window & { __routeRenderSamples?: Array<{ count: number; at: number }> }).__routeRenderSamples ?? [],
   );
+  expect(routeRenderSamples.slice(0, 3).map(sample => sample.count)).toEqual([1, 2, 3]);
   expect(routeRenderSamples.at(-1)?.count).toBe(50);
   expect(routeRenderSamples[1].at - routeRenderSamples[0].at).toBeGreaterThanOrEqual(5);
   await expect(page.getByTestId("complete-route").first()).not.toContainText("Used");

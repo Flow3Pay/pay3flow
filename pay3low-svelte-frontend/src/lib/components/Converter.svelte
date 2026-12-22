@@ -83,9 +83,6 @@
   type ProviderSearchMode = "selectable" | "always_on" | "catalog_only";
   type P2pSourceOption = { id: P2pSource; label: string; iconUrl: string; searchable: boolean; searchMode: ProviderSearchMode; feeDescription?: string };
   // Reveal routes a few at a time so live batches glide in instead of jumping.
-  const INITIAL_ROUTE_BATCH_SIZE = 5;
-  const ROUTE_BATCH_SIZE = 4;
-  const ROUTE_BATCH_DELAY_MS = 16;
   // Always search the full action depth; the backend streams results as they
   // land, so a wider search never delays the first routes.
   const MAX_ROUTE_ACTIONS = 8;
@@ -194,9 +191,7 @@
   let marketPricesUpdatedAt = 0;
   let marketUsd: { source: number | null; target: number | null } = { source: null, target: null };
   let initialSearchTimer: number | undefined;
-  let routeRenderTimer: number | undefined;
   let routeRenderFrame: number | undefined;
-  let routeRenderVersion = 0;
   let revealedRouteCount = 0;
   let renderingRoutes = false;
   let initialSearchReady = false;
@@ -305,7 +300,7 @@
     return parseExchangeHash(window.location.hash);
   }
   function sharedMethod(methods: PaymentMethod[], currency: string, role: "sender" | "recipient", currentId: string) {
-    if (currentId.startsWith("any-") || currency === "ANY") return anyMethod(currency);
+    if (currentId === `any-${currency}` || currency === "ANY") return anyMethod(currency);
     const choices = methods.filter((method) => method.kind !== "currency" && method.currency === currency && (method.role === role || method.role === "both"));
     return choices.find((method) => method.id === currentId)
       ?? choices.find((method) => method.kind === "wallet")
@@ -456,11 +451,8 @@
   }
 
   function cancelRouteRendering() {
-    routeRenderVersion += 1;
     renderingRoutes = false;
-    if (routeRenderTimer !== undefined) window.clearTimeout(routeRenderTimer);
     if (routeRenderFrame !== undefined) window.cancelAnimationFrame(routeRenderFrame);
-    routeRenderTimer = undefined;
     routeRenderFrame = undefined;
   }
 
@@ -468,32 +460,19 @@
     routes = nextRoutes;
   }
 
-  function renderRoutesProgressively(nextRoutes: RouteCandidate[]) {
-    cancelRouteRendering();
-    const version = routeRenderVersion;
-    const initialCount = Math.min(Math.max(INITIAL_ROUTE_BATCH_SIZE, revealedRouteCount), nextRoutes.length);
-    displayRoutes(nextRoutes.slice(0, initialCount));
-    revealedRouteCount = initialCount;
-    renderingRoutes = initialCount < nextRoutes.length;
-    if (!renderingRoutes) return;
-
-    const scheduleNextBatch = (callback: () => void) => {
-      routeRenderFrame = window.requestAnimationFrame(() => {
-        routeRenderFrame = undefined;
-        if (version !== routeRenderVersion) return;
-        routeRenderTimer = window.setTimeout(callback, ROUTE_BATCH_DELAY_MS);
-      });
-    };
-    const revealNextBatch = () => {
-      if (version !== routeRenderVersion) return;
-      routeRenderTimer = undefined;
-      const nextCount = Math.min(revealedRouteCount + ROUTE_BATCH_SIZE, nextRoutes.length);
-      displayRoutes(nextRoutes.slice(0, nextCount));
-      revealedRouteCount = nextCount;
-      renderingRoutes = nextCount < nextRoutes.length;
-      if (renderingRoutes) scheduleNextBatch(revealNextBatch);
-    };
-    scheduleNextBatch(revealNextBatch);
+  // Keep the first card immediate. Each frame reads the latest ranking so
+  // frequent WebSocket updates cannot keep restarting the reveal.
+  function renderRoutesProgressively() {
+    revealedRouteCount = Math.min(Math.max(1, revealedRouteCount), referenceRoutes.length);
+    displayRoutes(referenceRoutes.slice(0, revealedRouteCount));
+    renderingRoutes = revealedRouteCount < referenceRoutes.length;
+    if (!renderingRoutes || routeRenderFrame !== undefined) return;
+    routeRenderFrame = window.requestAnimationFrame(() => {
+      routeRenderFrame = undefined;
+      // Stagger the visible rows, then fill the off-screen list in small batches.
+      revealedRouteCount += revealedRouteCount < 8 ? 1 : 4;
+      renderRoutesProgressively();
+    });
   }
 
   function applySearchResponse(response: P2pRouteSearchResponse) {
@@ -550,7 +529,7 @@
     foundVenueIds = [...new Set([...foundVenueIds, ...newlyFoundVenueIds])];
     foundVenues = foundVenueOptions();
     routesFound = nextRoutes.length;
-    renderRoutesProgressively(nextRoutes);
+    renderRoutesProgressively();
     const bestRoute = nextRoutes.find((route) => route.is_current_best) ?? nextRoutes[0] ?? null;
     const targetQuoteRoute = amountSide === "target" && targetQuoteRouteKey
       ? nextRoutes.find((route) => routeFamilyKey(route) === targetQuoteRouteKey) ?? null
@@ -935,8 +914,9 @@
     window.scrollTo({ top: 0 });
   }
   function restoreShared(shared: NonNullable<ReturnType<typeof readSharedExchange>>) {
-    const from = sharedMethod(paymentMethods, shared.sourceCurrency, "sender", shared.params.get("from") ?? "");
-    const to = sharedMethod(paymentMethods, shared.targetCurrency, "recipient", shared.params.get("to") ?? "");
+    // Short swap links intentionally omit banks. A shared guide must stand on its own.
+    const from = sharedMethod(paymentMethods, shared.sourceCurrency, "sender", shared.params.get("from") ?? (shared.guide ? "" : sourceMethodId));
+    const to = sharedMethod(paymentMethods, shared.targetCurrency, "recipient", shared.params.get("to") ?? (shared.guide ? "" : targetMethodId));
     guideUnavailable = !shared.amount || !from || !to || Boolean(shared.params.get("from") && shared.params.get("from") !== from?.id) || Boolean(shared.params.get("to") && shared.params.get("to") !== to?.id);
     for (const [method, key] of [[from, "fromNetwork"], [to, "toNetwork"]] as const) {
       const networkId = shared.params.get(key);
@@ -944,8 +924,8 @@
     }
     amountSide = "source"; targetAmount = "0"; targetAmountNeedsRate = false; targetProbeAmount = null; targetRefinementAttempts = 0; targetQuoteRouteKey = null;
     amount = shared.amount ?? "0";
-    sourceMethodId = sharedMethod(paymentMethods, shared.sourceCurrency, "sender", shared.params.get("from") ?? "")?.id ?? sourceMethodId;
-    targetMethodId = sharedMethod(paymentMethods, shared.targetCurrency, "recipient", shared.params.get("to") ?? "")?.id ?? targetMethodId;
+    sourceMethodId = from?.id ?? sourceMethodId;
+    targetMethodId = to?.id ?? targetMethodId;
     // A plain swap hash omits networks; retain the saved selections on reload.
     sourceNetworkId = shared.params.get("fromNetwork") ?? sourceNetworkId;
     targetNetworkId = shared.params.get("toNetwork") ?? targetNetworkId;
