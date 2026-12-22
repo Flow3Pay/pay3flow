@@ -395,3 +395,9 @@ device. An explicit method in the URL takes priority. Shared guides still
 validate their own methods and networks. The first result appears immediately.
 The converter adds the next visible cards one per animation frame and uses the
 latest ranking when new snapshots arrive.
+
+For instructions, an offer’s market and source determine the exchange scene.
+P2P listings without a dedicated advertiser profile show the venue, ad ID,
+advertised terms and payment checks for the selected direction. Spot and P2P
+steps follow the route order. The illustrations describe what to verify and
+do not confirm that an order was filled or a payment arrived.

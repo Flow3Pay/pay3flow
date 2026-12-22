@@ -313,6 +313,7 @@ export interface P2pAdvertiser {
 }
 
 export interface P2pOffer {
+  market?: "p2p" | "direct_exchange";
   source: string;
   ad_id: string;
   fiat: string;

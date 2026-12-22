@@ -918,7 +918,7 @@ async function mockBackend(page: Page, options: { includeGeorgia?: boolean; incl
           { slug: "symbiosis", name: "Symbiosis Buy", side: "buy", source_url: "https://api.symbiosis.finance", currencies: [], banks: [], searchable: true, search_mode: "selectable" },
         );
       }
-      if (options.guideVenue && options.guideVenue !== "cifra-broker") providers.push({ slug: options.guideVenue, name: ({ "bitcoin-center": "Bitcoin Center", "cow-swap": "CoW Swap", bestchange: "BestChange", symbiosis: "Symbiosis", dzengi: "Dzengi", bncex: "bncex", binance: "Binance", bybit: "Bybit", mexc: "MEXC", bitget: "Bitget", gate: "Gate.io", whitebird: "Whitebird" } as Record<string, string>)[options.guideVenue], side: "sell", source_url: "https://example.com/", currencies: ["AMD", "RUB"], banks: [], searchable: true });
+      if (options.guideVenue && options.guideVenue !== "cifra-broker") providers.push({ slug: options.guideVenue, name: ({ "bitcoin-center": "Bitcoin Center", "cow-swap": "CoW Swap", bestchange: "BestChange", symbiosis: "Symbiosis", dzengi: "Dzengi", bncex: "bncex", binance: "Binance", bybit: "Bybit", mexc: "MEXC", okx: "OKX", bitget: "Bitget", gate: "Gate.io", whitebird: "Whitebird" } as Record<string, string>)[options.guideVenue], side: "sell", source_url: "https://example.com/", currencies: ["AMD", "RUB"], banks: [], searchable: true });
       if (options.spotGuidance) for (const provider of providers) {
         if (["binance", "bybit", "mexc", "bitget", "whitebird"].includes(String(provider.slug))) provider.guidance = { description: "P2P only", steps: ["Open the P2P advertiser profile."], links: [{ label: "Open P2P", url: "https://p2p.binance.com" }] };
       }
@@ -961,6 +961,22 @@ async function mockBackend(page: Page, options: { includeGeorgia?: boolean; incl
         source_url: `https://example.com/${adId}`,
         advertiser_profile_url: source === "bybit" ? `https://www.bybit.com/en/p2p/profile/masked-${adId}/${asset}/${fiat}/item` : source === "bestchange" ? "https://www.bestchange.pro/changerbiz-exchanger.html#pay3flow-id=125" : source === "binance" && options.guideVenue ? "https://c2c.binance.com/ru/advertiserDetail?advertiserNo=s6b4151aab3223e9a87d491ca4256411b" : source === "mexc" ? "https://www.mexc.com/buy-crypto/merchant/af2545ef4b6c470ebd516aa794bb7a03" : options.reviews ? `https://c2c.binance.com/en/advertiserDetail?advertiserNo=${adId}` : null,
       });
+      if (options.guideVenue === "okx" && url.searchParams.get("source_fiat") === "BTC" && url.searchParams.get("target_fiat") === "RUB") {
+        const exit = offer("okx", "spot-exit", "RUB", "USDT");
+        exit.advertiser.user_type = "service";
+        return json({
+          search_id: "00000000-0000-4000-8000-000000000109", routes_found: 1, searched_at: "2026-10-10T12:00:00Z",
+          source_fiat: "BTC", target_fiat: "RUB", source_amount: "0.01", assets_searched: ["USDT"], can_exchange_to_target: true,
+          routes: [{
+            route_id: "spot-p2p", rank: 1, route_kind: "crypto_to_fiat", asset: "USDT", source_network: "bitcoin",
+            source_fiat: "BTC", target_fiat: "RUB", source_amount: "0.01", acquired_asset_amount: "999", target_amount: "79920",
+            same_venue: true, requires_asset_transfer: false, transfer_fee_included: false, payment_methods_verified: true,
+            route_path: ["BTC@bitcoin", "USDT", "RUB"], warnings: [],
+            market_path: { venue: "okx", source_pair: "BTCUSDT", target_pair: "BTCUSDT", source_rate: "100000", target_rate: "1", intermediary_amount: "999" },
+            exit_offer: { ...exit, market: "p2p", price: "80", payment_methods: ["Alfa-Bank"] },
+          }],
+        });
+      }
       if (options.cifra && url.searchParams.get("source_fiat") === "USD") {
         return json({ search_id: "00000000-0000-4000-8000-000000000103", routes_found: 1, searched_at: "2026-10-10T12:00:00Z", source_fiat: "USD", target_fiat: "RUB", source_amount: "100000.00", assets_searched: ["USDT"], can_exchange_to_target: true, routes: [{
           route_id: "cifra-usd-rub", rank: 1, asset: "USDT", entry_network: "tron", source_fiat: "USD", source_amount: "100000.00", acquired_asset_amount: "99000.00", target_fiat: "RUB", target_amount: "7000000.00", effective_rate: "70.00", same_venue: true, requires_asset_transfer: false, transfer_fee_included: false, route_kind: "fiat_to_fiat", payment_methods_verified: false,
@@ -1584,9 +1600,10 @@ test("public P2P route search → open step-by-step instructions", async ({ page
   await expect(page.getByRole("button", { name: "Select sending bank: Ameriabank" })).toBeVisible();
 
   await page.getByRole("button", { name: "Route refresh settings" }).click();
-  const refreshSettings = page.getByRole("dialog", { name: "Refresh settings" });
-  if ((page.viewportSize()?.width ?? 0) > 640) await expect(refreshSettings).toHaveCSS("width", "310px");
+  const refreshSettings = page.getByRole("dialog", { name: "Settings" });
+  if ((page.viewportSize()?.width ?? 0) > 640) await expect(refreshSettings).toHaveCSS("width", "480px");
   await refreshSettings.getByRole("button", { name: "5m" }).click();
+  await refreshSettings.getByRole("button", { name: "Close settings" }).click();
   await expect.poll(() => page.evaluate(() => localStorage.getItem("pay3flow.exchange.refresh-seconds"))).toBe("300");
 
   await page.getByRole("button", { name: "Select sending bank: Ameriabank" }).click();
@@ -2198,7 +2215,7 @@ test("reordered progressive snapshots do not restart card rendering at 100", asy
         ad_id: adId,
         fiat: "AMD",
         asset: "USDT",
-        network: source === "bitcoin-center" ? "solana" : source === "bncex" ? "tron" : null,
+        network: null,
         price: "1",
         available_asset: "1000000",
         min_fiat: "1000",
@@ -2264,7 +2281,7 @@ test("reordered progressive snapshots do not restart card rendering at 100", asy
 
   await openApp(page);
   await page.getByLabel("Amount to send").fill("100000");
-  await page.getByTestId("start-search").click();
+  // The amount change starts the WebSocket search automatically.
   await expect.poll(() => Boolean(sendFirstSnapshot)).toBe(true);
 
   sendFirstSnapshot?.();
@@ -2279,6 +2296,7 @@ test("reordered progressive snapshots do not restart card rendering at 100", asy
   });
 
   sendReorderedSnapshot?.();
+  await expect(page.getByTestId("complete-route").first()).toContainText("20400 RUB");
   await expect(page.getByTestId("complete-route")).toHaveCount(50);
   await expect(page.getByText("50 top routes found")).toBeVisible();
   const counts = await page.evaluate(() =>
@@ -3488,6 +3506,43 @@ test("P2P instructions restore written advertiser reviews", async ({ page }) => 
   for (const section of await reviews.all()) await expect(section).toContainText("Written feedback for");
   await expect.poll(() => new Set(profiles).size).toBe(2);
 });
+
+test("Spot sale precedes the P2P exit on OKX even for a service advertiser", async ({ page }) => {
+  await mockBackend(page, { guideVenue: "okx" });
+  await openApp(page, "/#/swap/BTC/RUB?amount=0.01&from=global-btc&fromNetwork=bitcoin&to=ru-alfabank");
+  await page.getByTestId("complete-route").first().locator(".routeAmount").click();
+  const guide = page.getByTestId("route-guide");
+  await startWalkthrough(guide);
+  await expect(guide.getByTestId("instruction-step")).toHaveCount(2);
+  await expect(guide.getByTestId("spot-terminal")).toHaveAttribute("data-order-side", "sell");
+  await expect(guide.getByTestId("spot-market-link")).toHaveAttribute("href", "https://www.okx.com/trade-spot/btc-usdt");
+  await guide.getByTestId("confirm-instruction-step").click();
+  await expect(guide.getByTestId("p2p-offer-card")).toContainText("spot-exit");
+  await expect(guide.getByTestId("p2p-offer-card")).toHaveAttribute("data-side", "sell");
+});
+
+for (const venue of ["okx", "bitget"]) {
+  test(`${venue} P2P guide animates the actual buy and sell ads`, async ({ page }) => {
+    await mockBackend(page, { guideVenue: venue });
+    await openApp(page, "/#/swap/AMD/RUB?amount=100000&from=am-idbank&to=ru-alfabank");
+    await page.getByTestId("complete-route").first().locator(".routeAmount").click();
+    const guide = page.getByTestId("route-guide");
+    await startWalkthrough(guide);
+    const card = guide.getByTestId("p2p-offer-card");
+    await guide.getByTestId("instruction-step").first().click();
+    await expect(card).toHaveAttribute("data-venue", venue);
+    await expect(card).toHaveAttribute("data-side", "buy");
+    await expect(card).toContainText("entry-1");
+    await guide.getByRole("button", { name: "Next scene", exact: true }).click();
+    await expect(card).toHaveAttribute("data-frame", "1");
+    await guide.getByTestId("confirm-instruction-step").click();
+    await expect(card).toHaveAttribute("data-side", "sell");
+    await expect(card).toContainText("exit-1");
+    await guide.getByRole("button", { name: "Next scene", exact: true }).click();
+    await guide.getByRole("button", { name: "Next scene", exact: true }).click();
+    await expect(card).toContainText("Check in your bank");
+  });
+}
 
 test("animated guide has inline actions, scene controls and fresh progress on every opening", async ({ page }, testInfo) => {
   await page.addInitScript(() => {

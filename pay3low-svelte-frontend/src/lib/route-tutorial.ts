@@ -69,7 +69,7 @@ export function buildRouteTutorial(route: RouteCandidate, names: Record<string, 
     const key = data.provider.toLowerCase();
     const spotGuide = data.kind === "swap" && data.pair ? spotGuideLinks[key] : undefined;
     const spotFrames = data.kind === "swap" && data.pair ? buildSpotFrames(data, copy) : null;
-    const frames = spotFrames ?? (data.kind === "transfer" ? data.frames
+    const frames = spotFrames ?? (data.kind === "transfer" || (data.offer && !data.direct) ? data.frames
       : key === "pay3flow-otc" ? buildOtcFrames(data, copy)
       : key === "cifra-broker" ? buildCifraFrames(data, copy)
       : key === "bestchange" ? buildBestchangeFrames(data.from, data.to, copy)
@@ -167,8 +167,8 @@ export function buildRouteTutorial(route: RouteCandidate, names: Record<string, 
 
   const addOffer = (side: "entry" | "exit", offer: P2pOffer) => {
     const buying = side === "entry" ? !crypto : crypto;
-    const provider = route.legs.find((leg) => leg.kind === side)?.provider ?? offer.source, name = venue(provider);
-    const direct = offer.advertiser.user_type === "service" || offer.source.toLowerCase() === "whitebird";
+    const provider = offer.source.trim().toLowerCase(), name = venue(provider);
+    const direct = offer.market ? offer.market === "direct_exchange" : offer.advertiser.user_type === "service" || provider === "whitebird";
     const directFiat = route.route_kind === "fiat_to_fiat" && side === "entry" && direct && !route.exit_offer_snapshot && !route.route_provider;
     const from = side === "entry" ? route.source_currency : crypto ? route.bridge_currency ?? route.entry_asset : offer.asset;
     const to = directFiat ? route.target_currency ?? offer.fiat : side === "entry" ? crypto ? route.bridge_currency ?? route.entry_asset : offer.asset : route.target_currency ?? offer.fiat;

@@ -467,12 +467,16 @@
     displayRoutes(referenceRoutes.slice(0, revealedRouteCount));
     renderingRoutes = revealedRouteCount < referenceRoutes.length;
     if (!renderingRoutes || routeRenderFrame !== undefined) return;
-    routeRenderFrame = window.requestAnimationFrame(() => {
+    const revealNext = () => {
       routeRenderFrame = undefined;
       // Stagger the visible rows, then fill the off-screen list in small batches.
       revealedRouteCount += revealedRouteCount < 8 ? 1 : 4;
       renderRoutesProgressively();
-    });
+    };
+    // A snapshot can arrive just before paint. Give the first card a frame of its own.
+    routeRenderFrame = window.requestAnimationFrame(revealedRouteCount === 1
+      ? () => { routeRenderFrame = window.requestAnimationFrame(revealNext); }
+      : revealNext);
   }
 
   function applySearchResponse(response: P2pRouteSearchResponse) {
