@@ -316,8 +316,11 @@ pub(super) fn apply_crypto_to_fiat(
     let mut discovered = Vec::new();
     compose_crypto_to_fiat_routes(&mut discovered, query, asset, &offers);
     let routes_built = discovered.len();
-    routes
-        .retain(|_, route| route.route_kind != "crypto_to_fiat" || route.route_provider.is_some());
+    routes.retain(|_, route| {
+        route.route_kind != "crypto_to_fiat"
+            || route.route_provider.is_some()
+            || route.market_path.is_some()
+    });
     merge_routes(query, routes, discovered);
     upsert_asset_status(
         statuses,

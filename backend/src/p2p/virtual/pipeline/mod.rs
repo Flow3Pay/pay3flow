@@ -90,14 +90,6 @@ impl P2pSearchService {
                         &query,
                         batch_sender.clone(),
                     )));
-                    // A spot conversion needs a P2P or exchange-office entry leg.
-                    if query.includes_spot() && query.includes_p2p() {
-                        producers.push(Box::pin(fiat_spot::produce_fiat_spot_routes(
-                            self,
-                            &query,
-                            batch_sender.clone(),
-                        )));
-                    }
                 }
                 (true, false) => producers.push(Box::pin(fiat::produce_crypto_to_fiat(
                     self,
@@ -105,6 +97,20 @@ impl P2pSearchService {
                     batch_sender.clone(),
                 ))),
                 (true, true) => {}
+            }
+            if source_is_crypto != target_is_crypto && query.includes_spot() && query.includes_p2p()
+            {
+                let side = if source_is_crypto {
+                    P2pSide::SellCrypto
+                } else {
+                    P2pSide::BuyCrypto
+                };
+                producers.push(Box::pin(fiat_spot::produce_fiat_spot_routes(
+                    self,
+                    &query,
+                    side,
+                    batch_sender.clone(),
+                )));
             }
         }
         if query.includes_spot() && source_is_crypto && target_is_crypto {

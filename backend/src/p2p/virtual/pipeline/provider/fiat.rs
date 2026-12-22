@@ -67,14 +67,9 @@ impl P2pSearchService {
                     .collect(),
                 query.max_price_deviation_bps,
             );
+            let exit_offers = Arc::<[P2pOffer]>::from(exit_offers);
             for intermediary in &intermediaries {
-            let exit_offers = exit_offers
-                .iter()
-                .filter(|offer| offer_matches_network(offer, intermediary.location.as_deref()))
-                .take(MAX_PROVIDER_OFFERS_PER_LEG)
-                .cloned()
-                .collect::<Vec<_>>();
-            if exit_offers.is_empty() {
+            if !exit_offers.iter().any(|offer| offer_matches_network(offer, intermediary.location.as_deref())) {
                 continue;
             }
             for source in &source_assets {
@@ -112,19 +107,11 @@ impl P2pSearchService {
                         let source_currency = source_currency.clone();
                         let target_currency = target_currency.clone();
                         let target_payment_method = target_payment_method.clone();
-                        let exit_offers = exit_offers.clone();
-                        exit_offers.iter().filter_map(move |offer| {
-                            let price = positive_number(&offer.price)?;
-                            let output = quote.output.value.parse::<f64>().ok()?;
-                            let target_amount = output * price;
-                            if !output.is_finite()
-                                || output <= 0.0
-                                || !covers_target(offer, target_amount)
-                                || positive_number(&offer.available_asset)
-                                    .is_none_or(|available| available < output)
-                            {
-                                return None;
-                            }
+                        let Some(output) = positive_number(&quote.output.value) else {
+                            return Vec::new();
+                        };
+                        eligible_exits(&exit_offers, quote.to.location.as_deref(), output)
+                            .into_iter().map(move |(offer, target_amount)| {
                             let payment_methods_verified = target_payment_method
                                 .as_deref()
                                 .is_none_or(|method| {
@@ -139,7 +126,7 @@ impl P2pSearchService {
                                 warnings.push(format!("Quoted exchanger: {description}."));
                             }
                             let route_quote = quote.clone();
-                            Some(P2pRoute {
+                            P2pRoute {
                                 route_id: String::new(),
                                 rank: 0,
                                 asset: route_quote.from.symbol.clone(),
@@ -190,7 +177,7 @@ impl P2pSearchService {
                                 reputation: None,
                                 feedback: None,
                                 service_links: Vec::new(),
-                            })
+                            }
                         })
                         .collect::<Vec<_>>()
                         })
@@ -283,7 +270,7 @@ impl P2pSearchService {
                     entries.insert(symbol, offers);
                 }
                 P2pSide::SellCrypto => {
-                    exits.insert(symbol, offers);
+                    exits.insert(symbol, Arc::<[P2pOffer]>::from(offers));
                 }
             }
         }
@@ -329,22 +316,15 @@ impl P2pSearchService {
                 let Some(exit_offers) = exits.get(&to.symbol) else {
                     continue;
                 };
-                let exit_offers = diverse_provider_offers(exit_offers, to.location.as_deref());
-                if exit_offers.is_empty() {
+                if !exit_offers
+                    .iter()
+                    .any(|offer| offer_matches_network(offer, to.location.as_deref()))
+                {
                     continue;
                 }
-                let exit_offers = Arc::<[P2pOffer]>::from(exit_offers);
-                for entry_offer in diverse_provider_offers(entry_offers, from.location.as_deref()) {
-                    let Some(price) = positive_number(&entry_offer.price) else {
-                        continue;
-                    };
-                    let acquired = query.source_amount / price;
-                    if !covers_target(&entry_offer, query.source_amount)
-                        || positive_number(&entry_offer.available_asset)
-                            .is_none_or(|available| available < acquired)
-                    {
-                        continue;
-                    }
+                for (entry_offer, acquired) in diverse_provider_offers(entry_offers, |offer| {
+                    purchase_amount(offer, from.location.as_deref(), query.source_amount)
+                }) {
                     let Ok(amount) = Amount::from_f64(acquired, from.clone()) else {
                         continue;
                     };
@@ -353,7 +333,7 @@ impl P2pSearchService {
                         from: from.clone(),
                         to: to.clone(),
                         amount,
-                        entry_offer,
+                        entry_offer: entry_offer.clone(),
                         exit_offers: exit_offers.clone(),
                     });
                 }
@@ -528,15 +508,42 @@ impl P2pSearchService {
     }
 }
 
+pub(super) fn purchase_amount(offer: &P2pOffer, network: Option<&str>, fiat: f64) -> Option<f64> {
+    let acquired = fiat / positive_number(&offer.price)?;
+    (offer_matches_network(offer, network)
+        && covers_target(offer, fiat)
+        && positive_number(&offer.available_asset)? >= acquired)
+        .then_some(acquired)
+}
+
+fn eligible_exits<'a>(
+    offers: &'a [P2pOffer],
+    network: Option<&str>,
+    output: f64,
+) -> Vec<(&'a P2pOffer, f64)> {
+    diverse_provider_offers(offers, |offer| {
+        let fiat = output * positive_number(&offer.price)?;
+        (offer_matches_network(offer, network)
+            && fiat.is_finite()
+            && covers_target(offer, fiat)
+            && positive_number(&offer.available_asset)? >= output)
+            .then_some(fiat)
+    })
+}
+
+// Limits apply to fillable ads. An exit can only be evaluated once its quote arrives.
 // Reserve an offer per venue before filling the remaining quote slots by price.
-fn diverse_provider_offers(offers: &[P2pOffer], network: Option<&str>) -> Vec<P2pOffer> {
+fn diverse_provider_offers(
+    offers: &[P2pOffer],
+    fill: impl Fn(&P2pOffer) -> Option<f64>,
+) -> Vec<(&P2pOffer, f64)> {
     let matching = offers
         .iter()
-        .filter(|offer| offer_matches_network(offer, network))
+        .filter_map(|offer| Some((offer, fill(offer)?)))
         .collect::<Vec<_>>();
     let mut selected = Vec::new();
     let mut venues = std::collections::HashSet::new();
-    for (index, offer) in matching.iter().enumerate() {
+    for (index, (offer, _)) in matching.iter().enumerate() {
         if venues.insert(offer.source.as_str()) {
             selected.push(index);
         }
@@ -550,10 +557,7 @@ fn diverse_provider_offers(offers: &[P2pOffer], network: Option<&str>) -> Vec<P2
             selected.push(index);
         }
     }
-    selected
-        .into_iter()
-        .map(|index| matching[index].clone())
-        .collect()
+    selected.into_iter().map(|index| matching[index]).collect()
 }
 
 type FiatProviderQuote = (String, PublicRouteQuote, P2pOffer, Arc<[P2pOffer]>);
@@ -571,17 +575,9 @@ fn compose_fiat_provider_quotes(
             continue;
         }
         let mut batch = Vec::new();
-        for exit in exit_offers.iter() {
-            let Some(exit_price) = positive_number(&exit.price) else {
-                continue;
-            };
-            let target_amount = output_asset * exit_price;
-            if !covers_target(exit, target_amount)
-                || positive_number(&exit.available_asset)
-                    .is_none_or(|available| available < output_asset)
-            {
-                continue;
-            }
+        for (exit, target_amount) in
+            eligible_exits(&exit_offers, quote.to.location.as_deref(), output_asset)
+        {
             let route_quote = quote.clone();
             let mut warnings = vec![
                 "Recent fiat entry/exit offers plus a live dry provider quote; refresh each step before execution.".into(),

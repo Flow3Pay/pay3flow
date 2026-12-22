@@ -16,7 +16,7 @@ impl P2pSource for UsdtEntry {
             // Direct-asset discovery finishes after the Spot route and must not erase it.
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        if query.asset != "USDT" || query.fiat != "UAH" || query.side != P2pSide::BuyCrypto {
+        if query.asset != "USDT" || query.fiat != "UAH" {
             return Ok(Vec::new());
         }
         let mut entry = offer("bybit", query.side, "40", "100", "100000");
@@ -138,5 +138,38 @@ async fn fiat_spot_routes_honor_modes_sources_intermediaries_bank_and_available_
         } else {
             assert_eq!(result.routes_found, 0, "case: {case}");
         }
+    }
+}
+
+#[tokio::test]
+async fn sui_to_uah_sells_the_post_fee_spot_fill_within_listing_limits() {
+    for (amount, available, count) in [(100.0, "190", 1), (100.0, "189", 0), (1.0, "190", 0)] {
+        let service = P2pSearchService::with_sources(
+            vec![Arc::new(UsdtEntry { available })],
+            Duration::from_secs(1),
+        )
+        .with_market_sources(vec![Arc::new(SuiMarket)])
+        .with_route_providers(vec![Arc::new(SuiMarket)]);
+        let mut request = request();
+        request.source_amount = amount;
+        std::mem::swap(&mut request.source_fiat, &mut request.target_fiat);
+        std::mem::swap(&mut request.source_network, &mut request.target_network);
+        request.target_payment_method = request.source_payment_method.take();
+        let response = service.search_routes(request).await.unwrap();
+        assert_eq!(response.routes_found, count);
+        if count == 0 {
+            continue;
+        }
+        let route = &response.routes[0];
+        assert_eq!(route.route_kind, "crypto_to_fiat");
+        assert_eq!(route.route_path, ["SUI@sui", "USDT", "UAH"]);
+        assert_eq!(route.acquired_asset_amount.parse::<f64>().unwrap(), 189.81);
+        assert_eq!(route.target_amount, "7592.40");
+        assert_eq!(route.market_path.as_ref().unwrap().source_pair, "SUIUSDT");
+        assert!(route.entry_offer.is_none());
+        assert_eq!(route.exit_offer.as_ref().unwrap().side, P2pSide::SellCrypto);
+        assert!(
+            route.same_venue && !route.requires_asset_transfer && route.payment_methods_verified
+        );
     }
 }

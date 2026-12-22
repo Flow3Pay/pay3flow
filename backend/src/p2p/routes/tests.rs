@@ -3410,6 +3410,64 @@ async fn regression_intermediate_budget_retains_symbols_after_many_networks() {
     );
 }
 
+struct CrowdedBalanceSource;
+
+#[async_trait]
+impl P2pSource for CrowdedBalanceSource {
+    fn name(&self) -> &str {
+        "bncex"
+    }
+
+    async fn search(&self, request: &P2pSearchQuery) -> Result<Vec<P2pOffer>> {
+        let mut offers = NetworkFiatSource.search(request).await?;
+        if let Some(valid) = offers.first().cloned() {
+            for index in 0..=MAX_PROVIDER_OFFERS_PER_LEG {
+                let mut small = valid.clone();
+                small.ad_id = format!("small-{index}");
+                small.available_asset = "0.01".into();
+                small.price = if request.side == P2pSide::BuyCrypto {
+                    "399"
+                } else {
+                    "401"
+                }
+                .into();
+                offers.push(small);
+            }
+        }
+        Ok(offers)
+    }
+}
+
+#[tokio::test]
+async fn insufficient_balances_do_not_use_up_provider_offer_slots() {
+    let service = P2pSearchService::with_sources(
+        vec![Arc::new(CrowdedBalanceSource)],
+        Duration::from_secs(1),
+    )
+    .with_route_providers(vec![Arc::new(NamedFiatSwapProvider("symbiosis"))]);
+    let mut query = query(true);
+    query.assets = vec!["USDT".into(), "USDC".into()];
+    query.assets_explicit = true;
+    let (routes, _) = service.search_fiat_provider_routes(&query, None).await;
+    assert_eq!(routes[0].target_amount, "98000.00");
+
+    let mut buy = query.clone();
+    buy.target_currency = "USDC".into();
+    buy.target_network = Some("solana".into());
+    let routes = service
+        .search_fiat_to_crypto_provider_routes(&buy, None)
+        .await;
+    assert_eq!(routes[0].target_amount.parse::<f64>().unwrap(), 245.0);
+
+    query.source_currency = "USDT".into();
+    query.source_network = Some("tron".into());
+    query.source_amount = 250.0;
+    let routes = service
+        .search_crypto_to_fiat_provider_routes(&query, None)
+        .await;
+    assert_eq!(routes[0].target_amount, "98000.00");
+}
+
 struct CrowdedNetworkSource;
 
 #[async_trait]

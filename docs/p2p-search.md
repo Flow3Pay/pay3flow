@@ -344,6 +344,22 @@ Symbiosis execution additionally requires audited
 `chain_id=MetaRouter,MetaRouterGateway[,OnchainGateway]` form; returned calldata and approval
 spenders are rejected when they do not match.
 
+## Combining fiat legs
+
+A direct cash quote and a composed route can stream independently within the
+same provider search budget. For all three fiat directions the per-leg ad cap
+applies after matching the network, available balance and fiat limits. The
+exit uses the quoted crypto output. This lets a lower-ranked listing fill an
+order when better advertised prices are available only for small amounts.
+
+With both P2P and Spot enabled a venue can contribute a P2P buy followed by a
+Spot trade, or a Spot trade followed by a P2P sale. The latter uses the bid
+(or inverse ask) and deducts the estimated 0.1% Spot fee before matching the
+exit ad. For example, selling 100 SUI at 1.9 USDT leaves 189.81 USDT for the
+P2P sale. The response includes a `market_path` and an `exit_offer` in this
+case. Confirm the network, actual fill, fees and bank availability on the
+venue. These are indicative quotes.
+
 ## Configuration
 
 The backend search settings are TOML keys in [`config.toml`](../config.toml):

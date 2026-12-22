@@ -641,6 +641,7 @@ fn route_links(
         let first_target = route
             .bridge_currency
             .as_deref()
+            .or_else(|| route.exit_offer.as_ref().map(|offer| offer.asset.as_str()))
             .unwrap_or(&route.target_fiat);
         if let Some(url) = spot_url(
             &market.venue,

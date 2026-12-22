@@ -412,6 +412,8 @@
         : route.market_path
           ? entryOffer
             ? [{ kind: "entry" as const, from: route.source_fiat, to: entryOffer.asset, provider: entryOffer.source, status: "found" as const }, { kind: "exit" as const, from: entryOffer.asset, to: route.target_fiat, provider: route.market_path.venue, status: "found" as const }]
+            : exitOffer
+            ? [{ kind: "entry" as const, from: route.source_fiat, to: exitOffer.asset, provider: route.market_path.venue, status: "found" as const }, { kind: "exit" as const, from: exitOffer.asset, to: route.target_fiat, provider: exitOffer.source, status: "found" as const }]
             : [{ kind: "entry" as const, from: route.source_fiat, to: route.bridge_currency ?? route.target_fiat, provider: route.market_path.venue, status: "found" as const }, ...(route.bridge_currency ? [{ kind: "exit" as const, from: route.bridge_currency, to: route.target_fiat, provider: route.market_path.venue, status: "found" as const }] : [])]
           : [...(entryOffer ? [{ kind: "entry" as const, from: route.source_fiat, to: route.bridge_currency ?? route.asset, provider: entryOffer.source, status: "found" as const }] : []), ...(exitOffer ? [{ kind: "exit" as const, from: route.bridge_currency ?? route.asset, to: route.target_fiat, provider: exitOffer.source, status: "found" as const }] : [])];
       const fallbackRouteId = route.market_path

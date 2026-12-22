@@ -61,25 +61,16 @@ impl P2pSearchService {
                 continue;
             };
             for intermediary in &intermediaries {
-                for offer in entry
+                for (offer, acquired) in entry
                     .offers
                     .iter()
                     .filter(|offer| query.accepts_offer(offer))
-                    .filter(|offer| offer_matches_network(offer, intermediary.location.as_deref()))
+                    .filter_map(|offer| {
+                        let amount = fiat::purchase_amount(offer, intermediary.location.as_deref(), query.source_amount)?;
+                        Some((offer, amount))
+                    })
                     .take(MAX_PROVIDER_OFFERS_PER_LEG)
                 {
-                    if !offer_matches_network(offer, intermediary.location.as_deref()) {
-                        continue;
-                    }
-                    let Some(price) = positive_number(&offer.price) else {
-                        continue;
-                    };
-                    let acquired = query.source_amount / price;
-                    if positive_number(&offer.available_asset)
-                        .is_none_or(|available| available < acquired)
-                    {
-                        continue;
-                    }
                     for target in &target_assets {
                         if intermediary == target {
                             continue;
