@@ -390,6 +390,8 @@ impl P2pSource for DeclarativeP2pSource {
             request_templates.into_iter().map(Some).collect()
         };
         let mut offers = Vec::new();
+        let mut first_error = None;
+        let mut skipped = 0;
         let wanted = self
             .config
             .max_results
@@ -439,17 +441,38 @@ impl P2pSource for DeclarativeP2pSource {
                 let (limit, response) = result?;
                 let items = response_items(&response, operation.items_pointer.as_deref())?;
                 let count = items.len();
-                offers.extend(
-                    items
-                        .into_iter()
-                        .take(wanted.saturating_sub(offers.len() - template_start))
-                        .map(|item| self.into_offer(item, query, mapping))
-                        .collect::<Result<Vec<_>>>()?,
-                );
+                // Rapira can mix null quantities with usable ads on the same page.
+                // Count only successfully mapped offers against the result limit.
+                for item in items {
+                    if offers.len() - template_start >= wanted {
+                        break;
+                    }
+                    match self.into_offer(item, query, mapping) {
+                        Ok(offer) => offers.push(offer),
+                        // Direct exchanger snapshots must be complete before caching.
+                        Err(error) if self.config.market == P2pAdapterMarket::DirectExchange => {
+                            return Err(error);
+                        }
+                        Err(error) => {
+                            first_error.get_or_insert(error);
+                            skipped += 1;
+                        }
+                    }
+                }
                 if offers.len() - template_start >= wanted || count < limit {
                     break;
                 }
             }
+        }
+        if let Some(error) = first_error {
+            // A broken mapping must still surface as a source failure.
+            if offers.is_empty() {
+                return Err(error);
+            }
+            tracing::debug!(
+                source = %self.slug, asset = %query.asset, fiat = %query.fiat, side = ?query.side,
+                skipped, accepted = offers.len(), %error, "p2p.offers.skipped_invalid"
+            );
         }
         Ok(offers)
     }
@@ -1260,6 +1283,84 @@ mod tests {
             peak.load(Ordering::SeqCst) > 1,
             "pages were fetched serially"
         );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn rapira_usdt_to_rub_keeps_valid_ads_when_quantity_is_null() {
+        use crate::p2p::P2pSearchService;
+        use std::sync::Arc;
+
+        let document: toml::Value =
+            toml::from_str(include_str!("../../providers/rapira/Providerfile")).unwrap();
+        let adapters: ProviderAdapters = document["adapter"].clone().try_into().unwrap();
+        let mut source = DeclarativeP2pSource {
+            client: Client::new(),
+            slug: "rapira".into(),
+            source_url: "https://rapira.net".into(),
+            display_name: "Rapira".into(),
+            config: adapters.p2p.unwrap(),
+        };
+        let app = axum::Router::new().route(
+            "/offers",
+            axum::routing::get(|| async {
+                let ad = |id, quantity: Option<u32>| json!({
+                    "advertiseId": id, "externalCoinUnit": "RUB", "internalCoinUnit": "USDT",
+                    "price": 86, "quantity": quantity, "minLimit": 15000, "maxLimit": 500000,
+                    "merchant": {"profileUid": "merchant", "totalTerminatedAfterAcceptCount": 100,
+                                 "totalCompletedPercent": 95.6},
+                    "paymentTypes": [{"paymentName": "SBP"}]
+                });
+                axum::Json(json!({"content": [
+                    ad(1, None), ad(2, Some(1000)), ad(3, Some(249)), ad(4, None)
+                ]}))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        source.config.endpoint = format!("http://{}/offers", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let service =
+            P2pSearchService::with_sources(vec![Arc::new(source)], Duration::from_secs(2));
+        let query = serde_json::from_value(json!({
+            "source_fiat": "USDT", "source_network": "tron", "source_amount": 250,
+            "target_fiat": "RUB", "target_payment_method": "SBP", "methods": "p2p",
+            "sources": "rapira", "min_orders": 20, "min_completion_rate": 0.9, "limit": 50
+        }))
+        .unwrap();
+        let response = service.search_routes(query).await.unwrap();
+        server.abort();
+        assert_eq!(response.routes_found, 1, "{:?}", response.asset_statuses);
+        let route = &response.routes[0];
+        assert_eq!(route.exit_offer.as_ref().unwrap().ad_id, "2");
+        assert_eq!(route.target_amount, "21500.00");
+        assert!(route.payment_methods_verified);
+    }
+
+    #[tokio::test]
+    async fn malformed_ads_are_distinct_from_an_empty_market() {
+        let app = axum::Router::new()
+            .route(
+                "/empty",
+                axum::routing::get(|| async { axum::Json(json!({"data": []})) }),
+            )
+            .route(
+                "/invalid",
+                axum::routing::get(|| async {
+                    axum::Json(json!({"data": [{"price": 1, "available": null}, {}]}))
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let query: P2pSearchQuery = serde_json::from_value(json!({
+            "fiat": "USD", "asset": "USDT", "side": "buy", "amount": 100
+        }))
+        .unwrap();
+        let empty = probe_p2p_source(format!("http://{address}/empty"), 20);
+        assert!(empty.search(&query).await.unwrap().is_empty());
+        let invalid = probe_p2p_source(format!("http://{address}/invalid"), 20);
+        let error = invalid.search(&query).await.unwrap_err();
+        assert_eq!(error.to_string(), "invalid available asset");
         server.abort();
     }
 

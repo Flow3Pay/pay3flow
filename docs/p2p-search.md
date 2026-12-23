@@ -38,6 +38,15 @@ are never served as P2P answers. A provider request that fails or times out is
 retried once before that venue is recorded as failed. Only one search per venue
 runs at a time. A user search can retry an HTTP 429 after a short delay.
 
+For P2P advertisement lists, the adapter parses each ad separately. For
+example, a Rapira USDT to RUB ad with a null `quantity` cannot establish an
+available balance. The adapter skips that ad and keeps checking the remaining
+ads against the requested amount, limits and payment method. Only usable rows
+count toward the adapter's result limit. A nonempty list with no parseable ads
+reports the first mapping error. An empty list is a successful search with
+no offers. Enable debug logging for `p2p::declarative` to see skipped counts
+in `p2p.offers.skipped_invalid`.
+
 Direct exchanger searches may reuse complete provider snapshots in process
 memory for up to 35 minutes, bounded to 1,024 pairs. The first 30 minutes are
 considered fresh; older snapshots are marked stale. Interactive exchanger
