@@ -97,6 +97,15 @@ async function setup(page: Page, options: { funding?: FundingFixture; signedIn?:
     else if (path === "/session/revoke") response = { revoked: true };
     else if (path === "/p2p/trades") response = { deals: options.deals || [] };
     else if (path === "/trades") response = { trades: [], rfqs: [] };
+    else if (funding && path === "/history") {
+      const hour = Math.floor(Date.now() / 3600000);
+      const price = (i: number) => 0.001 + 0.00004 * Math.sin(i / 7) + 0.00002 * Math.cos(i * 1.7);
+      response = { candles: Array.from({ length: 160 }, (_, i) => {
+        const open = price(i), close = price(i + 1);
+        return { t: (hour - 159 + i) * 3600, open, close, high: Math.max(open, close) + 0.00001,
+          low: Math.min(open, close) - 0.00001, volume: (i * 43) % 97 };
+      }) };
+    }
     else if (funding && path === "/offers/funding") {
       const buy = body.offer.direction === "buy";
       const id = buy ? "b1d00002-50a6-42c6-8242-efa20da17656" : "a5c00001-50a6-42c6-8242-efa20da17656";
@@ -903,6 +912,7 @@ test("background deposits publish after finality and mirror only the selected as
     { symbol: "USDT", network: "near", asset_id: "near-usdt" },
   ] };
   const seller: FundingFixture = { book };
+  await page.emulateMedia({ reducedMotion: "reduce" });
   const first = await setup(page, { ...common, funding: seller });
   await setConnectedWallet(page, "near", "seller.near");
   const selectNetwork = async (target: Page, name: string) => {
@@ -932,6 +942,7 @@ test("background deposits publish after finality and mirror only the selected as
   const buyer: FundingFixture = { buyer: true, book, lostReference: true };
   const second = await browser.newPage({ viewport: isMobile ? {width: 412,height: 915} : {width: 1600,height: 1100} });
   try {
+    await second.emulateMedia({ reducedMotion: "reduce" });
     const {calls} = await setup(second, { ...common, funding: buyer });
     if (isMobile) await second.locator("#otc-sell-tab").click();
     await setConnectedWallet(second, "evm", eth);
@@ -1002,6 +1013,6 @@ test("My orders opens the buyer's funded mirror without a live deal or another t
   await expect(page.getByTestId("otc-active-deal-row")).toHaveAttribute("data-direction", "buy");
   await page.getByTestId("otc-open-active-deal").click();
   await expect(page.getByTestId("otc-funding")).toContainText("Matched");
-  await expect(page.getByTestId("otc-p2p-modal")).toHaveCount(0);
+  await expect(page.getByTestId("otc-p2p-modal")).toBeHidden();
   await expect(page.getByTestId("otc-send-deposit")).toHaveCount(0);
 });
