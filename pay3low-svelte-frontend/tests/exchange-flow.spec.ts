@@ -90,8 +90,23 @@ test("shared fiat and crypto link restores its currencies in a new browser", asy
   await page.goto("/#/swap/USDT/KZT?amount=287.0062069");
   await expect.poll(() => page.evaluate(() => localStorage.getItem("pay3flow.exchange.source-method"))).toBe("global-usdt");
   await expect.poll(() => page.evaluate(() => localStorage.getItem("pay3flow.exchange.target-method"))).toBe("kz-kaspi");
-  await expect(page.getByLabel("Amount to send")).toHaveValue("287.0062069");
+  const amount = page.getByLabel("Amount to send");
+  await expect(amount).toHaveValue("287.006…");
+  await amount.focus();
+  await expect(amount).toHaveValue("287.0062069");
   await expect(page).toHaveURL(/#\/swap\/USDT\/KZT\?amount=287\.0062069$/);
+});
+
+test("shared USDT to RUB link searches TRON and the selected bank with the full amount", async ({ page }) => {
+  await mockBackend(page, { usdtFiatNetwork: "tron" });
+  const search = page.waitForRequest(request => new URL(request.url()).pathname === "/api/p2p/routes");
+  await openApp(page, "/#/swap/USDT/RUB?amount=1287.006206&fromNetwork=tron&to=ru-sberbank");
+  const params = new URL((await search).url()).searchParams;
+  expect(Object.fromEntries(params)).toMatchObject({
+    source_fiat: "USDT", source_network: "tron", source_amount: "1287.006206",
+    target_fiat: "RUB", target_payment_method: "Sberbank",
+  });
+  await expect(page.getByTestId("complete-route")).toHaveCount(1);
 });
 
 test("system theme follows the browser until the user chooses a theme", async ({ page }) => {
@@ -1294,13 +1309,14 @@ async function mockBackend(page: Page, options: { includeGeorgia?: boolean; incl
       if (url.searchParams.get("source_fiat") === "USDT") {
         expect(url.searchParams.get("source_network")).toBe(options.usdtFiatNetwork ?? "ethereum");
         expect(url.searchParams.has("source_payment_method")).toBe(false);
+        const sourceAmount = url.searchParams.get("source_amount")!;
         return json({
           search_id: "00000000-0000-4000-8000-000000000101",
           routes_found: 1,
           searched_at: "2026-09-19T10:00:00Z",
           source_fiat: "USDT",
           target_fiat: "RUB",
-          source_amount: "125.00",
+          source_amount: sourceAmount,
           assets_searched: ["USDT"],
           can_exchange_to_target: true,
           routes: [{
@@ -1311,10 +1327,10 @@ async function mockBackend(page: Page, options: { includeGeorgia?: boolean; incl
             source_network: options.usdtFiatNetwork ?? "ethereum",
             target_network: null,
             source_fiat: "USDT",
-            source_amount: "125.00000000",
-            acquired_asset_amount: "125.00000000",
+            source_amount: sourceAmount,
+            acquired_asset_amount: sourceAmount,
             target_fiat: "RUB",
-            target_amount: "11250.00",
+            target_amount: (Number(sourceAmount) * 90).toFixed(2),
             effective_rate: "90.00000000",
             same_venue: true,
             requires_asset_transfer: false,
@@ -1322,7 +1338,7 @@ async function mockBackend(page: Page, options: { includeGeorgia?: boolean; incl
             route_kind: "crypto_to_fiat",
             payment_methods_verified: true,
             entry_offer: null,
-            exit_offer: offer("binance", "exit-erc20", "RUB", "USDT"),
+            exit_offer: { ...offer("binance", "exit-usdt", "RUB", "USDT"), price: "90", payment_methods: ["Sberbank"] },
             warnings: ["Search estimate only."],
             services: [{ id: "00000000-0000-4000-8000-000000000201", slug: "binance", display_name: "Binance", executions_total: 12400, likes_total: 1800, dislikes_total: 74 }],
             reputation: { executions_average: 12400, likes_average: 1800, dislikes_average: 74 },
