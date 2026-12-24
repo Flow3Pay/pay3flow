@@ -12,6 +12,7 @@
 import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
   import { isEverscaleAddress } from "$lib/everscale-wallet";
   export let publicOffers: PublicOffer[] = [], ownIds: string[] = [];
+  export let onMirror: (offer: PublicOffer) => void = () => {};
   export let onCancel: (id: string) => void = () => {};
   export let onAccept: (id: string, destination?: {
     stablecoin_network?: string;
@@ -177,6 +178,10 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
   }
 
   async function showOffer(offer: PublicOffer) {
+    if (offer.terms.background && !ownIds.includes(offer.id)) {
+      if (!busy) onMirror(offer);
+      return;
+    }
     selectedOffer = offer;
     copied = "";
     paymentSourceAsset = "";
@@ -297,7 +302,7 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
         {/each}
       </div>
     {/if}
-    <p class="bookFooter">{config?.public_offers_available ? (config.p2p_available ? say("Public offers · USDT or USDC / EVER · accept to settle wallet to wallet", "Публичные офферы · USDT или USDC / EVER · примите оффер для расчёта между кошельками") : config.available ? say("Public offers · USDT or USDC / EVER", "Публичные офферы · USDT или USDC / EVER") : say("Offers are public · settlement on this site is paused", "Офферы публичны · расчёты через сайт отключены")) : say("Desk quotes · USDT / EVER", "Котировки деска · USDT / EVER")}</p>
+    <p class="bookFooter">{config?.public_offers_available ? (config.background_offers ? say("Funded orders match automatically at the exact amounts shown.", "Заявки с депозитом исполняются автоматически при полном совпадении сумм.") : config.p2p_available ? say("Public offers · USDT or USDC / EVER · accept to settle wallet to wallet", "Публичные офферы · USDT или USDC / EVER · примите оффер для расчёта между кошельками") : config.available ? say("Public offers · USDT or USDC / EVER", "Публичные офферы · USDT или USDC / EVER") : say("Offers are public · settlement on this site is paused", "Офферы публичны · расчёты через сайт отключены")) : say("Desk quotes · USDT / EVER", "Котировки деска · USDT / EVER")}</p>
   {/if}
 {/if}
 
@@ -310,7 +315,7 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
   {@const offerChain = selected.terms.ethereum_chain_id ?? 1}
   {@const stablecoinNetwork = balanceNetworkLabels[selected.terms.stablecoin_network || "ethereum"] ?? selected.terms.stablecoin_network ?? "Ethereum"}
   {@const wrongNetwork = !!config?.p2p_usdt_contract && offerChain !== (config.p2p_ethereum_chain_id ?? config.ethereum_chain_id)}
-  {@const canAccept = !!config?.p2p_available && !isOwn && !wrongNetwork && selected.state === "open" && Date.parse(selected.expires_at) > Date.now()}
+  {@const canAccept = !selected.terms.background && !!config?.p2p_available && !isOwn && !wrongNetwork && selected.state === "open" && Date.parse(selected.expires_at) > Date.now()}
   <dialog bind:this={dialog} class="offerDialog" aria-labelledby="otc-offer-details-title" on:cancel|preventDefault={closeOffer} on:click={(event) => { if (event.target === dialog) closeOffer(); }}>
     <div class="dialogHead"><div><span class="dialogEyebrow" class:sell={side === "sell"}>{side === "buy" ? say("BUY OFFER", "ОФФЕР НА ПОКУПКУ") : say("SELL OFFER", "ОФФЕР НА ПРОДАЖУ")}</span><h2 id="otc-offer-details-title">{say("Offer details", "Детали оффера")}</h2></div><button type="button" class="iconButton" aria-label={say("Close", "Закрыть")} on:click={closeOffer}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></button></div>
     <div class="dialogSummary"><div><span>{say("Price", "Цена")}</span><strong>{saleRate(selected.terms.ever_amount,selected.terms.usdt_amount)} <small>{token} / EVER</small></strong></div><div><span>{say("Amount", "Количество")}</span><strong>{selected.terms.ever_amount} <small>EVER</small></strong></div><div><span>{say("Total", "Сумма")}</span><strong>{selected.terms.usdt_amount} <small>{token}</small></strong></div></div>

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { locale } from "$lib/i18n";
-  import { getBalances, request, type Session, type Direction, type WalletBalance } from "$lib/otc/service";
+  import { getBalances, request, type Config, type Session, type Direction, type WalletBalance } from "$lib/otc/service";
   import { wallets } from "$lib/wallet-session";
   import { requestWalletConnection } from "$lib/wallet-dialog";
   import { sameWalletAddress } from "$lib/wallet-amount";
@@ -9,9 +9,12 @@
   import { walletFamily } from "$lib/wallet-execution";
 import { fetchMarketPrices } from "$lib/exchange";
 import { otcNetworkAllowed } from "$lib/otc/p2p";
-  import { saleRate, offerDecimal, offerTotal, offerEver, offerUnits, offerFloored, balanceUnits, offerShortfall, marketUsdtPerEver, marketUsdPerEver, walletNetworkBalance, MAX_OFFER_EVER_UNITS, MAX_OFFER_USDT_UNITS, type PublicOffer as Offer, type OfferHistoryPoint, type SaleTicketState, type Stablecoin } from "$lib/otc/public-offers";
+  import { saleRate, offerDecimal, offerTotal, offerEver, offerUnits, offerFloored, balanceUnits, offerShortfall, marketUsdtPerEver, marketUsdPerEver, walletNetworkBalance, MAX_OFFER_EVER_UNITS, MAX_OFFER_USDT_UNITS, type OfferFunding, type PublicOffer as Offer, type OfferHistoryPoint, type SaleTicketState, type Stablecoin } from "$lib/otc/public-offers";
   import { balanceInputValue, resolveWalletToken } from "$lib/token-catalog";
   import { readExtraTokenBalance } from "$lib/wallet-multichain";
+  export let config: Config | null;
+  export let onDirection: (side: Direction) => void;
+  export let onVerifyPayer: () => void;
   export let session: Session | null;
   export let busy = false;
   export let onConnect: () => void;
@@ -31,6 +34,9 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
   let swapMinimums: Record<string, { incoming: string; outgoing: string; fee?: { incoming: string; outgoing: string } }> = {};
   // Server-owned product floor: fees must not dominate a small deal.
   let minStablecoinAmount = "30";
+  let mirrorId = "", fundingId = "";
+  $: background = !!config?.background_offers;
+  $: fundingKey = session ? `pay3flow.otc.funding.v1:${session.actor}` : "";
   let mounted = false, generation = 0, loadedActor = "";
   let marketAbort: AbortController | null = null;
   let balances: WalletBalance[] = [], balanceGeneration = 0;
@@ -40,10 +46,13 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
   $: if (mounted && (session?.actor || "") !== loadedActor) {
     const previousActor = loadedActor;
     loadedActor = session?.actor || ""; loadedDirection = direction; mine = []; error = "";
-    if (previousActor || !loadedActor) { everAmount = ""; usdtAmount = ""; stablecoin = "USDT"; savedAddress = ""; key = ""; priceInput = ""; priceMode = false; marketPrice = true; }
+    fundingId = "";
+    if (previousActor || !loadedActor) { mirrorId = ""; everAmount = ""; usdtAmount = ""; stablecoin = "USDT"; savedAddress = ""; key = ""; priceInput = ""; priceMode = false; marketPrice = true; }
     try {
+      fundingId = localStorage.getItem(fundingKey) || "";
       const draft = JSON.parse(localStorage.getItem(draftKey) || "null");
-      if (draft && (draft.direction || "sell") === direction && [draft.ever_amount, draft.usdt_amount, draft.usdt_address, draft.key].every(value => typeof value === "string")) {
+      if (!mirrorId && draft && (draft.direction || "sell") === direction && [draft.ever_amount, draft.usdt_amount, draft.usdt_address, draft.key].every(value => typeof value === "string")) {
+        mirrorId = typeof draft.target_id === "string" ? draft.target_id : "";
         savedWalletConnect = draft.payment_walletconnect === true;
         everAmount = draft.ever_amount; usdtAmount = draft.usdt_amount; savedAddress = draft.usdt_address; key = draft.key; priceMode = !!draft.price_mode; priceInput = typeof draft.price_input === "string" ? draft.price_input : ""; amountSource = draft.amount_source === "usdt" ? "usdt" : "ever";
         stablecoin = draft.stablecoin === "USDC" ? "USDC" : "USDT";
@@ -76,7 +85,7 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
   $: belowMinimum = usdtUnits !== null && usdtUnits < minStablecoinUnits;
   // The desk settles the other leg on Ethereum, so any other network needs a
   // NEAR Intents swap and cannot go below the measured route floor.
-  $: swapMinimum = stablecoinNetwork === "ethereum"
+  $: swapMinimum = background || stablecoinNetwork === "ethereum"
     ? ""
     : (direction === "buy" ? swapMinimums[stablecoinNetwork]?.incoming : swapMinimums[stablecoinNetwork]?.outgoing) || "";
   $: swapFee = stablecoinNetwork === "ethereum"
@@ -106,6 +115,8 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
   $: connectedAddress = stablecoinFamily ? $wallets[stablecoinFamily]?.address ?? "" : "";
   $: receivingAddress = key ? savedAddress : connectedAddress;
   $: paymentWalletConnect = direction === "buy" && (key ? savedWalletConnect : paymentUsesWalletConnect(stablecoinNetwork, $wallets));
+  $: verifyPayer = background && direction === "buy" && stablecoinPaysFromEthereum &&
+    (!ethereumWallet || !sameWalletAddress("evm", receivingAddress, ethereumWallet));
   $: walletReady = isValidWalletAddress(stablecoinNetwork, receivingAddress);
   $: selectedNetworkBalance = walletNetworkBalance(balances, stablecoin, networkLabels[stablecoinNetwork] ?? stablecoinNetwork);
   let payerBalance = "", payerBalanceKey = "";
@@ -141,7 +152,9 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
     fundedLeg === "ever" ? everUnits : usdtUnits,
     balanceUnits(fundedBalance, fundedLeg === "ever" ? 9 : 6),
   ) ? fundedLeg : null;
-  $: blockingReason = priceMode && !offerDecimal(priceInput,12)
+  $: blockingReason = background && !config?.funding_available
+    ? say("Order deposits are temporarily unavailable.", "Депозиты для ордеров временно недоступны.")
+    : priceMode && !offerDecimal(priceInput,12)
     ? say("Enter a positive price.", "Укажите положительный курс.")
     : everUnits === null
     ? say("Enter a positive EVER amount.", "Укажите положительную сумму EVER.")
@@ -160,12 +173,37 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
   const networkLabel = (network: string) => networkLabels[network] ?? network;
   $: valid = !blockingReason;
   $: if (direction !== loadedDirection) resetDirection(direction);
-  function resetDirection(next: Direction) { loadedDirection = next; amountSource = next === "buy" ? "usdt" : "ever"; stablecoinNetwork = "ethereum"; key = ""; }
+  function resetDirection(next: Direction) { clearMirror(); loadedDirection = next; amountSource = next === "buy" ? "usdt" : "ever"; stablecoinNetwork = "ethereum"; key = ""; }
   function edited() { key = ""; }
+  function clearMirror() { mirrorId = ""; error = ""; edited(); }
+  function mirror(offer: Offer) {
+    if (posting || busy || fundingId) return;
+    const terms = offer.terms;
+    loadedDirection = terms.direction === "buy" ? "sell" : "buy";
+    onDirection(loadedDirection);
+    mirrorId = offer.id;
+    everAmount = terms.ever_amount;
+    usdtAmount = terms.usdt_amount;
+    stablecoin = terms.stablecoin ?? "USDT";
+    stablecoinNetwork = terms.stablecoin_network || "ethereum";
+    priceMode = marketPrice = false;
+    priceInput = error = "";
+    edited();
+    document.getElementById("otc-bridge-column")?.scrollIntoView({ block: "nearest" });
+  }
+  function closeFunding() {
+    localStorage.removeItem(fundingKey);
+    localStorage.removeItem(draftKey);
+    fundingId = everAmount = usdtAmount = "";
+    clearMirror();
+    void refresh();
+    void refreshBalances();
+  }
   function requestOffer() {
     if (posting || busy) return;
     if (!seller) onConnect();
     else if (!walletReady) requestWalletConnection(stablecoinNetwork);
+    else if (verifyPayer) onVerifyPayer();
     else void publish();
   }
   async function refresh() {
@@ -212,7 +250,7 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
     };
     const publicationKey = key || crypto.randomUUID();
     try {
-      localStorage.setItem(draftKey, JSON.stringify({ ...body, key: publicationKey, price_mode: priceMode, price_input: priceInput, amount_source: amountSource, market_price: marketPrice }));
+      localStorage.setItem(draftKey, JSON.stringify({ ...body, target_id: mirrorId, key: publicationKey, price_mode: priceMode, price_input: priceInput, amount_source: amountSource, market_price: marketPrice }));
     } catch { error = say("Enable browser storage to publish and safely retry an offer.", "Разрешите хранение данных в браузере для безопасной публикации и повторной проверки."); return; }
     savedWalletConnect = paymentWalletConnect;
     savedAddress = body.usdt_address;
@@ -220,6 +258,14 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
     posting = true; error = "";
     const owner = session;
     try {
+      if (background || mirrorId) {
+        const order = await request<OfferFunding>("/offers/funding", owner.token,
+          { offer: body, target_id: mirrorId || null }, publicationKey);
+        if (session?.token !== owner.token) return;
+        localStorage.setItem(fundingKey, order.id);
+        fundingId = order.id;
+        return;
+      }
       const published = await request<Offer>("/offers", owner.token, body, publicationKey);
       if (session?.token !== owner.token) return;
       generation++;
@@ -315,7 +361,7 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
     edited();
   }
   $: ticket = {
-    direction, stablecoin, price, priceRounded, roundingAsset, amountFloored, shortfall, fundedBalance, blockingReason, belowMinimum, everAmount, usdtAmount, walletReady, stablecoinNetwork, swapMinimum, swapFee, swapOptions, supportedStablecoinAssets: stablecoinAssets.map(({ symbol, network }) => ({ symbol, network })), seller, askingRate, valid,
+    background, mirrorId, clearMirror, verifyPayer, direction, stablecoin, price, priceRounded, roundingAsset, amountFloored, shortfall, fundedBalance, blockingReason, belowMinimum, everAmount, usdtAmount, walletReady, stablecoinNetwork, swapMinimum, swapFee, swapOptions, supportedStablecoinAssets: stablecoinAssets.filter(asset => !background || !config?.funding_networks || config.funding_networks.includes(asset.network)).map(({ symbol, network }) => ({ symbol, network })), seller, askingRate, valid,
     marketPrice, marketRate, marketUsdRate, usdtApprox, everApprox, error,
     onPrice: changePrice,
     onEver: changeEver,
@@ -328,7 +374,7 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
 </script>
 
 
-<slot {ticket} {offers} {mine} {history} offerError={error} onCancel={cancel} />
+<slot {mirror} {fundingId} {closeFunding} refreshOffers={refresh} {ticket} {offers} {mine} {history} offerError={error} onCancel={cancel} />
 
 <style>
   

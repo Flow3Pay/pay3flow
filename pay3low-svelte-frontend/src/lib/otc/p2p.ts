@@ -94,6 +94,7 @@ export interface P2pFeePolicy {
 }
 
 export interface P2pDealTerms {
+  background?: boolean;
   direction: "buy" | "sell";
   stablecoin?: "USDT" | "USDC";
   stablecoin_network?: string;

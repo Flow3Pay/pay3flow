@@ -48,7 +48,7 @@ interface Instructions {
   } | null;
   slippage_bps?: number;
 }
-export interface Config { public_offers_available?: boolean; public_offer_directions?: Direction[]; everscale_multisig_available?: boolean; p2p_available?: boolean; ethereum_chain_id?: number; usdt_contract?: string; usdc_contract?: string; usdt_network?: string; p2p_ethereum_chain_id?: number; p2p_usdt_contract?: string; p2p_usdc_contract?: string; p2p_usdt_network?: string; p2p_fee?: { rate?: string; payer?: string; currency?: string; connection_fee_units?: string; connection_fee?: string }; escrow?: import("./escrow").EscrowPolicy | null; enabled: boolean; wallet_login_available?: boolean; wallet_login_chains?: ("ethereum" | "everscale")[]; wallet_proof_chains?: string[]; wallet_custody_chains?: string[]; wallet_verification_days?: number; available: boolean; demo: boolean; desk: string; desk_name: string; ever_resource: string; usdt_resource: string; counterparty_risk: string; support_owner: string }
+export interface Config { background_offers?: boolean; funding_available?: boolean; funding_networks?: string[]; public_offers_available?: boolean; public_offer_directions?: Direction[]; everscale_multisig_available?: boolean; p2p_available?: boolean; ethereum_chain_id?: number; usdt_contract?: string; usdc_contract?: string; usdt_network?: string; p2p_ethereum_chain_id?: number; p2p_usdt_contract?: string; p2p_usdc_contract?: string; p2p_usdt_network?: string; p2p_fee?: { rate?: string; payer?: string; currency?: string; connection_fee_units?: string; connection_fee?: string }; escrow?: import("./escrow").EscrowPolicy | null; enabled: boolean; wallet_login_available?: boolean; wallet_login_chains?: ("ethereum" | "everscale")[]; wallet_proof_chains?: string[]; wallet_custody_chains?: string[]; wallet_verification_days?: number; available: boolean; demo: boolean; desk: string; desk_name: string; ever_resource: string; usdt_resource: string; counterparty_risk: string; support_owner: string }
 export type LoginChain = "ethereum" | "everscale";
 export interface VerifiedWallet { chain: string; address: string; verified_at: string; avatar?: string }
 export interface WalletCustodyPreference { network: string; address: string; custodial: boolean; created_at: string | null; updated_at: string | null }
@@ -368,7 +368,7 @@ export async function recoverNearOtcReference(token: string, attempts: Attempt[]
 }
 
 /** Called once after a durable handoff; an exception leaves the attempt unknown. */
-export async function sendAttempt(token: string, attempt: Attempt): Promise<void> {
+export async function sendAttempt(token: string, attempt: Attempt, beforeSend?: () => void): Promise<void> {
   if (attempt.instructions.source_asset) {
     await sendCrossNetworkAttempt(token, attempt);
     return;
@@ -401,6 +401,7 @@ export async function sendAttempt(token: string, attempt: Attempt): Promise<void
     const nonce = BigInt(call.nonce!);
     if (nonce > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error("Wallet nonce cannot be represented safely.");
     try {
+      beforeSend?.();
       reference = await sendTransaction(wallet.config as Parameters<typeof sendTransaction>[0], { chainId: net.chainId, account: wallet.address, to: call.to as `0x${string}`, data: call.data as `0x${string}`, value: 0n, nonce: Number(nonce) });
     } catch (error) {
       const message = walletErrorMessage(error, "");
@@ -421,6 +422,7 @@ export async function sendAttempt(token: string, attempt: Attempt): Promise<void
     const bounce = call.bounce !== false;
     let result: { transaction: { id: { hash: string } } };
     try {
+      beforeSend?.();
       result = await wallet.provider.request({ method: "sendMessage", params: { sender: leg.sender, recipient: leg.recipient, amount: leg.transfer_amount, bounce } });
     } catch (error) {
       throw walletError(error, "EVER Wallet did not send the transfer. Try again.");
@@ -428,6 +430,7 @@ export async function sendAttempt(token: string, attempt: Attempt): Promise<void
     reference = result.transaction.id.hash;
   } else {
     const { executeOtcTransfer } = await import("$lib/wallet-execution");
+    beforeSend?.();
     reference = await executeOtcTransfer(call, wallet, call.family === "near" ? rememberNearRedirect(attempt) : undefined);
   }
   // Keep the original result available if the reference POST response is lost.
