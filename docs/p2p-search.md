@@ -173,6 +173,14 @@ search. The service checks network, fiat limits and available crypto before
 limiting the result list. P2P ads without a fixed network remain estimates.
 Intermediate legs of multi-step routes can use other networks.
 
+For example, selling 250 USDT over TRON for RUB through SBP selects the
+TRC20 and SBP units before BestChange builds its batch of up to 12 rate
+pairs. Buying USDT reverses the pair. Without a specific payment method
+or network, the adapter rotates through matching units and interleaves
+their rates. A zero fiat minimum allows any positive amount up to the
+quoted maximum and available balance. Papa Change uses the amount sent
+to select the rate tier. Both adapters use that amount in direction links.
+
 The response contains normalized prices, fiat limits, available asset amount,
 the venue's fixed transfer network when known, payment methods, public
 advertiser reputation, source status, the advertiser profile URL when the

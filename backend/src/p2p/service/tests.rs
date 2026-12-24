@@ -1370,7 +1370,7 @@ async fn market_stream_does_not_wait_for_either_partition_and_replaces_its_quote
 async fn usdt_rub_keeps_matching_exchange_and_p2p_offers_before_the_leg_limit() {
     for side in [P2pSide::BuyCrypto, P2pSide::SellCrypto] {
         let buy = side == P2pSide::BuyCrypto;
-        let mut exchange = offer("bestchange", "90", "1000", "100000", 100);
+        let mut exchange = offer("bestchange", "90", "0", "100000", 100);
         exchange.market = P2pOfferMarket::DirectExchange;
         exchange.fiat = "RUB".into();
         exchange.side = side;

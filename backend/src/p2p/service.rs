@@ -78,6 +78,14 @@ impl P2pSearchQuery {
         Ok(self)
     }
 
+    /// Amount in the sending currency, as expected by exchanger links and tiers.
+    pub(crate) fn input_amount(&self) -> Option<f64> {
+        match self.side {
+            P2pSide::BuyCrypto => self.amount,
+            P2pSide::SellCrypto => self.asset_amount,
+        }
+    }
+
     pub(crate) fn fetch_limit(&self) -> usize {
         self.limit
             .unwrap_or(DEFAULT_LIMIT)
@@ -181,10 +189,10 @@ impl P2pOffer {
         self.price.parse().ok()
     }
 
-    fn covers_amount(&self, amount: f64) -> bool {
+    pub(super) fn covers_amount(&self, amount: f64) -> bool {
         let min = self.min_fiat.parse::<f64>().unwrap_or(f64::INFINITY);
         let max = self.max_fiat.parse::<f64>().unwrap_or(f64::NEG_INFINITY);
-        min <= amount && amount <= max
+        min >= 0.0 && max.is_finite() && amount > 0.0 && min <= amount && amount <= max
     }
 
     pub(crate) fn payment_method_match(&self, requested: &str) -> PaymentMethodMatch {

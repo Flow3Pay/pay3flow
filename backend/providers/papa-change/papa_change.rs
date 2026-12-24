@@ -197,6 +197,7 @@ impl PapaChangeSource {
             .directions
             .iter()
             .filter_map(|direction| self.offer(query, snapshot, direction))
+            .filter(|offer| offer.matches(query))
             .take(query.fetch_limit().min(self.config.max_results))
             .collect()
     }
@@ -226,8 +227,7 @@ impl PapaChangeSource {
         let base_rate = snapshot.rate(base.id)?;
         let target_rate = snapshot.rate(target.id)?;
         let price = effective_price(
-            query.side,
-            query.amount,
+            query,
             direction,
             base,
             target,
@@ -236,7 +236,7 @@ impl PapaChangeSource {
         )?;
         let (min_fiat, max_fiat, available_asset) =
             limits(query.side, direction, target, price)?;
-        let source_url = direction_url(&self.config.public_endpoint, base, target, query.amount);
+        let source_url = direction_url(&self.config.public_endpoint, base, target, query.input_amount());
         let mut payment_methods = vec![fiat.name.trim().to_string()];
         let english_name = fiat.name_en.trim();
         if !english_name.is_empty()
@@ -300,30 +300,25 @@ impl P2pSource for PapaChangeSource {
 
 #[allow(clippy::too_many_arguments)]
 fn effective_price(
-    side: P2pSide,
-    fiat_amount: Option<f64>,
+    query: &P2pSearchQuery,
     direction: &ApiDirection,
     base: &ApiExchange,
     target: &ApiExchange,
     default_base_rate: f64,
     default_target_rate: f64,
 ) -> Option<f64> {
-    let source_amount = match side {
-        P2pSide::BuyCrypto => fiat_amount
-            .and_then(positive)
-            .or_else(|| direction.base_exchange_min_incoming.and_then(positive))
-            .unwrap_or(1.0),
-        P2pSide::SellCrypto => {
+    let source_amount = query.input_amount()
+        .and_then(positive)
+        .or_else(|| {
+            // A standalone sell search can specify only the fiat payout.
+            let fiat = query.amount.and_then(positive)?;
             let baseline = default_base_rate
                 / default_target_rate
                 / (1.0 + direction.commission_percent / 100.0);
-            fiat_amount
-                .and_then(positive)
-                .map(|amount| amount / baseline)
-                .or_else(|| direction.base_exchange_min_incoming.and_then(positive))
-                .unwrap_or(1.0)
-        }
-    };
+            positive(fiat / baseline)
+        })
+        .or_else(|| direction.base_exchange_min_incoming.and_then(positive))
+        .unwrap_or(1.0);
     let base_rate = volume_rate(
         &direction.base_volume_rate_ranges,
         source_amount,
@@ -345,7 +340,7 @@ fn effective_price(
             target_amount = target_amount.min(source_amount * first_group_rate);
         }
     }
-    let raw_price = match side {
+    let raw_price = match query.side {
         P2pSide::BuyCrypto => source_amount / target_amount,
         P2pSide::SellCrypto => target_amount / source_amount,
     };
@@ -622,6 +617,27 @@ mod tests {
         assert_eq!(sell[0].price, "95.238095238095");
         assert_eq!(sell[0].min_fiat, "5000");
         assert_eq!(sell[0].max_fiat, "50000");
+    }
+
+    #[test]
+    fn usdt_sale_uses_the_input_amount_for_tiers_and_the_exchange_link() {
+        let mut snapshot = snapshot();
+        snapshot.directions[1].base_volume_rate_ranges.push(VolumeRateRange {
+            min: Some(200.0),
+            max: None,
+            rate: 1.05,
+            is_main: false,
+        });
+        let query = P2pSearchQuery {
+            amount: None,
+            asset_amount: Some(250.0),
+            network: Some("tron".into()),
+            ..query(P2pSide::SellCrypto)
+        };
+        let sell = source().offers(&query, &snapshot);
+        assert_eq!(sell.len(), 1);
+        assert_eq!(sell[0].price, "100");
+        assert!(sell[0].source_url.ends_with("&amt_from=250"));
     }
 
     #[test]
