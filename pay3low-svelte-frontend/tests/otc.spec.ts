@@ -53,7 +53,7 @@ async function fixtures(page: Page, options: { signedIn?: boolean; available?: b
 async function open(page: Page) { await page.goto("/#/otc"); await expect(page.getByTestId("otc-workspace")).toHaveAttribute("data-state", "connected"); }
 async function select(page: Page, _state: string, direction = "buy") {
   await page.getByRole("tab", { name: /^My trades/ }).click();
-  await page.getByRole("button", { name: `Open ${direction === "buy" ? "buy" : "sell"} EVER booking-fixture`, exact: true }).click();
+  await page.getByRole("button", { name: `${direction === "buy" ? "Buy" : "Sell"} EVER booking-fixture`, exact: true }).click();
 }
 
 test("one real terminal, scoped networks, no demo feed, accessible at 320 pixels", async ({ page }) => {
