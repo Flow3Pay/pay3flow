@@ -416,7 +416,7 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
   .bookTabs button { flex:1; min-height:34px; border:1px solid var(--color-border); border-radius:8px; background:var(--color-panel); color:var(--color-text-soft); font-size:11px; font-weight:650; }
   .bookTabs button.active { border-color:var(--color-accent-strong); background:var(--color-accent); color:#152016; }
   .obTables { display:flex; flex-wrap:wrap; align-items:flex-start; gap:20px; }
-  .obTable { display:flex; flex:1 1 300px; min-width:0; flex-direction:column; gap:6px; }
+  .obTable { display:flex; flex:1 1 480px; min-width:0; flex-direction:column; gap:6px; }
   .obHead { display:grid; grid-template-columns:minmax(0,1.1fr) minmax(0,.9fr) minmax(0,.9fr) minmax(0,1fr) 96px; gap:8px; align-items:center; min-height:32px; padding:0 12px; color:var(--color-text-soft); font-size:11px; line-height:1.35; text-align:right; }
   .obHead > span { min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .obHead > span:first-child { text-align:left; }

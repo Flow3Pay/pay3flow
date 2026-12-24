@@ -9,7 +9,7 @@
   export const networkLabel = "";
   export let selectedRate = "—", rateLabel = "", bookTitle = "", stats: { label:string; value:string; secondary?:boolean; unit?:string }[] = [];
   // Terminals whose content brings its own card shell still get the generic panel here.
-  export let bookPanel = true, chartPanel = true, bookWide = false;
+  export let bookPanel = true, chartPanel = true, chartWide = false;
   $: say = (en:string,ru:string) => $locale === "ru" ? ru : en;
   // $: currentMarket = marketByBase(baseAsset);
   /*
@@ -44,27 +44,27 @@
   <div class="marketStat last"><span>{rateLabel || say("Your selected rate","Выбранный курс")}</span><strong>{selectedRate} <small>{quoteAsset} / {baseAsset}</small></strong></div>{#each stats as stat}<div class="marketStat" class:secondaryStat={stat.secondary} class:volumeStat={!!stat.unit}><span>{stat.label}</span><strong>{stat.value}{#if stat.unit}{" "}<small>{stat.unit}</small>{/if}</strong></div>{/each}
 </div>
 <slot name="status" />
-<div class="terminalShell">
+<div class="terminalShell" class:chartWide>
   <div class="otcGrid">
     <div class="terminalColumn chartColumn" id="otc-chart-column">
       {#if chartPanel}<OtcPanel id="otc-chart" title={say("Chart","График")} collapsible={false}><slot name="chart" /></OtcPanel>{:else}<slot name="chart" />{/if}
     </div>
-    {#if !bookWide}
+    {#if !chartWide}
       <div class="terminalColumn bookColumn" id="otc-book-column">
         {#if bookPanel}<OtcPanel id="otc-book" title={bookTitle} collapsible={false}><slot name="book" /></OtcPanel>{:else}<slot name="book" />{/if}
       </div>
     {/if}
   </div>
-  <div class="railColumn" class:ticketStretch={bookWide}>
+  <div class="railColumn">
     <div class="terminalColumn bridgeColumn" id="otc-bridge-column"><OtcPanel id="otc-bridge" title={say("Create Order","Создать ордер")} collapsible={false}><slot name="ticket" /></OtcPanel></div>
     <slot name="rail" />
   </div>
+  {#if chartWide}
+    <div class="terminalColumn bookColumn" id="otc-book-column">
+      {#if bookPanel}<OtcPanel id="otc-book" title={bookTitle} collapsible={false}><slot name="book" /></OtcPanel>{:else}<slot name="book" />{/if}
+    </div>
+  {/if}
 </div>
-{#if bookWide}
-  <div class="terminalColumn bookColumn bookWide" id="otc-book-column">
-    {#if bookPanel}<OtcPanel id="otc-book" title={bookTitle} collapsible={false}><slot name="book" /></OtcPanel>{:else}<slot name="book" />{/if}
-  </div>
-{/if}
 <!-- <OtcMarketPicker open={pickerOpen} selected={currentMarket.id} onClose={closePicker} onSelect={chooseMarket} /> -->
 <style>
   .marketStrip { display: grid; grid-template-columns: minmax(220px, 1.25fr) repeat(5, minmax(0, 1fr)); gap: 20px; align-items: center; min-height: 96px; margin-bottom: 24px; padding: 20px; border: 1px solid var(--color-border); border-radius: var(--otc-card-radius, 15px); background: var(--color-paper); }
@@ -86,11 +86,11 @@
   /* The chart and the orderbook stack in the main column; the ticket sits beside them. */
   .terminalShell { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 380px); gap: 24px; align-items: start; }
   .otcGrid, .railColumn { display: flex; min-width: 0; flex-direction: column; gap: 24px; }
-  /* With the book moved below the shell the left column holds only the chart, so the ticket card takes its height. */
-  .ticketStretch { align-self: stretch; }
-  .ticketStretch .bridgeColumn { flex: 1 1 auto; }
+  .chartWide .otcGrid { grid-column: 1 / -1; }
+  .chartWide .bookColumn { grid-area: 2 / 1; align-self: stretch; }
+  .chartWide .railColumn { grid-area: 2 / 2; }
   .terminalColumn { display: flex; width: 100%; min-width: 0; overflow: clip; }
-  .bookWide { margin-top: 24px; }
+
   .bridgeColumn :global(.panelHead) { min-height: 48px; padding-block: 12px; }
   .panelMeta { color: var(--color-text-faint); font-family: var(--font-mono); font-size: 12px; }
   @media (min-width: 981px) and (max-width: 1200px) { .marketStrip { grid-template-columns: minmax(220px, 1.3fr) repeat(3, minmax(0, 1fr)); } .secondaryStat { display: none; } }
@@ -98,10 +98,10 @@
     .terminalShell { display: flex; width: 100%; flex-direction: column; gap: 20px; }
     .otcGrid { order: 2; }
     .railColumn { order: 1; }
-    .bookWide { margin-top: 20px; }
+    .chartWide .otcGrid { order: 0; }
+    .chartWide .bookColumn { order: 2; }
+    .railColumn, .otcGrid { width: 100%; }
     .marketStrip { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
-    .otcGrid { order: 2; }
-    .railColumn { order: 1; }
     .marketSelector { grid-column: span 2; border-right: 0; padding-right: 0; }
     .marketStat:not(.last) { border-top: 1px solid var(--color-border); padding-top: 12px; }
   }

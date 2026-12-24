@@ -123,23 +123,18 @@ async function useCustomPrice(page: Page, price?: string) {
   if (price !== undefined) await page.getByTestId("otc-offer-price").fill(price);
 }
 
-test("a buy offer quotes and preserves the payment connector on publication retry", async ({ page }) => {
+test("a buy offer preserves the payment connector on publication retry", async ({ page }) => {
   const { calls } = await setup(page, { signedIn: true, verifiedEthereum: true, lostResponse: true });
   await page.locator(".bridgeForm .sideTabs").getByRole("button", { name: "Buy EVER", exact: true }).click();
   await setConnectedWallet(page, "evm", eth);
   await page.getByTestId("otc-offer-ever").fill("10");
   await page.getByTestId("otc-offer-usdt").fill("1");
-  const total = page.getByTestId("otc-offer-payment-total");
-  await expect(total).toContainText("Total including fees 1.03 USDT");
-  await expect(total).toContainText("A cross-network route may cost extra.");
+  await expect(page.getByTestId("otc-offer-payment-total")).toHaveCount(0);
   await setConnectedWallet(page, "evm", eth, true);
-  await expect(total).toContainText("Total including fees 1.53 USDT");
-  await expect(total).toContainText("WalletConnect 0.5 USDT");
   const publish = page.getByTestId("otc-publish-offer");
   await publish.click();
   await expect(page.getByText("Publication response lost", { exact: false }).first()).toBeVisible();
   await setConnectedWallet(page, "evm", eth);
-  await expect(total).toContainText("Total including fees 1.53 USDT");
   await publish.click();
   const publications = () => calls.filter(call => call.path === "/offers" && call.method === "POST");
   await expect.poll(() => publications().length).toBe(2);
@@ -573,7 +568,10 @@ test("sale publication uses the original Buy/Sell ticket, book and activity with
   await expect.poll(async () => page.evaluate(() => {
     const grid=document.querySelector(".otcGrid")!.getBoundingClientRect();
     const chart=document.querySelector(".chartColumn")!.getBoundingClientRect();
-    return Math.abs(grid.right-chart.right);
+    const book=document.querySelector(".bookColumn")!.getBoundingClientRect();
+    const ticket=document.querySelector(".bridgeColumn")!.getBoundingClientRect();
+    return Math.max(Math.abs(grid.right-chart.right), Math.abs(chart.right-ticket.right),
+      Math.abs(book.top-ticket.top), Math.abs(chart.left-book.left), chart.bottom-book.top, book.right-ticket.left);
   })).toBeLessThan(1);
   await expect(page.getByRole("group", {name:"OTC mode",exact:true})).toHaveCount(0);
   await expect(page.locator(".otcGrid")).toHaveCount(1);

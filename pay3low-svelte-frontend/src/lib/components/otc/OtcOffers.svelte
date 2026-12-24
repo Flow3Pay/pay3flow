@@ -9,7 +9,7 @@
   import { walletFamily } from "$lib/wallet-execution";
 import { fetchMarketPrices } from "$lib/exchange";
 import { otcNetworkAllowed } from "$lib/otc/p2p";
-  import { p2pFeeSplit, saleRate, offerDecimal, offerTotal, offerEver, offerUnits, offerFloored, balanceUnits, offerShortfall, marketUsdtPerEver, marketUsdPerEver, walletNetworkBalance, MAX_OFFER_EVER_UNITS, MAX_OFFER_USDT_UNITS, type PublicOffer as Offer, type OfferHistoryPoint, type SaleTicketState, type Stablecoin } from "$lib/otc/public-offers";
+  import { saleRate, offerDecimal, offerTotal, offerEver, offerUnits, offerFloored, balanceUnits, offerShortfall, marketUsdtPerEver, marketUsdPerEver, walletNetworkBalance, MAX_OFFER_EVER_UNITS, MAX_OFFER_USDT_UNITS, type PublicOffer as Offer, type OfferHistoryPoint, type SaleTicketState, type Stablecoin } from "$lib/otc/public-offers";
   import { balanceInputValue, resolveWalletToken } from "$lib/token-catalog";
   import { readExtraTokenBalance } from "$lib/wallet-multichain";
   export let session: Session | null;
@@ -18,7 +18,6 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
   export let enabled = false;
   export let direction: Direction = "sell";
   export let posting = false;
-  export let connectionFeeUnits = "0";
   export let onPublished: (side: Direction) => void = () => {};
   let offers: Offer[] = [], mine: Offer[] = [], history: OfferHistoryPoint[] = [], error = "";
   let amountSource: "ever" | "usdt" = "ever";
@@ -107,7 +106,6 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
   $: connectedAddress = stablecoinFamily ? $wallets[stablecoinFamily]?.address ?? "" : "";
   $: receivingAddress = key ? savedAddress : connectedAddress;
   $: paymentWalletConnect = direction === "buy" && (key ? savedWalletConnect : paymentUsesWalletConnect(stablecoinNetwork, $wallets));
-  $: paymentFee = direction === "buy" ? p2pFeeSplit(usdtAmount, paymentWalletConnect ? connectionFeeUnits : "0") : null;
   $: walletReady = isValidWalletAddress(stablecoinNetwork, receivingAddress);
   $: selectedNetworkBalance = walletNetworkBalance(balances, stablecoin, networkLabels[stablecoinNetwork] ?? stablecoinNetwork);
   let payerBalance = "", payerBalanceKey = "";
@@ -317,7 +315,7 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
     edited();
   }
   $: ticket = {
-    direction, stablecoin, paymentFee, price, priceRounded, roundingAsset, amountFloored, shortfall, fundedBalance, blockingReason, belowMinimum, everAmount, usdtAmount, walletReady, stablecoinNetwork, swapMinimum, swapFee, swapOptions, supportedStablecoinAssets: stablecoinAssets.map(({ symbol, network }) => ({ symbol, network })), seller, askingRate, valid,
+    direction, stablecoin, price, priceRounded, roundingAsset, amountFloored, shortfall, fundedBalance, blockingReason, belowMinimum, everAmount, usdtAmount, walletReady, stablecoinNetwork, swapMinimum, swapFee, swapOptions, supportedStablecoinAssets: stablecoinAssets.map(({ symbol, network }) => ({ symbol, network })), seller, askingRate, valid,
     marketPrice, marketRate, marketUsdRate, usdtApprox, everApprox, error,
     onPrice: changePrice,
     onEver: changeEver,

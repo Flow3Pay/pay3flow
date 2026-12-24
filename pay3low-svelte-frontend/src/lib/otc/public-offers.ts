@@ -38,7 +38,6 @@ export interface SaleTicketState {
   direction: Direction;
   stablecoin: Stablecoin;
   price: string;
-  paymentFee: ReturnType<typeof import("./offer-amount").p2pFeeSplit>;
   priceRounded: boolean;
   roundingAsset: "USDT" | "EVER" | null;
   amountFloored: "USDT" | "EVER" | null;
