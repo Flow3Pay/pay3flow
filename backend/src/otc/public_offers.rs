@@ -393,11 +393,16 @@ impl Service {
         }
     }
     pub(crate) async fn cancel_public_offer(&self, actor: &str, id: Uuid) -> Result<Value> {
-        let client = self.pool.get().await?;
-        let row = repo::public_offers::cancel_offer(&client, &id, actor)
+        let mut client = self.pool.get().await?;
+        let tx = client.transaction().await?;
+        let row = repo::public_offers::cancel_offer(&tx, &id, actor)
             .await?
             .ok_or(Error::NotFound)?;
-        let avatar = repo::avatar::avatar_for(&client, "everscale", &row.1).await?;
+        if row.2["background"] == true {
+            repo::funding::refund(&tx, id).await?;
+        }
+        let avatar = repo::avatar::avatar_for(&tx, "everscale", &row.1).await?;
+        tx.commit().await?;
         Ok(offer(row, avatar.as_deref()))
     }
 }

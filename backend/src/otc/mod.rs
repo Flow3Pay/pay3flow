@@ -18,6 +18,7 @@ pub(crate) use error::Error;
 mod escrow;
 mod everwallet;
 mod federation;
+mod funding;
 mod history;
 pub(crate) mod http;
 mod login;

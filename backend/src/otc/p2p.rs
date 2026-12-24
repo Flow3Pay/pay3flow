@@ -271,6 +271,11 @@ impl Service {
             return Err(Error::Conflict("offer is no longer open".into()));
         }
         let terms: Value = offer.get("body");
+        if terms["background"] == true {
+            return Err(Error::Conflict(
+                "create a funded mirror for this offer".into(),
+            ));
+        }
         let seller_ever: String = offer.get("seller_ever");
         let usdt_address = terms["usdt_address"]
             .as_str()
@@ -2123,6 +2128,12 @@ impl Service {
         }
         repo::p2p::mark_attempts_checked(&client, polled_at, &checked).await?;
         drop(client);
+        if self.cfg.temp_wallets {
+            let mut client = self.pool.get().await?;
+            let tx = client.transaction().await?;
+            repo::funding::expire(&tx).await?;
+            tx.commit().await?;
+        }
         if let Err(error) = self.temp_settlement_tick().await {
             tracing::warn!(error=%error, "otc.p2p.temp_settlement_failed");
         }
@@ -2349,6 +2360,9 @@ impl Service {
         };
         match result {
             Ok(Some(evidence)) if evidence.finalized && evidence.successful => {
+                if instructions.get("funding_id").is_some() {
+                    return self.credit_funding(attempt, id, &evidence).await;
+                }
                 self.credit_p2p(attempt, id, &kind, &evidence).await?;
             }
             Ok(Some(evidence)) if evidence.finalized => {

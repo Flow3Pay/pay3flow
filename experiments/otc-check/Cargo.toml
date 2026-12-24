@@ -1,0 +1,91 @@
+[package]
+name = "pay3flow-backend"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "AGPL-3.0-or-later"
+
+[dependencies]
+anyhow = "1"
+aes-gcm = "0.10"
+alloy-primitives = "1"
+alloy-sol-types = "1"
+async-trait = "0.1"
+axum = { version = "0.7", features = ["ws", "macros"] }
+base64 = "0.22"
+bech32 = "0.9"
+bip32 = "0.5"
+bs58 = "0.5"
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+deadpool-postgres = "0.12"
+deadpool-redis = "0.10"
+futures = "0.3"
+hmac = "0.12"
+k256 = { version = "0.13", features = ["ecdsa"] }
+sha3 = "0.10"
+ed25519-dalek = "2"
+everscale-types = { version = "0.1.2", features = ["abi"] }
+evernode-multisig = { path = "../../backend/crates/evernode-multisig" }
+jsonwebtoken = "9"
+md-5 = "0.10"
+rand = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+scraper = "0.23"
+encoding_rs = "0.8"
+data-encoding = "2"
+roxmltree = "0.21"
+rsa = { version = "0.9", features = ["sha2", "pem"] }
+scalar_api_reference = { version = "=0.1.0", features = ["axum"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+sha2 = "0.10"
+thiserror = "1"
+tempfile = "3"
+teloxide = { version = "0.17", default-features = false, features = ["rustls"] }
+tokio = { version = "1", features = ["full"] }
+tokio-postgres = { version = "0.7", features = ["with-uuid-1", "with-chrono-0_4", "with-serde_json-1"] }
+toml = "0.8"
+tower-http = { version = "0.5", features = ["cors", "trace"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+blake2 = "0.10"
+salsa20 = "0.10"
+argon2 = { version = "0.5", features = ["password-hash"] }
+zeroize = "1"
+alloy = { version = "1", default-features = false, features = ["consensus", "signer-local", "network", "eips", "sol-types"] }
+# Chain SDKs for temporary-wallet signing (spec §5.1.1). Each family builds and
+# signs its transaction with the maintained SDK instead of hand-rolled encoding.
+# Solana signing uses the split crates of one generation (the same types
+# `solana-sdk` re-exported) instead of the monolithic SDK with its `full`
+# feature, which pulled in offchain-message, presigner and shred-version.
+solana-address = { version = "2.9.0", features = ["decode"] }
+solana-hash = { version = "4.7.0", features = ["decode"] }
+solana-instruction = { version = "3.5.1", features = ["bincode"] }
+solana-keypair = "3.1.2"
+solana-message = { version = "4.6.0", features = ["serde"] }
+solana-pubkey = "3.0.0"
+solana-signer = "3.0.1"
+solana-signature = { version = "3.6.0", features = ["verify"] }
+solana-transaction = { version = "4.3.0", features = ["blake3", "serde", "verify"] }
+spl-associated-token-account-interface = "2.0.0"
+spl-token-interface = "2.0.0"
+bincode = "1.3"
+near-api-types = "0.8.7"
+borsh = "1"
+anychain-core = "0.1.8"
+anychain-tron = "0.2.15"
+tonlib-core = "0.26.11"
+num-bigint = "0.4"
+aptos-bcs = "0.1.4"
+solana-system-interface = { version = "3.3.0", features = ["bincode"] }
+
+[dev-dependencies]
+bip39 = "2"
+
+[build-dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+
+[workspace]
+resolver = "2"
