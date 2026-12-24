@@ -23,7 +23,11 @@ The terminal reads `background_offers`, `funding_available` and
 the order book and Create Order. Buy EVER and Sell EVER fill the opposite
 side, exact amounts and token. A buyer starts on the seller's receiving
 network and can change the payment network. Clear the selection to edit the
-amounts or make an independent order.
+amounts or make an independent order. With the required wallets connected
+and verified, **Create order** opens the paying wallet directly. The form
+stays visible. Check the amount and destination in the wallet before
+signing. A separate status area below the form shows the deposit, fees,
+temporary address and settlement progress. Reloading never starts a transfer.
 
 1. With an OTC session, send `POST /api/otc/offers/funding` with an
    `Idempotency-Key`. Put the offer fields described below in `offer` and

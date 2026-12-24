@@ -34,6 +34,7 @@ async function setup(page: Page, options: { funding?: FundingFixture; signedIn?:
     const ethereumProvider = (address: string) => ({
       request: async ({ method }: { method: string }) => {
         browser.evmCalls.push(method);
+        if (funded && method === "eth_sendTransaction") await browser.walletConfirmation;
         if (funded && method === "eth_sendTransaction") return "0x" + "9".repeat(64);
         if (["eth_accounts", "eth_requestAccounts"].includes(method)) return [address];
         if (method === "eth_chainId") return "0x1";
@@ -58,6 +59,7 @@ async function setup(page: Page, options: { funding?: FundingFixture; signedIn?:
     browser.__ever = {
       request: async ({ method }: { method: string }) => {
         browser.everCalls.push(method);
+        if (funded && method === "sendMessage") await browser.walletConfirmation;
         if (funded && method === "sendMessage") return { transaction: { id: { hash: "8".repeat(64) } } };
         if (method === "getProviderState") return { selectedConnection: "mainnet", networkId: 42, permissions };
         if (method === "requestPermissions") return permissions = { accountInteraction: { address: ever, publicKey: "a".repeat(64) } };
@@ -911,6 +913,26 @@ test("background deposits publish after finality and mirror only the selected as
     { symbol: "USDT", network: "ethereum", asset_id: "eth-usdt" },
     { symbol: "USDT", network: "near", asset_id: "near-usdt" },
   ] };
+  // Hold the mock wallet open so we can inspect the form before approving.
+  const openWallet = async (target: Page, method: "sendMessage" | "eth_sendTransaction") => {
+    await target.evaluate(() => {
+      const fixture = window as any;
+      fixture.walletConfirmation = new Promise(resolve => { fixture.approveTransfer = resolve; });
+    });
+    const form = target.locator("#otc-bridge .bridgeForm");
+    const amount = await target.getByTestId("otc-offer-ever").inputValue();
+    const button = form.getByTestId("otc-publish-offer");
+    await button.click();
+    await expect.poll(() => target.evaluate(name => {
+      const fixture = window as any;
+      return [...fixture.everCalls, ...fixture.evmCalls].filter(call => call === name).length;
+    }, method), { timeout: 15000 }).toBe(1);
+    await expect(button).toBeDisabled();
+    await expect(form.getByTestId("otc-offer-ever")).toHaveValue(amount);
+    await expect(target.getByTestId("otc-funding")).toContainText("Confirm in wallet");
+    await expect(target.getByTestId("otc-send-deposit")).toHaveCount(0);
+    await expect(target.getByText("Review deposit", { exact: true })).toHaveCount(0);
+  };
   const seller: FundingFixture = { book };
   await page.emulateMedia({ reducedMotion: "reduce" });
   const first = await setup(page, { ...common, funding: seller });
@@ -919,15 +941,16 @@ test("background deposits publish after finality and mirror only the selected as
     await target.locator(".bridgeForm .networkButton").click();
     await target.getByRole("dialog", { name: "Choose USDT network" }).getByRole("option").filter({ hasText: name }).click();
   };
+  await review(page, "00-after");
   await selectNetwork(page, "NEAR");
   await page.getByTestId("otc-offer-ever").fill("10000");
   await page.getByTestId("otc-offer-usdt").fill("10.5");
-  await expect(page.getByTestId("otc-publish-offer")).toHaveText(/Review deposit/);
+  await expect(page.getByTestId("otc-publish-offer")).toHaveText(/Create order/);
   await review(page, "01-sell");
-  await page.getByTestId("otc-publish-offer").click();
+  await openWallet(page, "sendMessage");
   await expect(page.getByTestId("otc-funding")).toContainText("10000.05 EVER");
   await review(page, "02-ever-deposit");
-  await page.getByTestId("otc-send-deposit").click();
+  await page.evaluate(() => (window as any).approveTransfer());
   await expect(page.getByTestId("otc-funding")).toContainText("Waiting for confirmation", {timeout: 15000});
   expect(first.calls.find(c => c.path.endsWith("/reference"))?.body.reference).toBe("8".repeat(64));
   expect(book).toHaveLength(4);
@@ -960,17 +983,19 @@ test("background deposits publish after finality and mirror only the selected as
     await selectNetwork(second, "Ethereum");
     await expect(second.locator("body")).not.toContainText("Total including fees");
     await review(second, "07-network");
-    await second.getByTestId("otc-publish-offer").click();
+    await openWallet(second, "eth_sendTransaction");
     await expect(second.getByTestId("otc-funding")).toContainText("10.915 USDT");
     expect(calls.find(c => c.path === "/offers/funding")?.body).toMatchObject({
       target_id: sale.id, offer: {direction:"buy", stablecoin_network:"ethereum", ever_amount:"10000", usdt_amount:"10.5"},
     });
     await review(second, "08-usdt-deposit");
-    await second.getByTestId("otc-send-deposit").click();
+    await second.evaluate(() => (window as any).approveTransfer());
     await expect.poll(() => calls.filter(c => c.path.endsWith("/reference")).length, {timeout: 15000}).toBe(2);
     expect(await second.evaluate(() => (window as any).evmCalls.filter((m: string) => m === "eth_sendTransaction"))).toHaveLength(1);
     await second.reload();
     await expect(second.getByTestId("otc-funding")).toContainText("Waiting for confirmation");
+    await expect(second.getByTestId("otc-offer-ever")).toHaveValue("10000");
+    expect(await second.evaluate(() => (window as any).evmCalls)).not.toContain("eth_sendTransaction");
     await expect(second.getByTestId("otc-send-deposit")).toHaveCount(0);
     await review(second, "09-confirming");
     book.find(o => o.id === sale.id)!.state = "taken";
@@ -990,6 +1015,25 @@ test("background deposits publish after finality and mirror only the selected as
     await review(second, "12-sell-mirror");
     expect([...first.calls,...calls].filter(c => c.path.endsWith("/accept") || c.path === "/offers" && c.method === "POST")).toHaveLength(0);
   } finally { await second.close(); }
+});
+
+test("reloading during a wallet request recovers the deposit without signing twice", async ({ page }) => {
+  const { calls } = await setup(page, { signedIn: true, verifiedEthereum: true, funding: { book: [] } });
+  await setConnectedWallet(page, "evm", eth);
+  await page.getByTestId("otc-offer-ever").fill("10000");
+  await page.getByTestId("otc-offer-usdt").fill("10.5");
+  await page.evaluate(() => { (window as any).walletConfirmation = new Promise(() => {}); });
+  await page.getByTestId("otc-publish-offer").click();
+  await expect.poll(() => page.evaluate(() => (window as any).everCalls)).toContain("sendMessage");
+  await page.reload();
+  await expect(page.getByTestId("otc-funding")).toContainText("Checking transfer");
+  await expect(page.getByTestId("otc-publish-offer")).toBeDisabled();
+  await page.getByPlaceholder("Transaction hash").fill("8".repeat(64));
+  await page.getByRole("button", { name: "Track transfer" }).click();
+  await expect(page.getByTestId("otc-funding")).toContainText("Waiting for confirmation");
+  expect(calls.filter(c => c.path === "/offers/funding")).toHaveLength(1);
+  expect(calls.filter(c => c.path.endsWith("/reference"))).toHaveLength(1);
+  expect(await page.evaluate(() => (window as any).everCalls)).not.toContain("sendMessage");
 });
 
 test("My orders opens the buyer's funded mirror without a live deal or another transfer", async ({ page }) => {

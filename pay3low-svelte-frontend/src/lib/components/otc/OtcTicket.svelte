@@ -195,7 +195,7 @@
     : !sale.walletReady
       ? say(`Connect ${walletNetworkLabel} wallet`, `Подключить кошелёк ${walletNetworkLabel}`)
       : sale.verifyPayer ? say("Verify payment wallet", "Подтвердить кошелёк оплаты")
-      : sale.background ? say("Review deposit", "Проверить депозит")
+      : sale.background ? say("Create order", "Создать ордер")
       : say("Publish offer", "Опубликовать предложение");
   $: everHint = sale && !sale.everAmount && !usdMode && sale.everApprox ? `≈ ${sale.everApprox}` : "";
   $: usdtHint = sale && !sale.usdtAmount && sale.usdtApprox ? `≈ ${sale.usdtApprox}` : "—";

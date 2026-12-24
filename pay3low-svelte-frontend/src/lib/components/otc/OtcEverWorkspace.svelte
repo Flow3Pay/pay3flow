@@ -362,7 +362,7 @@
   });
 </script>
 <OtcOffers {config} onDirection={chooseSide} onVerifyPayer={() => run(() => verify("ethereum"))}
-  let:mirror let:fundingId let:closeFunding let:fundingUpdated let:showFunding let:depositPending enabled={!!config?.public_offers_available} {direction} {session} {busy} bind:posting={offersBusy} onConnect={() => run(() => session ? verify("everscale") : connectAccount("everscale"))} onPublished={side => { tab = mobile ? side : "trades"; }} let:ticket let:offers let:mine let:history={offerHistory} let:offerError let:onCancel>
+  let:mirror let:signing let:fundingId let:closeFunding let:fundingUpdated let:showFunding let:depositPending enabled={!!config?.public_offers_available} {direction} {session} {busy} bind:posting={offersBusy} onConnect={() => run(() => session ? verify("everscale") : connectAccount("everscale"))} onPublished={side => { tab = mobile ? side : "trades"; }} let:ticket let:offers let:mine let:history={offerHistory} let:offerError let:onCancel>
 <section class="otcWorkspace" data-testid="otc-workspace" data-state={!loaded ? "connecting" : !healthy ? "unavailable" : "connected"}>
   <div class="pageIntro" class:localeLong={$locale !== "en"}><ScrambleHeadline phrases={copy.heroPhrases} active={introCompleted} /></div>
   {#if error}<p class="otcError" role="alert" data-testid="otc-error">{error}</p>{/if}
@@ -373,12 +373,15 @@
     {label:say("Your completed volume","Ваш завершённый объём"),value:session ? decimal(completedVolume(trades),6) : "—",unit:"USDT"},
   ]}>
     <svelte:fragment slot="ticket">
-      {#if fundingId && session}
+      <OtcTicket sale={saleEnabled ? ticket : null} {direction} bind:input {quote} busy={busy || offersBusy || !!fundingId} disabled={!exactInput(input, direction) || unresolvedBooking || (needsWallets && !quote ? !(config?.wallet_login_available ?? config?.enabled) : !healthy || !config?.available || !listing || (!!quote && now > Date.parse(quote.terms.quote_by)))} status={[offerError, notice, quote || saleEnabled ? "" : quoteStatus].filter(Boolean).join(" ")} pendingBooking={unresolvedBooking} pendingBookingLocked={!healthy || !bookingUnknown} onReconcile={() => run(reconcileBooking)} onDirection={chooseSide} onEdit={edited} onRequest={requestQuote} onReview={() => { tab = "orders"; document.getElementById("otc-book-column")?.scrollIntoView({ block: "start", behavior: motionDuration ? "smooth" : "instant" }); }} />
+    </svelte:fragment>
+    <svelte:fragment slot="rail">
+      {#if signing && session}
+        <OtcFunding {session} id={signing.id} {signing} onClose={closeFunding} onUpdate={fundingUpdated} />
+      {:else if fundingId && session}
         {#key fundingId}
           <OtcFunding {session} id={fundingId} onClose={closeFunding} onUpdate={fundingUpdated} />
         {/key}
-      {:else}
-        <OtcTicket sale={saleEnabled ? ticket : null} {direction} bind:input {quote} busy={busy || offersBusy} disabled={!exactInput(input, direction) || unresolvedBooking || (needsWallets && !quote ? !(config?.wallet_login_available ?? config?.enabled) : !healthy || !config?.available || !listing || (!!quote && now > Date.parse(quote.terms.quote_by)))} status={[offerError, notice, quote || saleEnabled ? "" : quoteStatus].filter(Boolean).join(" ")} pendingBooking={unresolvedBooking} pendingBookingLocked={!healthy || !bookingUnknown} onReconcile={() => run(reconcileBooking)} onDirection={chooseSide} onEdit={edited} onRequest={requestQuote} onReview={() => { tab = "orders"; document.getElementById("otc-book-column")?.scrollIntoView({ block: "start", behavior: motionDuration ? "smooth" : "instant" }); }} />
       {/if}
     </svelte:fragment>
     <OtcMarketChart slot="chart" {trades} publicOffers={config?.public_offers_available && (saleEnabled || !trades.length) ? offerHistory : null} />

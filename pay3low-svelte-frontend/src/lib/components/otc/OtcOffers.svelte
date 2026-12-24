@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { locale } from "$lib/i18n";
-  import { getBalances, request, type Config, type Session, type Direction, type WalletBalance } from "$lib/otc/service";
+  import { getBalances, request, sendAttempt, type Config, type Session, type Direction, type WalletBalance } from "$lib/otc/service";
   import { wallets } from "$lib/wallet-session";
   import { requestWalletConnection } from "$lib/wallet-dialog";
   import { sameWalletAddress } from "$lib/wallet-amount";
@@ -34,6 +34,7 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
   let swapMinimums: Record<string, { incoming: string; outgoing: string; fee?: { incoming: string; outgoing: string } }> = {};
   // Server-owned product floor: fees must not dominate a small deal.
   let minStablecoinAmount = "30";
+  let signing = null as OfferFunding | null;
   let mirrorId = "", fundingId = "", fundingState = "";
   $: depositPending = !!fundingId && ["", "prepared", "submitted", "confirming"].includes(fundingState);
   $: background = !!config?.background_offers;
@@ -47,6 +48,7 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
   $: if (mounted && (session?.actor || "") !== loadedActor) {
     const previousActor = loadedActor;
     loadedActor = session?.actor || ""; loadedDirection = direction; mine = []; error = "";
+    signing = null;
     fundingId = fundingState = "";
     if (previousActor || !loadedActor) { mirrorId = ""; everAmount = ""; usdtAmount = ""; stablecoin = "USDT"; savedAddress = ""; key = ""; priceInput = ""; priceMode = false; marketPrice = true; }
     try {
@@ -179,6 +181,7 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
   function clearMirror() { mirrorId = ""; error = ""; edited(); }
   function fundingUpdated(state: string) {
     fundingState = state;
+    if (state !== "prepared") error = "";
     void refresh();
   }
   function showFunding(id: string) {
@@ -213,7 +216,7 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
     void refreshBalances();
   }
   function requestOffer() {
-    if (posting || busy) return;
+    if (posting || busy || fundingId) return;
     if (!seller) onConnect();
     else if (!walletReady) requestWalletConnection(stablecoinNetwork);
     else if (verifyPayer) onVerifyPayer();
@@ -274,9 +277,29 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
       if (background || mirrorId) {
         const order = await request<OfferFunding>("/offers/funding", owner.token,
           { offer: body, target_id: mirrorId || null }, publicationKey);
-        if (session?.token !== owner.token) return;
-        localStorage.setItem(fundingKey, order.id);
-        fundingId = order.id;
+        if (!mounted || session?.token !== owner.token) return;
+        const pending = `pay3flow.otc.sending.${order.id}`;
+        const reference = `pay3flow.otc.reference.${order.attempt.id}`;
+        // Only a deliberate Create Order click may open a wallet. A reload,
+        // an idempotent replay or a lost provider response only resumes tracking.
+        if (order.state === "prepared" && !localStorage.getItem(pending) && !sessionStorage.getItem(reference)) {
+          signing = order;
+          try {
+            await sendAttempt(owner.token, order.attempt, () => {
+              if (!mounted || session?.token !== owner.token || localStorage.getItem(pending)) {
+                throw new Error(say("Check the previous transfer.", "Проверьте предыдущий перевод."));
+              }
+              localStorage.setItem(fundingKey, order.id);
+              localStorage.setItem(pending, "1");
+            });
+          } finally {
+            signing = null;
+            if (mounted && session?.token === owner.token && localStorage.getItem(pending)) fundingId = order.id;
+          }
+        } else {
+          localStorage.setItem(fundingKey, order.id);
+          fundingId = order.id;
+        }
         return;
       }
       const published = await request<Offer>("/offers", owner.token, body, publicationKey);
@@ -387,7 +410,7 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
 </script>
 
 
-<slot {mirror} {fundingId} {closeFunding} {showFunding} {fundingUpdated} {depositPending} {ticket} {offers} {mine} {history} offerError={error} onCancel={cancel} />
+<slot {mirror} {signing} {fundingId} {closeFunding} {showFunding} {fundingUpdated} {depositPending} {ticket} {offers} {mine} {history} offerError={error} onCancel={cancel} />
 
 <style>
   

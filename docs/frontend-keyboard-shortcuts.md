@@ -70,7 +70,7 @@ header and sitemap entries, and re-enable the wall tests in `tests/trends.spec.t
 | Shift+$ | Toggle the amount between USD and EVER |
 | Shift+* | Use the whole available balance |
 | Shift+1, Shift+2, Shift+3 | Activity tabs: orderbook/offers, my orders, history |
-| Shift+Enter | Review or publish the offer |
+| Shift+Enter | Open the wallet for a funded order, or review or publish an offer in other modes |
 | Alt+A | Swap buy and sell |
 
 ## Adding a shortcut
