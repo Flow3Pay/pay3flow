@@ -542,7 +542,7 @@
         autoOpen = false;
       }
       if (!selectedId && autoOpen) {
-        const candidate = sortNewest(active.filter(item => !dismissed.has(item.id)))[0];
+        const candidate = sortNewest(active.filter(item => !item.terms.background && !dismissed.has(item.id)))[0];
         if (candidate) {
           selectedId = candidate.id;
           await present();

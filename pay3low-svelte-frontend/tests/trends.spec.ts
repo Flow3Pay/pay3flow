@@ -1,6 +1,23 @@
 import { expect, test } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 
+test("paused Trends is absent from navigation and the sitemap and redirects old links", async ({ page, request }) => {
+  await page.route("**/api/**", route => route.fulfill({ status: 503, json: {} }));
+  const redirect = await request.get("/trends?lang=ru", { maxRedirects: 0 });
+  expect(redirect.status()).toBe(307);
+  expect(redirect.headers().location).toBe("/");
+  await page.goto("/trends");
+  await expect(page.locator("nav.productNav")).toBeAttached();
+  await expect(page.locator('a[href="/trends"]')).toHaveCount(0);
+  await expect(page.getByTestId("trends-workspace")).toHaveCount(0);
+  expect(new URL(page.url()).pathname).toBe("/");
+  const sitemap = await request.get("/sitemap.xml");
+  expect(sitemap.ok()).toBeTruthy();
+  expect(await sitemap.text()).not.toContain("/trends</loc>");
+});
+
+// Retain the wall tests for reactivation with the page.
+test.describe.skip("Trends wall while the page is paused", () => {
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem("pay3flow-locale", "en"));
   await page.route("**/api/**", (route) => route.fulfill({ status: 503, contentType: "application/json", body: "{}" }));
@@ -317,4 +334,5 @@ test("bricks appear in courses from the bottom and respect reduced motion", asyn
   await page.reload();
   await expect(page.locator(".brickEntry")).toHaveCount(60);
   expect(await page.locator(".brickEntry").evaluateAll((nodes) => nodes.every((node) => getComputedStyle(node).animationName === "none" && getComputedStyle(node).opacity === "1"))).toBe(true);
+});
 });

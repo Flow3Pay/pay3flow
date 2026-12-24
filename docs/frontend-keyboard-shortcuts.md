@@ -30,15 +30,17 @@ always does exactly what a click does.
 
 | Combo | Action |
 | --- | --- |
-| Alt+1 … Alt+4 | Switch product section in nav order: SWAP, OTC, TRENDS, PLATFORMS |
+| Alt+1, Alt+2, Alt+4, Alt+5 | Open SWAP, OTC, PLATFORMS or B2B respectively |
 | Alt+W | Open or close the wallet dialog |
 | Ctrl+Alt+L | Cycle the interface language without opening the picker |
 | Alt+T | Switch light/dark theme |
 | Alt+Backspace | Open the share dialog |
 | Alt+Esc, Alt+M | Open the header menu (Alt+M is the fallback: some systems reserve Alt+Esc) |
 
-The nav combos follow the rendered order (`ScrambleLink` takes `shortcutIndex`),
-so adding a fifth section only needs the next index.
+The header reserves Alt+3 for Trends while that page is paused. Direct
+visits to `/trends` temporarily redirect to the home page. To restore it,
+remove the redirect in `src/routes/trends/+page.server.ts`, uncomment the
+header and sitemap entries, and re-enable the wall tests in `tests/trends.spec.ts`.
 
 ### SWAP
 
@@ -68,7 +70,7 @@ so adding a fifth section only needs the next index.
 | Shift+$ | Toggle the amount between USD and EVER |
 | Shift+* | Use the whole available balance |
 | Shift+1, Shift+2, Shift+3 | Activity tabs: orderbook/offers, my orders, history |
-| Shift+Enter | Review or publish the offer |
+| Shift+Enter | Open the wallet for a funded order, or review or publish an offer in other modes |
 | Alt+A | Swap buy and sell |
 
 ## Adding a shortcut

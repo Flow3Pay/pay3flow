@@ -6,7 +6,7 @@ export const prerender = true;
 const origin = SITE_URL.replace(/\/$/, "");
 
 /** Public pages worth indexing, in descending priority for the crawler. */
-const pages = ["", "providers", "trends", "about", "terms"];
+const pages = ["", "providers", /* "trends", */ "about", "terms"];
 
 function escapeXml(value: string) {
   return value

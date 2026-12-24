@@ -72,6 +72,7 @@
   function statusLabel(state: string) { return labels[state] ?? state.replaceAll("_", " "); }
   /** Risk-free wording for a row: which leg the deal is waiting on. */
   function dealStage(deal: P2pDeal) {
+    if (deal.terms.background) return say("Settling", "Идёт расчёт");
     const token = deal.terms.stablecoin || "USDT";
     return deal.state === "payment_pending" ? say(`Awaiting ${token}`, `Ждёт ${token}`) : say("Awaiting EVER", "Ждёт EVER");
   }
@@ -149,9 +150,10 @@
           </tr></thead>
           <tbody>
             {#each dealItems as deal (deal.id)}
+              {@const side = deal.terms.background && deal.role === "taker" ? "buy" : deal.terms.direction}
               {@const canOpen = !busy || deal.id === walletDealId}
-              <tr data-kind="deal" data-testid="otc-active-deal-row" data-direction={deal.terms.direction} title={`${say("Counterparty", "Контрагент")} ${p2pShortAddress(deal.counterparty_ever || deal.terms.ever_payer)} · ${datePart(Date.parse(deal.created_at))} ${timePart(Date.parse(deal.created_at))}`} on:click={() => canOpen && onDealSelect(deal)}>
-                <td class="obWhen"><button type="button" class="rowOpen" aria-label={`${say("Open order", "Открыть ордер")} ${deal.terms.ever_amount} EVER`} on:click|stopPropagation={() => canOpen && onDealSelect(deal)}><span class="rowHead"><span class="side {deal.terms.direction}">{sideLabel(deal.terms.direction)}</span><span class="status open"><i></i>{dealStage(deal)}</span></span><small>{datePart(Date.parse(deal.created_at))} · {timePart(Date.parse(deal.created_at))}</small></button></td>
+              <tr data-kind="deal" data-testid="otc-active-deal-row" data-direction={side} title={`${say("Counterparty", "Контрагент")} ${p2pShortAddress(deal.counterparty_ever || deal.terms.ever_payer)} · ${datePart(Date.parse(deal.created_at))} ${timePart(Date.parse(deal.created_at))}`} on:click={() => canOpen && onDealSelect(deal)}>
+                <td class="obWhen"><button type="button" class="rowOpen" aria-label={`${say("Open order", "Открыть ордер")} ${deal.terms.ever_amount} EVER`} on:click|stopPropagation={() => canOpen && onDealSelect(deal)}><span class="rowHead"><span class="side {side}">{sideLabel(side)}</span><span class="status open"><i></i>{dealStage(deal)}</span></span><small>{datePart(Date.parse(deal.created_at))} · {timePart(Date.parse(deal.created_at))}</small></button></td>
                 <td class="obPrice"><b>{formatPrice(saleRate(deal.terms.ever_amount, deal.terms.usdt_amount), numberLocale)}</b><small>{deal.terms.stablecoin || "USDT"}</small></td>
                 <td class="obAmount">{formatEver(deal.terms.ever_amount, numberLocale)}</td>
                 <td class="obTotal">{formatEver(deal.terms.usdt_amount, numberLocale)}<small>{deal.terms.stablecoin || "USDT"}</small></td>

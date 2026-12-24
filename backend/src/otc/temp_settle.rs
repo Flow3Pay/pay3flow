@@ -2586,6 +2586,17 @@ impl Service {
                     return Ok(());
                 }
                 let balance = self.refund_balance(row, chain, rpcs).await?;
+                if row.body["offer_refund"] == "usd" {
+                    // A stale balance read cannot discharge an already verified deposit.
+                    let gross = amount::integer(
+                        row.body["fee_policy"]["gross_units"]
+                            .as_str()
+                            .ok_or_else(|| invalid("missing refund amount"))?,
+                    )?;
+                    if balance < gross {
+                        return Err(invalid("confirmed deposit is not yet available for refund"));
+                    }
+                }
                 if balance == 0 {
                     self.release_refunded(
                         &client,
