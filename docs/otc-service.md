@@ -85,7 +85,11 @@ cover finality, selected and simultaneous matches, expiry and refunds.
 Exchange Buy/Sell ticket. `public_offer_directions` in `/config` advertises the
 supported directions. The existing book shows public advertisements
 alongside desk Proposals. With public offers enabled, its labels are Orderbook and
-My orders; History shows the owner’s closed records. There is one terminal and one form.
+My orders. History shows the owner’s closed records. There is one terminal and one form.
+
+The order book shows both USDT and USDC under Price and Total, and EVER
+under Amount. At viewport widths up to 520px the owner and action button
+sit below the values so the currency icons and symbols stay visible.
 
 The author verifies their EVER wallet. Its address sends EVER for a sale and
 receives EVER for a buy offer. The selected network's stablecoin address receives

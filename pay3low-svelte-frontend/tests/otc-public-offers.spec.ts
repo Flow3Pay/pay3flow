@@ -746,6 +746,29 @@ test("a saved publication populates the book and chart even if the following pub
   await expect(page.locator(".chartColumn .marketChart")).toHaveAttribute("data-points", "1");
 });
 
+test("order book currency icons fit inside their price, amount and total headers", async ({ page, isMobile }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await setup(page);
+  const headers = page.locator(".bookColumn .obHead");
+  for (const width of isMobile ? [390, 320, 520, 521] : [1500, 1530, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(headers).toHaveCount(isMobile ? 1 : 2);
+    const icons = headers.locator("img");
+    await expect(icons).toHaveCount(isMobile ? 5 : 10);
+    await icons.evaluateAll(async images => {
+      await document.fonts.ready;
+      await Promise.all(images.map(image => (image as HTMLImageElement).decode()));
+    });
+    await expect.poll(() => icons.evaluateAll(images => images.flatMap(image => {
+      const icon = image.getBoundingClientRect();
+      const cell = image.closest("small")!.getBoundingClientRect();
+      const fits = icon.width >= 12 && icon.height >= 12 && icon.left >= cell.left && icon.right <= cell.right
+        && icon.top >= cell.top && icon.bottom <= cell.bottom;
+      return fits ? [] : [image.getAttribute("src")];
+    })), { message: `Clipped icons at ${width}px` }).toEqual([]);
+  }
+});
+
 test("public book loads despite a failed private history, with asks ascending and bids descending",async({page,isMobile})=>{
   await page.emulateMedia({ reducedMotion: "reduce" });
   const pricesByOffer = [["ask-high", "sell", "3"], ["bid-low", "buy", "1"], ["ask-low", "sell", "2"], ["bid-high", "buy", "1.5"]] as const;
