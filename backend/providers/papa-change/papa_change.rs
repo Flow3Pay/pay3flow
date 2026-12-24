@@ -49,8 +49,8 @@ struct ApiExchange {
 #[serde(rename_all = "camelCase")]
 struct ApiDirection {
     id: u64,
-    #[serde(default)]
-    is_enabled: bool,
+    // The public availableDirections list now omits this field.
+    is_enabled: Option<bool>,
     base_exchange_id: u64,
     target_exchange_id: u64,
     commission_percent: f64,
@@ -208,7 +208,7 @@ impl PapaChangeSource {
         snapshot: &Snapshot,
         direction: &ApiDirection,
     ) -> Option<P2pOffer> {
-        if !direction.is_enabled {
+        if direction.is_enabled == Some(false) {
             return None;
         }
         let base = snapshot.exchange(direction.base_exchange_id)?;
@@ -408,7 +408,10 @@ fn limits(
     let base_max = direction.base_exchange_max_incoming.and_then(positive);
     let target_min = direction.target_exchange_min_outgoing.and_then(positive);
     let target_max = direction.target_exchange_max_outgoing.and_then(positive);
-    let target_balance = target.balance.and_then(positive);
+    let target_balance = match target.balance {
+        Some(balance) => Some(positive(balance)?),
+        None => None,
+    };
 
     let (minimum, maximum, available_asset) = match side {
         P2pSide::BuyCrypto => {
@@ -617,6 +620,25 @@ mod tests {
         assert_eq!(sell[0].price, "95.238095238095");
         assert_eq!(sell[0].min_fiat, "5000");
         assert_eq!(sell[0].max_fiat, "50000");
+    }
+
+    #[test]
+    fn published_usdt_rub_directions_can_omit_enabled_but_must_have_reserves() {
+        let source = source();
+        let mut book = snapshot();
+        let payload = CATALOG.replace("\"isEnabled\":true,", "");
+        let catalog: CatalogResponse = serde_json::from_str(&payload).unwrap();
+        book.directions = catalog.available_directions;
+        for side in [P2pSide::BuyCrypto, P2pSide::SellCrypto] {
+            assert_eq!(source.offers(&query(side), &book).len(), 1);
+        }
+
+        let disabled = CATALOG.replace("\"isEnabled\":true", "\"isEnabled\":false");
+        let catalog: CatalogResponse = serde_json::from_str(&disabled).unwrap();
+        book.directions[0] = catalog.available_directions.into_iter().next().unwrap();
+        book.exchanges.get_mut("24").unwrap().balance = Some(0.0);
+        assert!(source.offers(&query(P2pSide::BuyCrypto), &book).is_empty());
+        assert!(source.offers(&query(P2pSide::SellCrypto), &book).is_empty());
     }
 
     #[test]
