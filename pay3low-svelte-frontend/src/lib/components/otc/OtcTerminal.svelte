@@ -83,7 +83,7 @@
   .marketStat strong { overflow-wrap: anywhere; font-family: var(--font-mono); font-weight: 400; font-size: 13px; font-variant-numeric: tabular-nums; }
   .marketStat strong small { color: var(--color-text-soft); font-size: 11px; }
   .marketStat.last strong { font-size: 18px; letter-spacing: -.04em; }
-  /* The chart and the orderbook stack in the main column; the ticket sits beside them. */
+  /* Public offers span the chart across both columns and align the ticket with the book. */
   .terminalShell { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 380px); gap: 24px; align-items: start; }
   .otcGrid, .railColumn { display: flex; min-width: 0; flex-direction: column; gap: 24px; }
   .chartWide .otcGrid { grid-column: 1 / -1; }

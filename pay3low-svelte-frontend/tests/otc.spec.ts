@@ -469,28 +469,35 @@ test("closing wallet connection discards a late sign-in response and never reque
   expect(f.requests.filter(request => request.path === "/rfqs")).toHaveLength(0);
 });
 
-for (const theme of ["light", "dark"] as const) test(`OTC keeps panels and controls aligned across screen sizes in ${theme} theme`, async ({ page }) => {
+for (const theme of ["light", "dark"] as const) test(`OTC keeps panels and controls aligned across screen sizes in ${theme} theme`, async ({ page, isMobile }) => {
   await fixtures(page, { signedIn: true, state: "accepted", extra: [makeTrade("completed", "sell", "history-fixture")] });
   await page.addInitScript(theme => { localStorage.setItem("pay3flow-theme", theme); localStorage.setItem("pay3flow-locale", "ru"); }, theme);
   await open(page);
   await page.evaluate(() => document.fonts.ready);
   for (const width of [1440, 1024, 768, 390, 320]) {
     await page.setViewportSize({ width, height: 1000 });
+    await expect(page.locator(".activityTabs [role=tab]")).toHaveCount(width <= 640 ? 4 : 3);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     const geometry = await page.evaluate(() => {
       const rect = (node: Element) => { const { x, y, width, height, right, bottom } = node.getBoundingClientRect(); return { x, y, width, height, right, bottom }; };
       const chart = rect(document.querySelector(".chartColumn")!);
       const bridge = rect(document.querySelector(".bridgeColumn")!);
+      const book = rect(document.querySelector(".bookColumn")!);
       const inputs = [...document.querySelectorAll("#otc-input,#otc-receive")].map(rect);
       const clipped = [...document.querySelectorAll<HTMLElement>(".otcWorkspace button,.otcWorkspace p,.otcWorkspace .assetIdentity,.otcWorkspace .marketSelector")].filter(node => node.clientWidth > 1 && node.scrollWidth > node.clientWidth + 1).map(node => node.textContent);
-      return { chart, bridge, inputs, clipped, overflow: document.documentElement.scrollWidth > innerWidth };
+      return { chart, bridge, book, inputs, clipped, overflow: document.documentElement.scrollWidth > innerWidth };
     });
+    if (width === 320 && theme === "dark" && isMobile && process.env.OTC_SCREENSHOTS) {
+      await page.locator(".activityTabs").screenshot({ path: "../docs/screenshots/otc-background/tabs-after.png", animations: "disabled" });
+    }
     expect(geometry.overflow, `page overflow at ${width}px`).toBe(false);
     expect(geometry.clipped, `clipped text at ${width}px`).toEqual([]);
     expect(geometry.inputs[0].width).toBe(geometry.inputs[1].width);
     expect(geometry.inputs[0].height).toBe(geometry.inputs[1].height);
+    expect(geometry.chart.bottom).toBeLessThan(geometry.bridge.y);
     if (width > 980) {
-      expect(Math.abs(geometry.chart.y - geometry.bridge.y)).toBeLessThan(1);
-      expect(geometry.chart.width).toBeGreaterThan(geometry.bridge.width);
+      expect(Math.abs(geometry.book.y - geometry.bridge.y)).toBeLessThan(1);
+      expect(geometry.chart.width).toBeGreaterThan(geometry.bridge.width + geometry.book.width);
     }
     await expect(page.getByTestId("production-safe")).toHaveCount(0);
   }

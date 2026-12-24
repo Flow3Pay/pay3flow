@@ -459,5 +459,8 @@
     .tradeList button { grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; }
     .tradeList button span:last-child { grid-column: 1 / -1; text-align: left; }
   }
+  @media (max-width: 380px) {
+    .activityTabs button { flex-wrap: wrap; align-content: center; gap: 2px; padding-inline: 2px; }
+  }
   @media (prefers-reduced-motion: reduce) { .activityTabs button, .tabIndicator { transition: none; } }
 </style>
