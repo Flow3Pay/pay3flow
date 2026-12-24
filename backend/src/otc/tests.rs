@@ -3855,3 +3855,66 @@ async fn background_expiry_returns_both_late_and_unmatched_deposits_once() {
     drop(db);
     cleanup(service, task).await;
 }
+
+#[tokio::test]
+#[ignore = "requires OTC_TEST_DATABASE_URL"]
+async fn background_worker_finds_and_finalizes_ever_without_a_browser_reference() {
+    use super::repo::funding;
+    use axum::{routing::post, Json, Router};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let (mut service, task, owner, _) = p2p_fixture().await;
+    Arc::make_mut(&mut service.cfg).temp_wallets = true;
+    let sale = service
+        .fund_offer(&owner, "offline", funding_request(false, None))
+        .await
+        .unwrap();
+    let (_, id, proof) = deposit_proof(&sale);
+    let finalized = Arc::new(AtomicBool::new(false));
+    let observed = finalized.clone();
+    let leg = proof.leg;
+    let at = Utc::now().timestamp() + 2;
+    let app = Router::new().route(
+        "/:reader",
+        post(move |Json(body): Json<Value>| {
+            let vars = &body["variables"];
+            let hash = "3".repeat(64);
+            assert!(
+                vars["id"] == hash
+                    || (vars["address"] == leg.recipient && vars["after"].as_i64().unwrap() <= at)
+            );
+            let reply = json!({"data":{"transactions":[{
+                "id":hash,"now":at,"status":if observed.load(Ordering::SeqCst) {3} else {1},
+                "aborted":true,"compute":{"skipped_reason":0},"account_addr":leg.recipient,
+                "balance_delta":leg.amount,"in_message":{"id":"deposit","src":leg.sender,
+                "dst":leg.recipient,"value":leg.transfer_amount,"bounced":false}
+            }]}});
+            async move { Json(reply) }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let rpc = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    Arc::make_mut(&mut service.cfg).everscale_graphql =
+        vec![format!("{base}/a"), format!("{base}/b")];
+
+    let db = service.pool.get().await.unwrap();
+    service.p2p_tick().await.unwrap();
+    let seen = funding::view(&db, &owner, id).await.unwrap();
+    assert_eq!(seen["attempt"]["reference"], "3".repeat(64));
+    assert_eq!(seen["state"], "confirming");
+    assert!(db
+        .query("SELECT id FROM otc_public_offers", &[])
+        .await
+        .unwrap()
+        .is_empty());
+    finalized.store(true, Ordering::SeqCst);
+    service.p2p_tick().await.unwrap();
+    assert_eq!(
+        funding::view(&db, &owner, id).await.unwrap()["state"],
+        "open"
+    );
+    rpc.abort();
+    drop(db);
+    cleanup(service, task).await;
+}
