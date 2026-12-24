@@ -332,6 +332,13 @@ impl Service {
         let tx = client.transaction().await?;
         // Serialize idempotent replays for this account.
         repo::public_offers::lock_account(&tx, &format!("otc-offers:{actor}")).await?;
+        // A pending deposit already owns its publication key, even if an
+        // operator switches to advertisement-only mode before finality.
+        if repo::funding::by_key(&tx, actor, key).await?.is_some() {
+            return Err(Error::Conflict(
+                "publication key is reserved for funding".into(),
+            ));
+        }
         if let Some(row) = repo::public_offers::offer_by_key(&tx, actor, key).await? {
             if row.2 != terms || row.1 != seller {
                 return Err(Error::Conflict(

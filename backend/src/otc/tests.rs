@@ -3622,6 +3622,12 @@ async fn background_publication_and_selected_mirror_are_atomic() {
             .unwrap()
     );
     assert!(funding::view(&db, &taker, first).await.is_err());
+    assert!(matches!(
+        service
+            .post_public_offer(&owner, "first", funding_request(false, None).offer)
+            .await,
+        Err(super::Error::Conflict(_))
+    ));
     assert_eq!(sell["attempt"]["instructions"]["call"]["bounce"], false);
     let hash = "1".repeat(64);
     assert!(service.p2p_submit(&taker, attempt, &hash).await.is_err());
