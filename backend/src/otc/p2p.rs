@@ -783,7 +783,7 @@ impl Service {
         // trader has to see and retry, not a silent reset back to "send".
         repo::p2p::attempts_by_trades(&client, ids).await
     }
-    fn deal_leg(&self, body: &Value, kind: &str) -> Result<Leg> {
+    pub(super) fn deal_leg(&self, body: &Value, kind: &str) -> Result<Leg> {
         let text = |key: &str| body[key].as_str().unwrap_or_default().to_string();
         let (chain, amount, sender, recipient) = match kind {
             "payment" => {
@@ -1144,116 +1144,13 @@ impl Service {
                 "this deal leg already has an unresolved attempt".into(),
             ));
         }
-        let evm_net = if kind == "payout" || super::config::evm_chain_id(&leg.chain).is_none() {
-            None
-        } else if kind == "payment" {
-            match body.get("temp_wallet") {
-                Some(temp) => {
-                    let chain = temp["chain"].as_str().unwrap_or(leg.chain.as_str());
-                    let chain_id = super::config::evm_chain_id(chain).ok_or_else(|| {
-                        invalid("temporary wallet network is not an OTC EVM network")
-                    })?;
-                    let rpcs = self
-                        .cfg
-                        .p2p_evm_rpcs(chain)
-                        .filter(|endpoints| endpoints.len() >= 2)
-                        .ok_or_else(|| invalid("two independent OTC EVM endpoints are required"))?;
-                    let token = temp["token"]
-                        .as_str()
-                        .ok_or_else(|| invalid("temporary wallet token is missing"))?;
-                    Some(super::chain::EvmNet {
-                        rpcs: rpcs.to_vec(),
-                        chain_id,
-                        usdt: token.to_string(),
-                    })
-                }
-                None => Some(self.p2p_net(&body)?),
-            }
-        } else if let Some((fee_network, contract)) = &fee_token {
-            // The fee is collected on the payer's own EVM network, which is not
-            // necessarily the network the deal settles on.
-            let chain_id = super::config::evm_chain_id(fee_network)
-                .ok_or_else(|| invalid("service fee network is not an OTC EVM network"))?;
-            let rpcs = self
-                .cfg
-                .p2p_evm_rpcs(fee_network)
-                .filter(|endpoints| endpoints.len() >= 2)
-                .ok_or_else(|| invalid("two independent OTC EVM endpoints are required"))?;
-            Some(super::chain::EvmNet {
-                rpcs: rpcs.to_vec(),
-                chain_id,
-                usdt: contract.clone(),
-            })
-        } else {
-            Some(self.p2p_net(&body)?)
-        };
-        let call = match (kind, &evm_net) {
-            ("payout", _) => {
-                // A deal's `ever` temporary wallet has no deployed code until its
-                // first outgoing message, so a bounceable deposit would be
-                // returned to the payer and the deal could never be funded.
-                // Direct payouts to a customer wallet stay bounceable.
-                let bounceable =
-                    Self::temp_ever_address(&body).is_none_or(|temp| temp != leg.recipient);
-                json!({"family":"everscale","sender":leg.sender,"recipient":leg.recipient,"amount":leg.transfer_amount,"bounce":bounceable})
-            }
-            (_, Some(net)) => {
-                if super::chain::number(&self.evm_agree(net, "eth_chainId", json!([])).await?)?
-                    != u128::from(net.chain_id)
-                {
-                    return Err(invalid("wrong EVM network"));
-                }
-                let nonce = format!("0x{:x}", self.evm_pending_nonce(net, &leg.sender).await?);
-                let data = super::chain::ethereum::transfer_data(&leg)?;
-                json!({"family":"evm","chain_id":net.chain_id,"from":leg.sender,"to":net.usdt,"data":data,"value":"0x0","nonce":nonce})
-            }
-            (_, None) => {
-                let token = if let Some((_, contract)) = &fee_token {
-                    contract.as_str()
-                } else if kind == "payment" {
-                    // A direct payment to a temporary wallet moves the token the
-                    // wallet actually receives on the payer's chain, which is not
-                    // necessarily the deal's settlement stablecoin contract.
-                    body.get("temp_wallet")
-                        .and_then(|wallet| wallet.get("token"))
-                        .and_then(Value::as_str)
-                        .or_else(|| {
-                            body.get("stablecoin_contract")
-                                .or_else(|| body.get("usdt_contract"))
-                                .and_then(Value::as_str)
-                        })
-                        .ok_or_else(|| invalid("deal token is missing"))?
-                } else {
-                    body.get("stablecoin_contract")
-                        .or_else(|| body.get("usdt_contract"))
-                        .and_then(Value::as_str)
-                        .ok_or_else(|| invalid("deal token is missing"))?
-                };
-                match leg.chain.as_str() {
-                    "tron" => super::chain::tron::call(&leg, token),
-                    "ton" => super::chain::ton::call(&leg, token),
-                    "solana" => super::chain::solana::call(&leg, token),
-                    "near" => super::chain::near::call(&leg, token),
-                    _ => {
-                        return Err(Error::Conflict(
-                            "direct settlement is not configured for this network".into(),
-                        ));
-                    }
-                }
-            }
-        };
-        let checkpoint = match &evm_net {
-            Some(net) => {
-                json!({"block": format!("0x{:x}", self.evm_finalized_height(net).await?)})
-            }
-            None => Value::Null,
-        };
+        let (call, checkpoint) = self.direct_call(&body, kind, &leg, &fee_token).await?;
         // The fixed Ethereum USDT contract already matches the fee asset.
         // Legacy direct deals may lack a provider asset ID.
         let fixed_ethereum_usdt = leg.chain == "ethereum"
-            && evm_net
-                .as_ref()
-                .is_some_and(|net| net.usdt.eq_ignore_ascii_case(super::config::USDT));
+            && call["to"]
+                .as_str()
+                .is_some_and(|token| token.eq_ignore_ascii_case(super::config::USDT));
         let fee_preflight = if kind == "payment"
             && body.get("temp_wallet").is_none()
             && !fixed_ethereum_usdt
@@ -1399,6 +1296,119 @@ impl Service {
             json!({"id": attempt, "state": "prepared", "instructions": instructions});
         tx.commit().await?;
         Ok(result)
+    }
+    pub(super) async fn direct_call(
+        &self,
+        body: &Value,
+        kind: &str,
+        leg: &Leg,
+        fee_token: &Option<(String, String)>,
+    ) -> Result<(Value, Value)> {
+        let evm_net = if kind == "payout" || super::config::evm_chain_id(&leg.chain).is_none() {
+            None
+        } else if kind == "payment" {
+            match body.get("temp_wallet") {
+                Some(temp) => {
+                    let chain = temp["chain"].as_str().unwrap_or(leg.chain.as_str());
+                    let chain_id = super::config::evm_chain_id(chain).ok_or_else(|| {
+                        invalid("temporary wallet network is not an OTC EVM network")
+                    })?;
+                    let rpcs = self
+                        .cfg
+                        .p2p_evm_rpcs(chain)
+                        .filter(|endpoints| endpoints.len() >= 2)
+                        .ok_or_else(|| invalid("two independent OTC EVM endpoints are required"))?;
+                    let token = temp["token"]
+                        .as_str()
+                        .ok_or_else(|| invalid("temporary wallet token is missing"))?;
+                    Some(super::chain::EvmNet {
+                        rpcs: rpcs.to_vec(),
+                        chain_id,
+                        usdt: token.to_string(),
+                    })
+                }
+                None => Some(self.p2p_net(body)?),
+            }
+        } else if let Some((fee_network, contract)) = fee_token {
+            // The fee is collected on the payer's own EVM network, which is not
+            // necessarily the network the deal settles on.
+            let chain_id = super::config::evm_chain_id(fee_network)
+                .ok_or_else(|| invalid("service fee network is not an OTC EVM network"))?;
+            let rpcs = self
+                .cfg
+                .p2p_evm_rpcs(fee_network)
+                .filter(|endpoints| endpoints.len() >= 2)
+                .ok_or_else(|| invalid("two independent OTC EVM endpoints are required"))?;
+            Some(super::chain::EvmNet {
+                rpcs: rpcs.to_vec(),
+                chain_id,
+                usdt: contract.clone(),
+            })
+        } else {
+            Some(self.p2p_net(body)?)
+        };
+        let call = match (kind, &evm_net) {
+            ("payout", _) => {
+                // A deal's `ever` temporary wallet has no deployed code until its
+                // first outgoing message, so a bounceable deposit would be
+                // returned to the payer and the deal could never be funded.
+                // Direct payouts to a customer wallet stay bounceable.
+                let bounceable =
+                    Self::temp_ever_address(body).is_none_or(|temp| temp != leg.recipient);
+                json!({"family":"everscale","sender":leg.sender,"recipient":leg.recipient,"amount":leg.transfer_amount,"bounce":bounceable})
+            }
+            (_, Some(net)) => {
+                if super::chain::number(&self.evm_agree(net, "eth_chainId", json!([])).await?)?
+                    != u128::from(net.chain_id)
+                {
+                    return Err(invalid("wrong EVM network"));
+                }
+                let nonce = format!("0x{:x}", self.evm_pending_nonce(net, &leg.sender).await?);
+                let data = super::chain::ethereum::transfer_data(leg)?;
+                json!({"family":"evm","chain_id":net.chain_id,"from":leg.sender,"to":net.usdt,"data":data,"value":"0x0","nonce":nonce})
+            }
+            (_, None) => {
+                let token = if let Some((_, contract)) = fee_token {
+                    contract.as_str()
+                } else if kind == "payment" {
+                    // A direct payment to a temporary wallet moves the token the
+                    // wallet actually receives on the payer's chain, which is not
+                    // necessarily the deal's settlement stablecoin contract.
+                    body.get("temp_wallet")
+                        .and_then(|wallet| wallet.get("token"))
+                        .and_then(Value::as_str)
+                        .or_else(|| {
+                            body.get("stablecoin_contract")
+                                .or_else(|| body.get("usdt_contract"))
+                                .and_then(Value::as_str)
+                        })
+                        .ok_or_else(|| invalid("deal token is missing"))?
+                } else {
+                    body.get("stablecoin_contract")
+                        .or_else(|| body.get("usdt_contract"))
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| invalid("deal token is missing"))?
+                };
+                match leg.chain.as_str() {
+                    "tron" => super::chain::tron::call(leg, token),
+                    "ton" => super::chain::ton::call(leg, token),
+                    "solana" => super::chain::solana::call(leg, token),
+                    "near" => super::chain::near::call(leg, token),
+                    _ => {
+                        return Err(Error::Conflict(
+                            "direct settlement is not configured for this network".into(),
+                        ));
+                    }
+                }
+            }
+        };
+        let checkpoint = match &evm_net {
+            Some(net) => {
+                json!({"block": format!("0x{:x}", self.evm_finalized_height(net).await?)})
+            }
+            None => Value::Null,
+        };
+        Ok((call, checkpoint))
     }
     async fn p2p_prepare_near_intents(
         &self,
@@ -2365,6 +2375,64 @@ impl Service {
         Ok(())
     }
 
+    pub(super) async fn accrue_payment_fee(
+        tx: &(impl deadpool_postgres::GenericClient + Sync),
+        id: Uuid,
+        offer_id: Uuid,
+        body: &Value,
+    ) -> Result<()> {
+        let basis = amount::integer(
+            body["usdt_units"]
+                .as_str()
+                .ok_or_else(|| invalid("deal terms are malformed"))?,
+        )?;
+        let policy = body
+            .get("fee_policy")
+            .filter(|policy| policy.is_object())
+            .cloned()
+            .unwrap_or_else(|| {
+                let stablecoin = super::public_offers::Stablecoin::from_terms(body)
+                    .map(|stablecoin| stablecoin.symbol())
+                    .unwrap_or("USDT");
+                super::p2p_fee::fee_policy(basis, stablecoin, 0)
+            });
+        let fee_asset = policy
+            .get("asset")
+            .and_then(Value::as_str)
+            .filter(|asset| matches!(*asset, "USDT" | "USDC"))
+            .ok_or_else(|| invalid("deal fee asset is malformed"))?;
+        let basis_asset = policy
+            .get("basis_asset")
+            .and_then(Value::as_str)
+            .unwrap_or(fee_asset);
+        let payer_actor = body
+            .get("fee_payer_actor")
+            .and_then(Value::as_str)
+            .ok_or_else(|| invalid("stablecoin fee payer is missing"))?;
+        let text = |key: &str| -> Result<String> {
+            Ok(policy
+                .get(key)
+                .and_then(Value::as_str)
+                .ok_or_else(|| invalid("deal fee terms are malformed"))?
+                .to_string())
+        };
+        repo::p2p::insert_fee(
+            tx,
+            &id,
+            &offer_id,
+            fee_asset,
+            basis_asset,
+            &text("basis_units")?,
+            &text("fee_units")?,
+            &text("net_units")?,
+            &text("rate")?,
+            &text("version")?,
+            payer_actor,
+        )
+        .await?;
+        Ok(())
+    }
+
     pub(crate) async fn credit_p2p(
         &self,
         attempt: Uuid,
@@ -2472,55 +2540,7 @@ impl Service {
         if kind == "payment" {
             // Accrue the fee once payment is verified, before the seller can
             // release EVER. This lets the fee be collected before payout.
-            let basis = amount::integer(
-                body["usdt_units"]
-                    .as_str()
-                    .ok_or_else(|| invalid("deal terms are malformed"))?,
-            )?;
-            let policy = body
-                .get("fee_policy")
-                .filter(|policy| policy.is_object())
-                .cloned()
-                .unwrap_or_else(|| {
-                    let stablecoin = super::public_offers::Stablecoin::from_terms(&body)
-                        .map(|stablecoin| stablecoin.symbol())
-                        .unwrap_or("USDT");
-                    super::p2p_fee::fee_policy(basis, stablecoin, 0)
-                });
-            let fee_asset = policy
-                .get("asset")
-                .and_then(Value::as_str)
-                .filter(|asset| matches!(*asset, "USDT" | "USDC"))
-                .ok_or_else(|| invalid("deal fee asset is malformed"))?;
-            let basis_asset = policy
-                .get("basis_asset")
-                .and_then(Value::as_str)
-                .unwrap_or(fee_asset);
-            let payer_actor = body
-                .get("fee_payer_actor")
-                .and_then(Value::as_str)
-                .ok_or_else(|| invalid("stablecoin fee payer is missing"))?;
-            let text = |key: &str| -> Result<String> {
-                Ok(policy
-                    .get(key)
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| invalid("deal fee terms are malformed"))?
-                    .to_string())
-            };
-            repo::p2p::insert_fee(
-                &tx,
-                &id,
-                &offer_id,
-                fee_asset,
-                basis_asset,
-                &text("basis_units")?,
-                &text("fee_units")?,
-                &text("net_units")?,
-                &text("rate")?,
-                &text("version")?,
-                payer_actor,
-            )
-            .await?;
+            Self::accrue_payment_fee(&tx, id, offer_id, &body).await?;
         }
         if next == "completed" {
             repo::p2p::settle_offer(&tx, &offer_id).await?;
