@@ -14,6 +14,9 @@ only after the user confirms the transaction in their own wallet.
 - BestChange authenticated rates API and public catalog/direction links.
 - Papa Change public rates and `availableDirections`. A listed direction can
   omit `isEnabled`. An explicit `false` or zero payout reserve excludes it.
+  For RUB, the bank codes `SBERRUB`, `TCSBRUB`, `OZONBRUB` and `RFBRUB` add
+  the catalog names Sberbank, T-Bank, Ozon Bank and Raiffeisenbank to the
+  provider's labels so the same bank filter works for deposits and payouts.
 - Binance, Bybit, OKX, Bitget, MEXC, Cifra Markets, Dzengi, and Gate spot tickers for
   crypto-to-crypto paths.
 - CoW Swap, NEAR Intents and Symbiosis token catalogs and amount-specific quotes;

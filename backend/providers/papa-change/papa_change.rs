@@ -237,15 +237,6 @@ impl PapaChangeSource {
         let (min_fiat, max_fiat, available_asset) =
             limits(query.side, direction, target, price)?;
         let source_url = direction_url(&self.config.public_endpoint, base, target, query.input_amount());
-        let mut payment_methods = vec![fiat.name.trim().to_string()];
-        let english_name = fiat.name_en.trim();
-        if !english_name.is_empty()
-            && !payment_methods
-                .iter()
-                .any(|name| name.eq_ignore_ascii_case(english_name))
-        {
-            payment_methods.push(english_name.to_string());
-        }
 
         Some(P2pOffer {
             market: P2pOfferMarket::DirectExchange,
@@ -259,7 +250,7 @@ impl PapaChangeSource {
             available_asset: number(available_asset),
             min_fiat: number(min_fiat),
             max_fiat: number(max_fiat),
-            payment_methods,
+            payment_methods: payment_methods(fiat),
             pay_time_limit_minutes: None,
             advertiser: Advertiser {
                 id: None,
@@ -445,6 +436,24 @@ fn min_present(values: [Option<f64>; 3]) -> Option<f64> {
     values.into_iter().flatten().reduce(f64::min)
 }
 
+fn payment_methods(fiat: &ApiExchange) -> Vec<String> {
+    // The same bank can have different display names for deposits and payouts.
+    let bank = match fiat.best_change_currency_name.as_deref() {
+        Some("SBERRUB") => "Sberbank",
+        Some("TCSBRUB") => "T-Bank",
+        Some("OZONBRUB") => "Ozon Bank",
+        Some("RFBRUB") => "Raiffeisenbank",
+        _ => "",
+    };
+    let mut methods = Vec::<String>::new();
+    for label in [fiat.name.trim(), fiat.name_en.trim(), bank] {
+        if !label.is_empty() && !methods.iter().any(|name| name.eq_ignore_ascii_case(label)) {
+            methods.push(label.to_string());
+        }
+    }
+    methods
+}
+
 fn is_crypto(exchange: &ApiExchange) -> bool {
     exchange.kind.eq_ignore_ascii_case("crypto")
 }
@@ -624,6 +633,34 @@ mod tests {
         assert_eq!(sell[0].price, "95.238095238095");
         assert_eq!(sell[0].min_fiat, "5000");
         assert_eq!(sell[0].max_fiat, "50000");
+    }
+
+    #[test]
+    fn rub_bank_labels_keep_usdt_directions_for_selected_banks() {
+        let source = source();
+        let mut book = snapshot();
+        for (code, local, english, bank) in [
+            ("SBERRUB", "СБЕР", "SBER", "Sberbank"),
+            ("TCSBRUB", "Т-Банк", "Т-Банк", "T-Bank"),
+            ("OZONBRUB", "OZON Банк", "OZON Банк", "Ozon Bank"),
+            ("RFBRUB", "Райффайзен", "Raiffeisen", "Raiffeisenbank"),
+        ] {
+            let fiat = book.exchanges.get_mut("24").unwrap();
+            fiat.name = local.into();
+            fiat.name_en = english.into();
+            fiat.best_change_currency_name = Some(code.into());
+            for side in [P2pSide::BuyCrypto, P2pSide::SellCrypto] {
+                let mut request = query(side);
+                request.payment_method = Some(bank.into());
+                let offers = source.offers(&request, &book);
+                assert_eq!(offers.len(), 1, "{code} {side:?}");
+                let methods = &offers[0].payment_methods;
+                assert!(methods.iter().any(|name| name == bank));
+                assert!(methods.iter().any(|name| name == local));
+                request.payment_method = Some("VTB".into());
+                assert!(source.offers(&request, &book).is_empty());
+            }
+        }
     }
 
     #[test]
