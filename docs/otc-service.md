@@ -1,16 +1,81 @@
 # EVER/USDT OTC service
 
-The backend owns a durable customer-first OTC workflow and the existing `/#/otc` page uses it. It trades native EVER on Everscale mainnet (global ID 42, 9 decimals) against issuer USDT on Ethereum mainnet (chain ID 1, contract `0xdac17f958d2ee523a2206206994597c13d831ec7`, 6 decimals). This is the Ethereum route selected during planning. The platform never signs a blockchain transaction or holds a customer or desk wallet key. Direct settlement uses two independent transfers. The optional per-trade Safe escrow below holds USDT until a two-owner settlement or an expiry refund; native EVER remains a separate Everscale transfer.
-
-Planned exception (not shipped by default): platform **temporary multi-chain
-intermediary wallets** that the backend creates, encrypts at rest with a
-per-row salt, and signs. See
-[OTC_TEMP_MULTICHAIN_WALLETS.md](OTC_TEMP_MULTICHAIN_WALLETS.md). Customer keys
-remain out of scope.
+The `/#/otc` terminal trades native EVER on Everscale mainnet (global ID 42,
+9 decimals) for six-decimal USDT or USDC. Customers sign their own deposits.
+For funded public orders the backend holds the deposits and signs transfers
+from platform-owned [temporary wallets](OTC_TEMP_MULTICHAIN_WALLETS.md).
+The separate desk and Safe workflows are described below.
 
 ## Setup
 
-### Wallet-owned buy and sell advertisements
+### Background P2P orders
+
+Enable `public_offers_enabled`, `p2p_enabled` and `OTC_TEMP_WALLETS=1` on
+the same deployment. Configure mainnet readers, wallet login, a persistent
+`SECRETS_KEY`, the token catalogue, fee recipients and funded gas treasuries
+as described in the [temporary wallet runbook](otc-temp-wallet-runbook.md).
+Keep the worker, keys and readers available through final settlement or refund.
+The service never needs a customer's private key. The temporary wallet switch
+defaults to off. With P2P enabled, disabling custody blocks new orders.
+
+The terminal reads `background_offers`, `funding_available` and
+`funding_networks` from `GET /api/otc/config`. The chart spans the page above
+the order book and Create Order. Buy EVER and Sell EVER fill the opposite
+side, exact amounts and token. A buyer starts on the seller's receiving
+network and can change the payment network. Clear the selection to edit the
+amounts or make an independent order.
+
+1. With an OTC session, send `POST /api/otc/offers/funding` with an
+   `Idempotency-Key`. Put the offer fields described below in `offer` and
+   supply `target_id` only for an explicitly selected order. A verified EVER
+   address sends or receives EVER. For EVM payments the paying address must
+   also match the verified Ethereum account. Existing amount limits apply,
+   including the deployment's `min_usdt` (default 30) and network floors.
+2. Review the returned `attempt.instructions.leg` and wallet call. A sale
+   requires one ordinary non-bouncing EVER transfer including the forwarding
+   reserve. A purchase requires the seller's net plus the service fee, any
+   WalletConnect supplement and the cost of the booked exact-output route.
+   Send `transfer_amount` in atomic units once. Each request reserves a fresh
+   address. Repeating the key and request returns the saved instructions.
+3. Post the transaction hash in `reference` to
+   `/api/otc/p2p/attempts/{id}/reference` using the **attempt** ID.
+   The browser saves the order ID and retries a lost reference submission
+   without another wallet transfer. After an uncertain handoff, check the
+   original transaction and provide its hash. The owner can poll
+   `GET /api/otc/offers/funding/{id}` using the **order** ID.
+4. Only a successful, final deposit matching the prepared leg can publish.
+   The worker pairs opposite orders from distinct owners with identical
+   integer quantities of EVER and the same stablecoin. Compatible resting
+   orders are matched oldest first. An explicit target always takes
+   precedence. If it disappears, the worker refunds the deposit and never
+   substitutes another order. Unmatched independent orders remain open.
+5. The same transaction marks both orders taken, assigns both deposits to
+   one trade and accrues the fee once. The worker verifies EVER delivery
+   before releasing the seller's stablecoin. Both offers settle together.
+   Neither trader needs to be online after depositing. My orders shows
+   progress without requesting another signature.
+
+A cross-network purchase requires a matching seller before the buyer signs.
+The service binds the exact-output NEAR Intents quote to that seller and
+books the source cost on the buyer's deposit. A resting bid has already
+paid, so a later seller receives on the bid's network. Different networks
+without a booked route do not match. Custody settings determine whether the
+route pays the seller directly or through `usd_out`. A payout that cannot
+deliver the agreed net stays pending for retry or operator recovery.
+
+The private deposit window and the subsequent public listing each last 24
+hours. The owner can cancel an open listing via
+`POST /api/otc/offers/{id}/cancel`. Cancellation, expiry and verified late
+deposits queue a return to the original payer. The status changes from
+`refunding` to `refunded` after delivery. The EVER reserve covers network
+costs. A matched pair cannot be cancelled by either participant.
+
+See [the two-account walkthrough](screenshots/otc-background/) and
+`tests/otc-public-offers.spec.ts` for the browser flow with simulated wallets.
+The PostgreSQL tests named `background_*` in `backend/src/otc/tests.rs`
+cover finality, selected and simultaneous matches, expiry and refunds.
+
+### Advertisement mode with P2P disabled
 
 `public_offers_enabled` enables publication from both sides of the existing
 Exchange Buy/Sell ticket. `public_offer_directions` in `/config` advertises the
@@ -61,8 +126,8 @@ only the publication id, time, direction and amounts, never wallet addresses.
 
 Advertisements are public for 24 hours or until cancellation. They are local to
 Pay3Flow, not accepted trades, federated desk Proposals or payment instructions.
-Acceptance and settlement run through the direct peer-to-peer route below, which
-is separate from the desk and stays available while `enabled` is false.
+After enabling P2P, unexpired advertisements created before the switch can
+still use the legacy acceptance route. New P2P orders require funding.
 
 `GET /api/otc/offers` reads active advertisements; `/offers/history` returns
 sanitized publication history; `/offers/mine` reads the authenticated seller's
@@ -202,7 +267,7 @@ server-owned ever-cli binary. See [setup and limits](otc-everscale-multisig.md).
 The OTC terminal no longer renders that workspace; the routes and tables remain for
 the EVER Wallet tooling that still uses them.
 
-### Direct peer-to-peer settlement
+### Direct peer-to-peer settlement for legacy advertisements
 
 `p2p_enabled` turns an open advertisement into a deal: `POST /offers/:id/accept`
 reserves the offer, books both wallets from the two verified accounts and writes
