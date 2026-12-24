@@ -3775,3 +3775,77 @@ async fn background_matching_in_either_order_and_concurrently() {
     drop(db);
     cleanup(service, task).await;
 }
+
+#[tokio::test]
+#[ignore = "requires OTC_TEST_DATABASE_URL"]
+async fn background_expiry_returns_both_late_and_unmatched_deposits_once() {
+    use super::repo::{funding, temp_wallets};
+    let (mut service, task, owner, taker) = p2p_fixture().await;
+    let cfg = Arc::make_mut(&mut service.cfg);
+    cfg.temp_wallets = true;
+    cfg.temp_gas_reserve = "0.000000000000000001".into();
+    let mut db = service.pool.get().await.unwrap();
+    let ask = service
+        .fund_offer(&owner, "ask", funding_request(false, None))
+        .await
+        .unwrap();
+    let sale = deposit(&service, &ask).await;
+    let buy = service
+        .fund_offer(&taker, "late", funding_request(true, None))
+        .await
+        .unwrap();
+    db.batch_execute("UPDATE otc_offer_funding SET expires_at=now()-interval '1 minute'")
+        .await
+        .unwrap();
+    let bid = deposit(&service, &buy).await;
+    assert_eq!(
+        funding::view(&db, &taker, bid).await.unwrap()["state"],
+        "refunding"
+    );
+    assert_eq!(
+        funding::view(&db, &owner, sale).await.unwrap()["state"],
+        "open"
+    );
+    db.batch_execute("UPDATE otc_public_offers SET expires_at=now()-interval '1 minute'")
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        let tx = db.transaction().await.unwrap();
+        funding::expire(&tx).await.unwrap();
+        tx.commit().await.unwrap();
+    }
+    assert!(service
+        .public_offers(None)
+        .await
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .is_empty());
+    let refunds = temp_wallets::due_ever_payouts(&db).await.unwrap();
+    assert_eq!(refunds.len(), 1);
+    assert_eq!(
+        temp_wallets::refundable_settlements(&db)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(db
+        .query("SELECT id FROM otc_p2p_fees", &[])
+        .await
+        .unwrap()
+        .is_empty());
+    temp_wallets::set_ever_state(&db, &refunds[0].trade_id, "paid", None, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        funding::view(&db, &owner, sale).await.unwrap()["state"],
+        "refunded"
+    );
+    assert!(temp_wallets::due_ever_payouts(&db)
+        .await
+        .unwrap()
+        .is_empty());
+    drop(db);
+    cleanup(service, task).await;
+}
