@@ -4,31 +4,42 @@ import type { PublicOffer } from "../src/lib/otc/public-offers";
 
 const ever = `0:${"a".repeat(64)}`, eth = `0x${"b".repeat(40)}`;
 const trustEth = `0x${"d".repeat(40)}`;
-async function setup(page: Page, options: { signedIn?: boolean; lostResponse?: boolean; verifiedEthereum?: boolean; advertiseWallets?: boolean; cancelledReplay?: boolean; failPublicRefresh?: boolean; failPrivateRefresh?: boolean; initialOffers?: PublicOffer[]; deals?: any[]; balances?: { ever?: string | null; usdt?: string | null; state?: "ok" | "unverified" | "unavailable"; fail?: boolean; networks?: Array<{ symbol: "USDT" | "USDC"; network: string; amount: string | null; state?: "ok" | "unverified" | "unavailable" }> }; destinationAssets?: any[]; minStablecoinAmount?: string } = {}) {
-  const session = { token: "seller-token", actor: "https://relay.example/actors/seller", desk: false, expires_at: "2099-01-01T00:00:00Z", signing_wallet: { chain: "everscale", address: ever }, wallets: [{ chain: "everscale", address: ever, verified_at: new Date().toISOString() }] };
+interface FundingFixture {
+  buyer?: boolean;
+  order?: any;
+  book: PublicOffer[];
+  lostReference?: boolean;
+}
+async function setup(page: Page, options: { funding?: FundingFixture; signedIn?: boolean; lostResponse?: boolean; verifiedEthereum?: boolean; advertiseWallets?: boolean; cancelledReplay?: boolean; failPublicRefresh?: boolean; failPrivateRefresh?: boolean; initialOffers?: PublicOffer[]; deals?: any[]; balances?: { ever?: string | null; usdt?: string | null; state?: "ok" | "unverified" | "unavailable"; fail?: boolean; networks?: Array<{ symbol: "USDT" | "USDC"; network: string; amount: string | null; state?: "ok" | "unverified" | "unavailable" }> }; destinationAssets?: any[]; minStablecoinAmount?: string } = {}) {
+  const funding = options.funding;
+  const account = funding?.buyer ? "buyer" : "seller";
+  const owner = funding?.buyer ? `0:${"f".repeat(64)}` : ever;
+  const session = { token: `${account}-token`, actor: `https://relay.example/actors/${account}`, desk: false, expires_at: "2099-01-01T00:00:00Z", signing_wallet: { chain: "everscale", address: owner }, wallets: [{ chain: "everscale", address: owner, verified_at: new Date().toISOString() }] };
   if (options.verifiedEthereum) session.wallets.push({chain:"ethereum",address:eth,verified_at:new Date().toISOString()});
   const calls: { path: string; method: string; body: any; key: string | undefined }[] = [];
-  const offers = [...(options.initialOffers ?? [])];
+  const offers = funding?.book ?? [...(options.initialOffers ?? [])];
   const keys = new Map<string, any>();
   let lost = options.lostResponse;
   let cancelledReplay = options.cancelledReplay;
-  await page.addInitScript(({ session, signedIn, ever, eth, trustEth, advertiseWallets }) => {
+  await page.addInitScript(({ session, signedIn, ever, eth, trustEth, advertiseWallets, funded }) => {
     localStorage.setItem("pay3flow-locale", "en");
     if (signedIn && !sessionStorage.getItem("public-offer-fixture-initialized")) {
       sessionStorage.setItem("pay3flow.otc.session.v1", JSON.stringify(session));
       sessionStorage.setItem("public-offer-fixture-initialized", "1");
     }
     const browser = window as any;
+    if (funded) localStorage.setItem("pay3flow.evm-connector", "pay3flow-injected");
     browser.everCalls = [];
     browser.evmCalls = [];
     const ethereumProvider = (address: string) => ({
       request: async ({ method }: { method: string }) => {
         browser.evmCalls.push(method);
+        if (funded && method === "eth_sendTransaction") return "0x" + "9".repeat(64);
         if (["eth_accounts", "eth_requestAccounts"].includes(method)) return [address];
         if (method === "eth_chainId") return "0x1";
         if (method === "wallet_requestPermissions") return [{ parentCapability: "eth_accounts" }];
         throw new Error(`Unexpected Ethereum action ${method}`);
-      }, on() {}, off() {},
+      }, on() {}, off() {}, removeListener() {}, isMetaMask: funded,
     });
     browser.ethereum = ethereumProvider(eth);
     if (advertiseWallets) {
@@ -47,6 +58,7 @@ async function setup(page: Page, options: { signedIn?: boolean; lostResponse?: b
     browser.__ever = {
       request: async ({ method }: { method: string }) => {
         browser.everCalls.push(method);
+        if (funded && method === "sendMessage") return { transaction: { id: { hash: "8".repeat(64) } } };
         if (method === "getProviderState") return { selectedConnection: "mainnet", networkId: 42, permissions };
         if (method === "requestPermissions") return permissions = { accountInteraction: { address: ever, publicKey: "a".repeat(64) } };
         if (method === "signData") return { signature: btoa("fixture-login-signature") };
@@ -54,7 +66,7 @@ async function setup(page: Page, options: { signedIn?: boolean; lostResponse?: b
         throw new Error(`Unexpected wallet action ${method}`);
       }, addListener() {}, removeListener() {},
     };
-  }, { session, signedIn: options.signedIn, ever, eth, trustEth, advertiseWallets: options.advertiseWallets });
+  }, { session, signedIn: options.signedIn, ever: owner, funded: !!funding, eth, trustEth, advertiseWallets: options.advertiseWallets });
   await page.route("**/api/**", async route => {
     const req = route.request(), path = new URL(req.url()).pathname.replace("/api/otc", "");
     const body = req.postDataJSON(), key = req.headers()["idempotency-key"];
@@ -78,13 +90,36 @@ async function setup(page: Page, options: { signedIn?: boolean; lostResponse?: b
         response = { balances: [...rows, ...networks] };
       }
     }
-    else if (path === "/config") response = { enabled: false, available: false, public_offers_available: true, public_offer_directions: ["buy","sell"], p2p_available: !!options.deals, p2p_fee: { connection_fee_units: "500000" }, wallet_login_available: true, wallet_login_chains: ["everscale", "ethereum"], demo: false, desk: "", desk_name: "", ever_resource: "", usdt_resource: "" };
+    else if (path === "/config") response = { background_offers: !!funding, funding_available: !!funding, enabled: false, available: false, public_offers_available: true, public_offer_directions: ["buy","sell"], p2p_available: !!options.deals, p2p_fee: { connection_fee_units: "500000" }, wallet_login_available: true, wallet_login_chains: ["everscale", "ethereum"], demo: false, desk: "", desk_name: "", ever_resource: "", usdt_resource: "" };
     else if (path === "/session/challenge") response = { id: "challenge", message: "Sign in only; no transfer", everscale_data: btoa("sign-in") };
     else if (path === "/p2p/assets") response = { assets: [], destination_assets: options.destinationAssets || [], buy_destination_assets: options.destinationAssets || [], min_stablecoin_amount: options.minStablecoinAmount ?? "0.000001" };
     else if (path === "/session/proof" || path === "/session") response = session;
     else if (path === "/session/revoke") response = { revoked: true };
     else if (path === "/p2p/trades") response = { deals: options.deals || [] };
     else if (path === "/trades") response = { trades: [], rfqs: [] };
+    else if (funding && path === "/offers/funding") {
+      const buy = body.offer.direction === "buy";
+      const id = buy ? "b1d00002-50a6-42c6-8242-efa20da17656" : "a5c00001-50a6-42c6-8242-efa20da17656";
+      const attempt = buy ? "payment" : "payout";
+      const recipient = buy ? "0x" + "7".repeat(40) : "0:" + "6".repeat(64);
+      const leg = buy
+        ? { chain: "ethereum", amount: "10915000", transfer_amount: "10915000", sender: eth, recipient }
+        : { chain: "everscale", amount: "10000000000000", transfer_amount: "10000050000000", sender: owner, recipient };
+      const call = buy
+        ? { family: "evm", chain_id: 1, nonce: "0x1", to: "0x" + "2".repeat(40), data: "0x1234" }
+        : { family: "everscale", bounce: false };
+      response = funding.order = { id, target_id: body.target_id, state: "prepared", expires_at: "2099-01-01T00:00:00Z",
+        terms: { ...body.offer, background: true, fee_policy: { precision: 6, net_units: "10500000", fee_units: "315000", route_cost_units: "100000" } },
+        attempt: { id: attempt, kind: attempt, state: "prepared", instructions: { leg, call, submit_path: `/p2p/attempts/${attempt}/reference` } } };
+    } else if (funding && path === `/offers/funding/${funding.order?.id}`) response = funding.order;
+    else if (funding && path.endsWith("/reference")) {
+      if (funding.lostReference) {
+        funding.lostReference = false;
+        return route.abort();
+      }
+      funding.order.state = funding.order.attempt.state = "submitted";
+      response = { tracked: true };
+    }
     else if (path === "/offers" && req.method() === "POST") {
       let offer = keys.get(key!);
       if (!offer) {
@@ -95,7 +130,7 @@ async function setup(page: Page, options: { signedIn?: boolean; lostResponse?: b
       response = offer;
       if (lost) { lost = false; status = 503; response = { error: "Publication response lost" }; }
     } else if (path === "/offers") { response = offers.filter(offer => offer.state === "open"); if (options.failPublicRefresh && offers.length) { status=503;response={error:"Public offer refresh unavailable"};} }
-    else if (path === "/offers/mine") { response = offers; if (options.failPrivateRefresh) {status=503;response={error:"Private offer list unavailable"};} }
+    else if (path === "/offers/mine") { response = funding ? offers.filter(offer => offer.seller_ever === owner) : offers; if (options.failPrivateRefresh) {status=503;response={error:"Private offer list unavailable"};} }
     else if (path === "/offers/history") { response = offers.map(({id,created_at,terms}) => ({id,created_at,terms:{direction:terms.direction || "sell",stablecoin:terms.stablecoin || "USDT",ever_amount:terms.ever_amount,usdt_amount:terms.usdt_amount}})); }
     else if (path.endsWith("/cancel")) { response = offers.find(offer => path.includes(offer.id)); response.state = "cancelled"; }
     await route.fulfill({ status, json: response });
@@ -848,3 +883,100 @@ for (const [phase, title] of [
     await expect(modal.getByTestId("otc-p2p-confirm")).toHaveCount(0);
   });
 }
+
+test("background deposits publish after finality and mirror only the selected ask", async ({ page, browser, isMobile }) => {
+  test.setTimeout(75_000);
+  const review = async (target: Page, step: string) => {
+    if (isMobile || !process.env.OTC_SCREENSHOTS) return;
+    await target.evaluate(() => document.fonts.ready);
+    await target.screenshot({ path: `../docs/screenshots/otc-background/${step}.png`, fullPage: true, animations: "disabled" });
+  };
+  if (!isMobile) await page.setViewportSize({ width: 1600, height: 1100 });
+  const book: PublicOffer[] = ["sell","buy","sell","buy"].map((direction,i) => ({
+    id: `order-${i}`, seller_ever: "0:" + ["e","c","4","d"][i].repeat(64), state:"open",
+    created_at: new Date(Date.now() - (i+1)*3600000).toISOString(), expires_at: "2099-01-01T00:00:00Z",
+    terms: { background: true, direction: direction as "sell" | "buy", ever_amount: ["18000","12000","5500","7200"][i],
+      usdt_amount: ["19.8","12","6.6","6.84"][i], stablecoin:"USDT", stablecoin_network:"ethereum", usdt_address: trustEth },
+  }));
+  const common = { signedIn: true, verifiedEthereum: true, deals: [], destinationAssets: [
+    { symbol: "USDT", network: "ethereum", asset_id: "eth-usdt" },
+    { symbol: "USDT", network: "near", asset_id: "near-usdt" },
+  ] };
+  const seller: FundingFixture = { book };
+  const first = await setup(page, { ...common, funding: seller });
+  await setConnectedWallet(page, "near", "seller.near");
+  const selectNetwork = async (target: Page, name: string) => {
+    await target.locator(".bridgeForm .networkButton").click();
+    await target.getByRole("dialog", { name: "Choose USDT network" }).getByRole("option").filter({ hasText: name }).click();
+  };
+  await selectNetwork(page, "NEAR");
+  await page.getByTestId("otc-offer-ever").fill("10000");
+  await page.getByTestId("otc-offer-usdt").fill("10.5");
+  await expect(page.getByTestId("otc-publish-offer")).toHaveText(/Review deposit/);
+  await review(page, "01-sell");
+  await page.getByTestId("otc-publish-offer").click();
+  await expect(page.getByTestId("otc-funding")).toContainText("10000.05 EVER");
+  await review(page, "02-ever-deposit");
+  await page.getByTestId("otc-send-deposit").click();
+  await expect(page.getByTestId("otc-funding")).toContainText("Waiting for confirmation", {timeout: 15000});
+  expect(first.calls.find(c => c.path.endsWith("/reference"))?.body.reference).toBe("8".repeat(64));
+  expect(book).toHaveLength(4);
+  await review(page, "03-confirming");
+  const sale = seller.order;
+  sale.state = "open";
+  book.push({ id: sale.id, seller_ever: ever, terms: sale.terms, state: "open", created_at: new Date().toISOString(), expires_at: sale.expires_at });
+  await expect(page.getByTestId("otc-funding")).toContainText("Order in the book", {timeout: 10000});
+  await review(page, "04-open");
+  await page.close();
+
+  const buyer: FundingFixture = { buyer: true, book, lostReference: true };
+  const second = await browser.newPage({ viewport: isMobile ? {width: 412,height: 915} : {width: 1600,height: 1100} });
+  try {
+    const {calls} = await setup(second, { ...common, funding: buyer });
+    if (isMobile) await second.locator("#otc-sell-tab").click();
+    await setConnectedWallet(second, "evm", eth);
+    const line = second.locator(".obRow").filter({hasText: "10,000"});
+    await expect(line.getByTestId("otc-offer-take")).toHaveText("Buy EVER");
+    await review(second, "05-buyer");
+    await line.getByTestId("otc-offer-take").click();
+    await expect(second.getByTestId("otc-mirror")).toContainText(sale.id.slice(0,8));
+    await expect(second.getByTestId("otc-offer-ever")).toHaveValue("10000");
+    await expect(second.getByTestId("otc-offer-usdt")).toHaveValue("10.5");
+    await expect(second.getByTestId("otc-offer-ever")).not.toBeEditable();
+    await expect(second.locator(".bridgeForm .networkButton")).toContainText("NEAR");
+    await expect(second.getByRole("dialog")).toHaveCount(0);
+    await review(second, "06-mirror");
+    await selectNetwork(second, "Ethereum");
+    await expect(second.locator("body")).not.toContainText("Total including fees");
+    await review(second, "07-network");
+    await second.getByTestId("otc-publish-offer").click();
+    await expect(second.getByTestId("otc-funding")).toContainText("10.915 USDT");
+    expect(calls.find(c => c.path === "/offers/funding")?.body).toMatchObject({
+      target_id: sale.id, offer: {direction:"buy", stablecoin_network:"ethereum", ever_amount:"10000", usdt_amount:"10.5"},
+    });
+    await review(second, "08-usdt-deposit");
+    await second.getByTestId("otc-send-deposit").click();
+    await expect.poll(() => calls.filter(c => c.path.endsWith("/reference")).length, {timeout: 15000}).toBe(2);
+    expect(await second.evaluate(() => (window as any).evmCalls.filter((m: string) => m === "eth_sendTransaction"))).toHaveLength(1);
+    await second.reload();
+    await expect(second.getByTestId("otc-funding")).toContainText("Waiting for confirmation");
+    await expect(second.getByTestId("otc-send-deposit")).toHaveCount(0);
+    await review(second, "09-confirming");
+    book.find(o => o.id === sale.id)!.state = "taken";
+    buyer.order.state = "taken";
+    await expect(second.getByTestId("otc-funding")).toContainText("Matched", {timeout: 10000});
+    await expect(line).toHaveCount(0);
+    await review(second, "10-matched");
+    buyer.order.state = "settled";
+    await expect(second.getByTestId("otc-funding")).toContainText("Trade settled", {timeout: 10000});
+    await review(second, "11-settled");
+    await second.getByRole("button", {name: "New order"}).click();
+    if (isMobile) await second.locator("#otc-buy-tab").click();
+    await second.locator(".obRow").filter({hasText: "12,000"}).getByTestId("otc-offer-take").click();
+    await expect(second.getByTestId("otc-mirror")).toContainText("order-1");
+    await expect(second.getByTestId("otc-offer-ever")).toHaveValue("12000");
+    await expect(second.locator(".sideTabs").getByRole("button",{name:"Sell EVER"})).toHaveAttribute("aria-pressed","true");
+    await review(second, "12-sell-mirror");
+    expect([...first.calls,...calls].filter(c => c.path.endsWith("/accept") || c.path === "/offers" && c.method === "POST")).toHaveLength(0);
+  } finally { await second.close(); }
+});
