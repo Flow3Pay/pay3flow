@@ -160,8 +160,10 @@ with `routes_exhaustive: false`. The full window follows without a pacing delay.
 For a request with an input amount or network, a matching offer from one
 direct exchanger can arrive before another venue has been checked. The
 service streams that first result, then queries selected exchangers missing
-from the filtered background snapshot or Fmatch page. It combines the results
-under the original filters. The status of each source records whether its
+from the filtered background snapshot or Fmatch page. BestChange and Papa
+Change rebuild their direction links and applicable rates for the actual
+input. An identical completed query can reuse its cached result. The service
+combines offers under the original filters. The status of each source records whether its
 result came from cache.
 
 ## Find one P2P leg

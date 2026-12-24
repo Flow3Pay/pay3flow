@@ -365,6 +365,10 @@ impl P2pSource for BestChangeSource {
         P2pOfferMarket::DirectExchange
     }
 
+    fn requires_exact_input(&self) -> bool {
+        true
+    }
+
     fn timeout(&self, _default: Duration) -> Duration {
         Duration::from_millis(self.config.timeout_ms)
     }
@@ -1085,6 +1089,37 @@ mod tests {
             let amount = if buy { "25000" } else { "250" };
             assert!(offers[0].source_url.ends_with(&format!("fromAmount={amount}")));
         }
+    }
+
+    #[test]
+    fn broad_rub_search_shares_the_result_limit_across_payment_units() {
+        let mut source = source();
+        source.config.max_results = 2;
+        let mut catalog = Catalog { units: Vec::new(), changers: HashMap::new() };
+        for (id, code, slug) in [(1, "SBPRUB", "sbp"), (2, "SBERRUB", "sberbank"), (3, "USDTTRC20", "tether-trc20")] {
+            catalog.units.push(CatalogUnit {
+                id,
+                code: code.into(),
+                crypto: id == 3,
+                route_asset: (id == 3).then(|| Asset::new("USDT", Some("tron")).unwrap()),
+                slug: slug.into(),
+                search_text: normalize(slug),
+                order: id as usize,
+            });
+        }
+        let query = P2pSearchQuery {
+            payment_method: None,
+            ..query(P2pSide::BuyCrypto)
+        };
+        let rates: RateResponse = serde_json::from_value(serde_json::json!({"rates": {
+            "1-3": [{"changer": 1, "rate": 90}, {"changer": 2, "rate": 91}],
+            "2-3": [{"changer": 3, "rate": 92}]
+        }})).unwrap();
+        let pairs = fiat_pairs(&catalog, &query).unwrap();
+        let offers = source.offers_from_rates(&query, &catalog, &pairs, &rates);
+        assert_eq!(offers.len(), 2);
+        assert_eq!(offers[0].payment_methods, ["SBP"]);
+        assert_eq!(offers[1].payment_methods, ["sberbank"]);
     }
 
     #[test]

@@ -345,6 +345,10 @@ pub(crate) trait P2pSource: Send + Sync {
     fn timeout(&self, default: Duration) -> Duration {
         default
     }
+    /// Rates or direction links depend on the exact amount being sent.
+    fn requires_exact_input(&self) -> bool {
+        false
+    }
     async fn search(&self, query: &P2pSearchQuery) -> Result<Vec<P2pOffer>>;
 }
 
@@ -1094,16 +1098,18 @@ impl P2pSearchService {
                 response.sources = source_statuses_from_offers(&response.offers);
                 if usable_fmatch_response(&response) {
                     let response = self.complete_direct_offers(response, updates).await;
-                    if response.sources.iter().all(|status| status.ok) {
+                    if usable_fmatch_response(&response)
+                        && response.sources.iter().all(|status| status.ok)
+                    {
                         self.cache_response(cache_key.clone(), response.clone());
+                        spawn_fmatch_answer_persist(
+                            backend.pool.clone(),
+                            cache_key.clone(),
+                            response.clone(),
+                            "fmatch",
+                            backend.answer_ttl,
+                        );
                     }
-                    spawn_fmatch_answer_persist(
-                        backend.pool.clone(),
-                        cache_key.clone(),
-                        response.clone(),
-                        "fmatch",
-                        backend.answer_ttl,
-                    );
                     response
                 } else {
                     self.fmatch_cache_or_provider(
@@ -1182,7 +1188,8 @@ impl P2pSearchService {
             .cached_fmatch_answer(backend, cache_key, query.clone(), market, reason)
             .await?
         {
-            return Ok(self.complete_direct_offers(cached, updates).await);
+            // The database key already identifies the exact input and network.
+            return Ok(cached);
         }
         tracing::warn!(reason, "Fmatch cache miss; using live P2P providers");
         let response = self.run_search(query, updates.cloned(), market).await?;
@@ -1396,7 +1403,7 @@ impl P2pSearchService {
 
     // A broad snapshot or a bounded Fmatch page can cover one exchanger but
     // miss every matching network or amount at another. Keep the hits visible
-    // while querying only the missing venues, without relaxing the filters.
+    // while querying missing or amount-dependent venues with the same filters.
     async fn complete_direct_offers(
         &self,
         mut response: P2pSearchResponse,
@@ -1410,14 +1417,20 @@ impl P2pSearchService {
             .sources
             .iter()
             .filter(|source| source.market() == P2pOfferMarket::DirectExchange)
-            .map(|source| source.name())
-            .filter(|name| {
+            .filter(|source| {
                 query
                     .sources
                     .as_deref()
-                    .is_none_or(|sources| sources.split(',').any(|s| s == *name))
+                    .is_none_or(|sources| sources.split(',').any(|s| s == source.name()))
             })
-            .filter(|name| !response.offers.iter().any(|offer| offer.source == *name))
+            .filter(|source| {
+                (query.input_amount().is_some() && source.requires_exact_input())
+                    || !response
+                        .offers
+                        .iter()
+                        .any(|offer| offer.source == source.name())
+            })
+            .map(|source| source.name())
             .collect::<Vec<_>>();
         if missing.is_empty() {
             return response;
@@ -1427,7 +1440,14 @@ impl P2pSearchService {
             ..query.clone()
         };
         tracing::debug!(sources = ?missing, "p2p.direct_offers.fetch_missing");
-        if let Some(updates) = updates {
+        // Never stream a default tier as an amount-specific quote.
+        response
+            .offers
+            .retain(|offer| !missing.contains(&offer.source.as_str()));
+        response
+            .sources
+            .retain(|s| !missing.contains(&s.source.as_str()));
+        if let Some(updates) = updates.filter(|_| !response.offers.is_empty()) {
             let _ = updates.send(response.clone()).await;
         }
         let (offers, statuses) = self
@@ -1438,9 +1458,12 @@ impl P2pSearchService {
                 self.provider_search_semaphores.clone(),
             )
             .await;
-        response
-            .sources
-            .retain(|s| !missing.contains(&s.source.as_str()));
+        if response.offers.is_empty() {
+            response.cached = false;
+            response.stale = false;
+            response.source = "provider".into();
+            response.observed_at = Some(Utc::now());
+        }
         response.sources.extend(statuses);
         response.offers.extend(offers);
         build_search_response(

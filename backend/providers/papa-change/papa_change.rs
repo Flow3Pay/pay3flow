@@ -288,6 +288,10 @@ impl P2pSource for PapaChangeSource {
         P2pOfferMarket::DirectExchange
     }
 
+    fn requires_exact_input(&self) -> bool {
+        true
+    }
+
     fn timeout(&self, default: Duration) -> Duration {
         Duration::from_millis(self.config.timeout_ms).min(default)
     }
@@ -641,8 +645,8 @@ mod tests {
         assert!(source.offers(&query(P2pSide::SellCrypto), &book).is_empty());
     }
 
-    #[test]
-    fn usdt_sale_uses_the_input_amount_for_tiers_and_the_exchange_link() {
+    #[tokio::test]
+    async fn usdt_sale_uses_the_input_amount_for_tiers_and_the_exchange_link() {
         let mut snapshot = snapshot();
         snapshot.directions[1].base_volume_rate_ranges.push(VolumeRateRange {
             min: Some(200.0),
@@ -650,13 +654,30 @@ mod tests {
             rate: 1.05,
             is_main: false,
         });
-        let query = P2pSearchQuery {
+        let provider = source();
+        *provider.cache.lock().await = Some(CachedSnapshot {
+            loaded_at: Instant::now(),
+            value: Arc::new(snapshot),
+        });
+        let service = crate::p2p::P2pSearchService::with_sources(
+            vec![Arc::new(provider)],
+            Duration::from_secs(1),
+        );
+        let market = Some(P2pOfferMarket::DirectExchange);
+        let broad = P2pSearchQuery {
             amount: None,
-            asset_amount: Some(250.0),
-            network: Some("tron".into()),
+            payment_method: None,
             ..query(P2pSide::SellCrypto)
         };
-        let sell = source().offers(&query, &snapshot);
+        let first = service.search_market(broad.clone(), market).await.unwrap();
+        assert_eq!(first.offers[0].price, "95.238095238095");
+
+        let exact = P2pSearchQuery {
+            asset_amount: Some(250.0),
+            network: Some("tron".into()),
+            ..broad
+        };
+        let sell = service.search_market(exact, market).await.unwrap().offers;
         assert_eq!(sell.len(), 1);
         assert_eq!(sell[0].price, "100");
         assert!(sell[0].source_url.ends_with("&amt_from=250"));
