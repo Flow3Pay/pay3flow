@@ -12,6 +12,7 @@
 import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
   import { isEverscaleAddress } from "$lib/everscale-wallet";
   export let publicOffers: PublicOffer[] = [], ownIds: string[] = [];
+  export let depositPending = false;
   export let onMirror: (offer: PublicOffer) => void = () => {};
   export let onCancel: (id: string) => void = () => {};
   export let onAccept: (id: string, destination?: {
@@ -224,7 +225,7 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
     <span class="obPrice"><b data-testid="otc-book-price">{formatPrice(level.price, numberLocale)}</b><small>{token}</small></span>
     <span class="obAmount">{formatEver(level.amount, numberLocale)}</span>
     <span class="obTotal">{formatEver(level.total, numberLocale)}<small>{token}</small></span>
-    <button type="button" class="obTake" class:takeBuy={taker === "buy"} class:takeSell={taker === "sell"} data-testid="otc-offer-take" aria-label={`${level.own ? say("Your offer", "Ваш оффер") + ". " : ""}${say("Offer details", "Детали оффера")}: ${formatPrice(level.price, numberLocale)} ${token} / EVER`} on:click={() => showOffer(level.offer)}>{taker === "buy" ? say("Buy EVER", "Купить EVER") : taker === "sell" ? say("Sell EVER", "Продать EVER") : say("Details", "Детали")}</button>
+    <button type="button" class="obTake" class:takeBuy={taker === "buy"} class:takeSell={taker === "sell"} data-testid="otc-offer-take" disabled={depositPending && !level.own} aria-label={`${level.own ? say("Your offer", "Ваш оффер") + ". " : ""}${say("Offer details", "Детали оффера")}: ${formatPrice(level.price, numberLocale)} ${token} / EVER`} on:click={() => showOffer(level.offer)}>{taker === "buy" ? say("Buy EVER", "Купить EVER") : taker === "sell" ? say("Sell EVER", "Продать EVER") : say("Details", "Детали")}</button>
   </div>
 {/snippet}
 
@@ -319,7 +320,7 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
   <dialog bind:this={dialog} class="offerDialog" aria-labelledby="otc-offer-details-title" on:cancel|preventDefault={closeOffer} on:click={(event) => { if (event.target === dialog) closeOffer(); }}>
     <div class="dialogHead"><div><span class="dialogEyebrow" class:sell={side === "sell"}>{side === "buy" ? say("BUY OFFER", "ОФФЕР НА ПОКУПКУ") : say("SELL OFFER", "ОФФЕР НА ПРОДАЖУ")}</span><h2 id="otc-offer-details-title">{say("Offer details", "Детали оффера")}</h2></div><button type="button" class="iconButton" aria-label={say("Close", "Закрыть")} on:click={closeOffer}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></button></div>
     <div class="dialogSummary"><div><span>{say("Price", "Цена")}</span><strong>{saleRate(selected.terms.ever_amount,selected.terms.usdt_amount)} <small>{token} / EVER</small></strong></div><div><span>{say("Amount", "Количество")}</span><strong>{selected.terms.ever_amount} <small>EVER</small></strong></div><div><span>{say("Total", "Сумма")}</span><strong>{selected.terms.usdt_amount} <small>{token}</small></strong></div></div>
-    {#if fee}
+    {#if fee && !selected.terms.background}
       <p class="feeSummary">
         {say("Service fee", "Комиссия сервиса")}: {fee.serviceFee} USDT (3%){fee.connectionFee && fee.connectionFee !== "0" ? ` + WalletConnect ${fee.connectionFee} USDT` : ""}.
         {token === "USDC" ? say("Calculated at nominal 1:1 USDC/USDT parity.", "Рассчитана по номинальному курсу 1:1 USDC/USDT.") : ""}

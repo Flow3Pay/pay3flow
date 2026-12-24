@@ -95,6 +95,7 @@ export interface P2pFeePolicy {
 
 export interface P2pDealTerms {
   background?: boolean;
+  mirror_offer_id?: string;
   direction: "buy" | "sell";
   stablecoin?: "USDT" | "USDC";
   stablecoin_network?: string;
@@ -169,6 +170,7 @@ export function p2pBothConfirmed(deal: P2pDeal): boolean {
 
 /** The leg the current viewer has to sign in the current deal state. */
 export function p2pKind(deal: P2pDeal): P2pLeg | null {
+  if (deal.terms.background) return null;
   if (deal.state === "payment_pending" && deal.my_leg === "payment") return "payment";
   if (deal.state === "delivery_pending" && deal.my_leg === "payout") return "payout";
   return null;

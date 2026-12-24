@@ -34,7 +34,8 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
   let swapMinimums: Record<string, { incoming: string; outgoing: string; fee?: { incoming: string; outgoing: string } }> = {};
   // Server-owned product floor: fees must not dominate a small deal.
   let minStablecoinAmount = "30";
-  let mirrorId = "", fundingId = "";
+  let mirrorId = "", fundingId = "", fundingState = "";
+  $: depositPending = !!fundingId && ["", "prepared", "submitted", "confirming"].includes(fundingState);
   $: background = !!config?.background_offers;
   $: fundingKey = session ? `pay3flow.otc.funding.v1:${session.actor}` : "";
   let mounted = false, generation = 0, loadedActor = "";
@@ -46,7 +47,7 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
   $: if (mounted && (session?.actor || "") !== loadedActor) {
     const previousActor = loadedActor;
     loadedActor = session?.actor || ""; loadedDirection = direction; mine = []; error = "";
-    fundingId = "";
+    fundingId = fundingState = "";
     if (previousActor || !loadedActor) { mirrorId = ""; everAmount = ""; usdtAmount = ""; stablecoin = "USDT"; savedAddress = ""; key = ""; priceInput = ""; priceMode = false; marketPrice = true; }
     try {
       fundingId = localStorage.getItem(fundingKey) || "";
@@ -176,8 +177,20 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
   function resetDirection(next: Direction) { clearMirror(); loadedDirection = next; amountSource = next === "buy" ? "usdt" : "ever"; stablecoinNetwork = "ethereum"; key = ""; }
   function edited() { key = ""; }
   function clearMirror() { mirrorId = ""; error = ""; edited(); }
+  function fundingUpdated(state: string) {
+    fundingState = state;
+    void refresh();
+  }
+  function showFunding(id: string) {
+    if (!depositPending && id !== fundingId) {
+      fundingState = "";
+      fundingId = id;
+    }
+    document.getElementById("otc-bridge-column")?.scrollIntoView({ block: "nearest" });
+  }
   function mirror(offer: Offer) {
-    if (posting || busy || fundingId) return;
+    if (posting || busy || depositPending) return;
+    if (fundingId) closeFunding();
     const terms = offer.terms;
     loadedDirection = terms.direction === "buy" ? "sell" : "buy";
     onDirection(loadedDirection);
@@ -194,7 +207,7 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
   function closeFunding() {
     localStorage.removeItem(fundingKey);
     localStorage.removeItem(draftKey);
-    fundingId = everAmount = usdtAmount = "";
+    fundingId = fundingState = everAmount = usdtAmount = "";
     clearMirror();
     void refresh();
     void refreshBalances();
@@ -374,7 +387,7 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
 </script>
 
 
-<slot {mirror} {fundingId} {closeFunding} refreshOffers={refresh} {ticket} {offers} {mine} {history} offerError={error} onCancel={cancel} />
+<slot {mirror} {fundingId} {closeFunding} {showFunding} {fundingUpdated} {depositPending} {ticket} {offers} {mine} {history} offerError={error} onCancel={cancel} />
 
 <style>
   

@@ -8,7 +8,7 @@
   export let id: string;
   export let session: Session;
   export let onClose: () => void;
-  export let onUpdate: () => void;
+  export let onUpdate: (state: string) => void;
 
   let order: OfferFunding | null = null;
   let active = false, busy = false, sent = false;
@@ -38,7 +38,7 @@
       if (!active) return;
       if (current.state !== order?.state) {
         error = "";
-        onUpdate();
+        onUpdate(current.state);
       }
       order = current;
       sent = !!localStorage.getItem(pendingKey);

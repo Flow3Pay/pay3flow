@@ -980,3 +980,28 @@ test("background deposits publish after finality and mirror only the selected as
     expect([...first.calls,...calls].filter(c => c.path.endsWith("/accept") || c.path === "/offers" && c.method === "POST")).toHaveLength(0);
   } finally { await second.close(); }
 });
+
+test("My orders opens the buyer's funded mirror without a live deal or another transfer", async ({ page }) => {
+  const bid = "buyer-deposit";
+  const terms = { background: true, direction: "buy", stablecoin: "USDT", ever_amount: "10000", usdt_amount: "10.5" };
+  const funding: FundingFixture = { buyer: true, book: [], order: {
+    id: bid, terms, state: "taken", target_id: "sale",
+    attempt: { id: "payment", state: "verified", instructions: {
+      leg: { chain: "ethereum", amount: "10815000", transfer_amount: "10815000", recipient: eth },
+    } },
+  } };
+  const deal = {
+    id: "deal", offer_id: "sale", state: "delivery_pending", role: "taker", counterparty: "seller",
+    terms: { ...terms, direction: "sell", mirror_offer_id: bid, ever_payer: ever },
+    my_leg: "payment", counterparty_leg: "payout", my_confirmed: true, counterparty_confirmed: true,
+    created_at: new Date().toISOString(), attempts: [],
+  };
+  await setup(page, { signedIn: true, verifiedEthereum: true, funding, deals: [deal] });
+  await page.locator("#otc-orders-tab").click();
+  await expect(page.getByTestId("otc-active-deal-row")).toContainText("Settling");
+  await expect(page.getByTestId("otc-active-deal-row")).toHaveAttribute("data-direction", "buy");
+  await page.getByTestId("otc-open-active-deal").click();
+  await expect(page.getByTestId("otc-funding")).toContainText("Matched");
+  await expect(page.getByTestId("otc-p2p-modal")).toHaveCount(0);
+  await expect(page.getByTestId("otc-send-deposit")).toHaveCount(0);
+});
