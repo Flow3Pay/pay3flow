@@ -155,6 +155,13 @@ with `routes_exhaustive: false`. The full window follows without a pacing delay.
 `pay3flow_backend::p2p` to compare `p2p.route_search.first_result` with
 `p2p.route_search.completed` for a search ID.
 
+For a request with an input amount or network, a matching offer from one
+direct exchanger can arrive before another venue has been checked. The
+service streams that first result, then queries selected exchangers missing
+from the filtered background snapshot or Fmatch page. It combines the results
+under the original filters. The status of each source records whether its
+result came from cache.
+
 ## Find one P2P leg
 
 ```text

@@ -1438,3 +1438,78 @@ async fn usdt_rub_keeps_matching_exchange_and_p2p_offers_before_the_leg_limit() 
         assert_eq!(sources, ["bestchange", "rapira"], "{side:?}");
     }
 }
+
+#[tokio::test]
+async fn partial_snapshot_keeps_matching_venues_and_fetches_missing_networks() {
+    let market = Some(P2pOfferMarket::DirectExchange);
+    let mut cached = offer("whitebird", "92", "0", "100000", 100);
+    cached.market = P2pOfferMarket::DirectExchange;
+    cached.fiat = "RUB".into();
+    cached.network = Some("tron".into());
+    cached.payment_methods = vec!["SBP".into()];
+    let mut matching = cached.clone();
+    matching.source = "bestchange".into();
+    matching.ad_id = "live".into();
+    let mut other_network = matching.clone();
+    other_network.network = Some("ethereum".into());
+    other_network.ad_id = "cached".into();
+
+    let direct = |name, offers| {
+        Arc::new(DirectStubSource(StubSource {
+            name,
+            offers,
+            delay: Duration::ZERO,
+        })) as Arc<dyn P2pSource>
+    };
+    let service = P2pSearchService::with_sources(
+        vec![
+            direct("whitebird", vec![]),
+            direct("bestchange", vec![matching]),
+            Arc::new(FailingDirectStubSource),
+        ],
+        Duration::from_secs(1),
+    );
+    let broad: P2pSearchQuery = serde_json::from_value(json!({
+        "fiat":"RUB", "asset":"USDT", "side":"buy", "limit":100,
+        "sources":"bestchange,whitebird"
+    }))
+    .unwrap();
+    let offers = [cached, other_network];
+    service.cache_provider_snapshot(
+        &broad,
+        market,
+        build_search_response(
+            broad.clone(),
+            &offers,
+            source_statuses_from_offers(&offers),
+            false,
+            "provider",
+            false,
+            Some(Utc::now()),
+        ),
+    );
+    let query = P2pSearchQuery {
+        network: Some("tron".into()),
+        amount: Some(25_000.0),
+        payment_method: Some("SBP".into()),
+        ..broad
+    };
+    let (tx, mut rx) = mpsc::channel(8);
+    let response = service
+        .stream_search_market(query, tx, market)
+        .await
+        .unwrap();
+    assert_eq!(response.offers.len(), 2);
+    assert!(response.offers.iter().any(|offer| offer.ad_id == "live"));
+    assert_eq!(response.sources.len(), 2);
+    assert!(response
+        .sources
+        .iter()
+        .any(|s| s.source == "whitebird" && s.cached));
+    assert!(response
+        .sources
+        .iter()
+        .any(|s| s.source == "bestchange" && !s.cached));
+    assert_eq!(rx.recv().await.unwrap().offers.len(), 1);
+    assert_eq!(rx.recv().await.unwrap().offers, response.offers);
+}
