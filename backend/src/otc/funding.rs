@@ -112,7 +112,11 @@ impl Service {
             terms,
             target: input.target_id,
         };
-        let candidate = funding.candidate(&tx, buy).await?;
+        let candidate = if buy || funding.target.is_some() {
+            funding.candidate(&tx, buy, false).await?
+        } else {
+            None
+        };
         if funding.target.is_some() && candidate.is_none() {
             return Err(Error::Conflict(
                 "selected offer is no longer available or does not match".into(),
@@ -237,7 +241,7 @@ impl Service {
             None
         } else {
             funding
-                .candidate(&tx, funding.route.get("intents_delivery").is_some())
+                .candidate(&tx, funding.route.get("intents_delivery").is_some(), true)
                 .await?
         };
         tx.execute(

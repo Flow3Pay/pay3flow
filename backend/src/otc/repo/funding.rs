@@ -26,7 +26,7 @@ pub(crate) async fn view(db: &(impl GenericClient + Sync), actor: &str, id: Uuid
         'state',CASE WHEN s.state='refunded' OR (o.state='cancelled' AND s.ever_state='paid') THEN 'refunded'
                      WHEN o.state='cancelled' THEN 'refunding' WHEN o.id IS NOT NULL THEN o.state
                      WHEN f.expires_at<=now() AND a.state='prepared' THEN 'expired' ELSE a.state END,
-        'attempt',jsonb_build_object('id',a.id,'instructions',a.instructions,'state',a.state,'reference',a.reference),
+        'attempt',jsonb_build_object('id',a.id,'kind',a.kind,'instructions',a.instructions,'state',a.state,'reference',a.reference),
         'trade_id',a.trade_id)
         FROM otc_offer_funding f JOIN otc_p2p_attempts a ON a.funding_id=f.id
         LEFT JOIN otc_public_offers o ON o.id=f.id
@@ -87,8 +87,9 @@ impl Funding {
         &self,
         db: &(impl GenericClient + Sync),
         quote: bool,
+        lock: bool,
     ) -> Result<Option<Self>> {
-        let row = db.query_opt("SELECT f.* FROM otc_public_offers o
+        let mut sql = "SELECT f.* FROM otc_public_offers o
             JOIN otc_offer_funding f ON f.id=o.id
             JOIN otc_p2p_attempts a ON a.funding_id=o.id AND a.state='verified' AND a.trade_id IS NULL
             WHERE o.state='open' AND o.expires_at>clock_timestamp() AND o.actor<>$1 AND o.seller_ever<>$2
@@ -101,7 +102,17 @@ impl Funding {
               AND ((o.body->>'stablecoin_network'=$4::jsonb->>'stablecoin_network'
                     AND o.body->>'stablecoin_asset_id'=$4::jsonb->>'stablecoin_asset_id')
                 OR ($5 AND o.body->>'direction'='sell' AND o.body->>'stablecoin_network'<>$4::jsonb->>'stablecoin_network'))
-            ORDER BY o.created_at,o.id LIMIT 1 FOR UPDATE OF o", &[&self.actor,&self.ever,&self.target,&self.terms,&quote]).await?;
+            ORDER BY o.created_at,o.id LIMIT 1".to_string();
+        // A preview can involve slow RPCs. Only final publication needs a row lock.
+        if lock {
+            sql.push_str(" FOR UPDATE OF o");
+        }
+        let row = db
+            .query_opt(
+                &sql,
+                &[&self.actor, &self.ever, &self.target, &self.terms, &quote],
+            )
+            .await?;
         Ok(row.map(Self::from_row))
     }
 }

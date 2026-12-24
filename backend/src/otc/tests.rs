@@ -3148,6 +3148,51 @@ async fn solana_usdt_to_ton_checks_delivery_before_accept_and_retries_before_sig
     service.temp_settlement_tick().await.unwrap();
     assert_eq!(trade_state(&service, trade).await, "completed");
     assert!(quotes.try_recv().is_err());
+
+    // A mirror pays the exact same quote up front, before either public row
+    // can be taken. The matching worker must not ask the seller to accept.
+    let cfg = Arc::make_mut(&mut service.cfg);
+    cfg.p2p_chain_rpcs
+        .insert("ton".into(), cfg.p2p_chain_rpcs["solana"].clone());
+    cfg.fee_recipients
+        .insert("solana".into(), bs58::encode([4; 32]).into_string());
+    let mut ask = funding_request(false, None);
+    ask.offer.stablecoin_network = "ton".into();
+    ask.offer.stablecoin_asset_id = Some(TON.into());
+    ask.offer.usdt_address = PAYEE.into();
+    ask.offer.usdt_amount = "1".into();
+    let sale = service.fund_offer(&owner, "fund-sale", ask).await.unwrap();
+    let selected = deposit(&service, &sale).await;
+    let mut bid = funding_request(true, Some(selected));
+    bid.offer.stablecoin_network = "solana".into();
+    bid.offer.stablecoin_asset_id = Some(SOL.into());
+    bid.offer.usdt_address = bs58::encode([3; 32]).into_string();
+    bid.offer.usdt_amount = "1".into();
+    let mirror = service
+        .fund_offer(&taker, "fund-mirror", bid)
+        .await
+        .unwrap();
+    let dry = quotes.try_recv().unwrap();
+    assert_eq!(dry["swapType"], "EXACT_OUTPUT");
+    assert_eq!(dry["recipient"], PAYEE);
+    assert_eq!(dry["amount"], "1000000");
+    assert_eq!(
+        dry["refundTo"],
+        mirror["attempt"]["instructions"]["leg"]["recipient"]
+    );
+    assert_eq!(
+        mirror["attempt"]["instructions"]["call"]["amount"],
+        "1146123"
+    );
+    deposit(&service, &mirror).await;
+    let payouts = wallets::due_ever_payouts(&client).await.unwrap();
+    assert_eq!(payouts.len(), 1);
+    let matched = &payouts[0].body;
+    assert_eq!(matched["fee_policy"]["net_units"], "1000000");
+    assert_eq!(matched["fee_policy"]["route_cost_units"], "116123");
+    assert_eq!(matched["temp_wallet"]["asset_id"], SOL);
+    assert_eq!(matched["stablecoin_asset_id"], TON);
+    assert_eq!(matched["usdt_payee"], PAYEE);
     drop(client);
     rpc.abort();
     cleanup(service, task).await;
@@ -3163,24 +3208,26 @@ async fn ever_forwarding_recovers_without_paying_twice_or_releasing_usd_early() 
     let (mut service, task, owner, taker) = p2p_fixture().await;
     Arc::make_mut(&mut service.cfg).temp_wallets = true;
     Arc::make_mut(&mut service.cfg).temp_gas_reserve = "0.000000000000000001".into();
-    let offer = published_offer(&service, &owner, Direction::Sell).await;
-    let deal = service
-        .accept_offer(&taker, offer, "accept", acceptance())
+    let sale = service
+        .fund_offer(&owner, "ask", funding_request(false, None))
         .await
         .unwrap();
-    let trade = deal_id(&deal).await;
+    deposit(&service, &sale).await;
+    let purchase = service
+        .fund_offer(&taker, "bid", funding_request(true, None))
+        .await
+        .unwrap();
+    let id = deposit(&service, &purchase).await;
+    let db = service.pool.get().await.unwrap();
+    let view = super::repo::funding::view(&db, &taker, id).await.unwrap();
+    let trade: Uuid = serde_json::from_value(view["trade_id"].clone()).unwrap();
+    drop(db);
     let client = service.pool.get().await.unwrap();
     let wallet = client.query_one(
         "SELECT w.address,t.body FROM otc_temp_wallets w JOIN otc_p2p_trades t ON w.trade_id=t.id WHERE w.trade_id=$1 AND w.role='ever'",
         &[&trade]).await.unwrap();
     let address: String = wallet.get(0);
     let body: Value = wallet.get(1);
-    client.batch_execute(&format!(
-        "UPDATE otc_p2p_trades SET state='delivery_pending' WHERE id='{trade}';
-         INSERT INTO otc_p2p_attempts(id,trade_id,kind,payer_actor,chain,state,instructions,idempotency_key)
-         VALUES(gen_random_uuid(),'{trade}','payment','buyer','ethereum','verified','{{}}','p'),
-               (gen_random_uuid(),'{trade}','payout','seller','everscale','verified','{{\"leg\":{{\"recipient\":\"{address}\"}}}}','e');"
-    )).await.unwrap();
     let stage = Arc::new(AtomicUsize::new(0));
     let rpc_stage = stage.clone();
     let (sent, mut messages) = tokio::sync::mpsc::unbounded_channel();
@@ -3575,6 +3622,13 @@ async fn background_publication_and_selected_mirror_are_atomic() {
             .unwrap()
     );
     assert!(funding::view(&db, &taker, first).await.is_err());
+    assert_eq!(sell["attempt"]["instructions"]["call"]["bounce"], false);
+    let hash = "1".repeat(64);
+    assert!(service.p2p_submit(&taker, attempt, &hash).await.is_err());
+    service.p2p_submit(&owner, attempt, &hash).await.unwrap();
+    let (_, poll) = p2p::attempts_to_poll(&db).await.unwrap();
+    assert_eq!(poll.len(), 1);
+    assert_eq!(poll[0].1, first);
     proof.finalized = false;
     assert!(service
         .credit_funding(attempt, first, &proof)
@@ -3669,6 +3723,13 @@ async fn background_publication_and_selected_mirror_are_atomic() {
     );
     let refunds = temp_wallets::due_ever_payouts(&db).await.unwrap();
     assert_eq!(refunds.len(), 1);
+    assert_eq!(
+        temp_wallets::refundable_settlements(&db)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
     assert_eq!(
         refunds[0].body["ever_payee"],
         format!("0:{}", "b".repeat(64))

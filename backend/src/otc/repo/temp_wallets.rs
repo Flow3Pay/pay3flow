@@ -90,7 +90,10 @@ const SET_EVER_SIGNED: &str = "UPDATE otc_temp_settlements SET ever_state='submi
 // Allow clock skew beyond the ten-minute message lifetime. Preserve the
 // overall retry budget and compare the old hash before replacing it.
 const RESIGN_EVER: &str = "UPDATE otc_temp_settlements SET ever_reference=$2,ever_signed_message=$3,ever_signed_at=now(),ever_attempts=ever_attempts+1,ever_error=NULL,updated_at=now() WHERE trade_id=$1 AND ever_state='submitted' AND ever_reference=$4 AND ever_signed_at < now()-interval '12 minutes' AND ever_attempts<59";
-const SET_EVER_STATE: &str = "UPDATE otc_temp_settlements SET ever_state=$2,ever_reference=COALESCE($3,ever_reference),ever_error=$4,updated_at=now() WHERE trade_id=$1";
+const SET_EVER_STATE: &str = "UPDATE otc_temp_settlements SET ever_state=$2,
+    state=CASE WHEN $2='paid' AND EXISTS (SELECT 1 FROM otc_p2p_trades t WHERE t.id=$1 AND t.body->>'offer_refund'='ever')
+               THEN 'refunded' ELSE state END,
+    ever_reference=COALESCE($3,ever_reference),ever_error=$4,updated_at=now() WHERE trade_id=$1";
 const NOTE_EVER_ERROR: &str = "UPDATE otc_temp_settlements SET ever_attempts=ever_attempts+1,ever_error=$2,ever_state=CASE WHEN ever_state IN ('paid','failed') THEN ever_state WHEN ever_attempts+1>=60 THEN 'failed' WHEN ever_state='submitted' THEN 'submitted' ELSE 'pending' END,updated_at=now() WHERE trade_id=$1";
 
 #[derive(Clone, Debug)]
