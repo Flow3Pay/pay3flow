@@ -45,7 +45,7 @@ impl Stablecoin {
 /// bounded by rows rather than by how many advertisements an account may post.
 const MAX_HISTORY_ROWS: i64 = 500;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PublicOfferDraft {
     #[serde(default = "legacy_sell_direction")]
@@ -215,15 +215,7 @@ impl Service {
                 .collect(),
         ))
     }
-    pub(crate) async fn post_public_offer(
-        &self,
-        actor: &str,
-        key: &str,
-        draft: PublicOfferDraft,
-    ) -> Result<Value> {
-        if !self.public_offers_available() {
-            return Err(Error::Disabled);
-        }
+    pub(super) async fn offer_terms(&self, draft: &PublicOfferDraft) -> Result<Value> {
         let mut terms = draft.terms(&self.cfg)?;
         let receiving_network = terms["stablecoin_network"]
             .as_str()
@@ -323,11 +315,30 @@ impl Service {
                 "no supported payment and service-fee route reaches this network",
             ));
         }
+        Ok(terms)
+    }
+    pub(crate) async fn post_public_offer(
+        &self,
+        actor: &str,
+        key: &str,
+        draft: PublicOfferDraft,
+    ) -> Result<Value> {
+        if !self.public_offers_available() {
+            return Err(Error::Disabled);
+        }
+        let terms = self.offer_terms(&draft).await?;
         let seller = self.wallet(actor, "everscale").await?;
         let mut client = self.pool.get().await?;
         let tx = client.transaction().await?;
         // Serialize idempotent replays for this account.
         repo::public_offers::lock_account(&tx, &format!("otc-offers:{actor}")).await?;
+        // A pending deposit already owns its publication key, even if an
+        // operator switches to advertisement-only mode before finality.
+        if repo::funding::by_key(&tx, actor, key).await?.is_some() {
+            return Err(Error::Conflict(
+                "publication key is reserved for funding".into(),
+            ));
+        }
         if let Some(row) = repo::public_offers::offer_by_key(&tx, actor, key).await? {
             if row.2 != terms || row.1 != seller {
                 return Err(Error::Conflict(
@@ -346,6 +357,10 @@ impl Service {
         let seller_avatar = repo::avatar::avatar_for(&tx, "everscale", &seller).await?;
         let result = offer(row, seller_avatar.as_deref());
         tx.commit().await?;
+        self.notify_offer(notify_id, notify_seller, notify_body);
+        Ok(result)
+    }
+    pub(super) fn notify_offer(&self, notify_id: Uuid, notify_seller: String, notify_body: Value) {
         if let Some(bot) = self.telegram.clone() {
             let direction = notify_body
                 .get("direction")
@@ -383,14 +398,18 @@ impl Service {
                 }
             });
         }
-        Ok(result)
     }
     pub(crate) async fn cancel_public_offer(&self, actor: &str, id: Uuid) -> Result<Value> {
-        let client = self.pool.get().await?;
-        let row = repo::public_offers::cancel_offer(&client, &id, actor)
+        let mut client = self.pool.get().await?;
+        let tx = client.transaction().await?;
+        let row = repo::public_offers::cancel_offer(&tx, &id, actor)
             .await?
             .ok_or(Error::NotFound)?;
-        let avatar = repo::avatar::avatar_for(&client, "everscale", &row.1).await?;
+        if row.2["background"] == true {
+            repo::funding::refund(&tx, id).await?;
+        }
+        let avatar = repo::avatar::avatar_for(&tx, "everscale", &row.1).await?;
+        tx.commit().await?;
         Ok(offer(row, avatar.as_deref()))
     }
 }

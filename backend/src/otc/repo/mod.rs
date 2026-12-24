@@ -6,6 +6,7 @@ pub(crate) mod custody;
 pub(crate) mod escrow;
 pub(crate) mod escrow_observer;
 pub(crate) mod federation;
+pub(crate) mod funding;
 pub(crate) mod history;
 pub(crate) mod login;
 pub(crate) mod metrics;

@@ -12,6 +12,8 @@
 import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
   import { isEverscaleAddress } from "$lib/everscale-wallet";
   export let publicOffers: PublicOffer[] = [], ownIds: string[] = [];
+  export let depositPending = false;
+  export let onMirror: (offer: PublicOffer) => void = () => {};
   export let onCancel: (id: string) => void = () => {};
   export let onAccept: (id: string, destination?: {
     stablecoin_network?: string;
@@ -177,6 +179,10 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
   }
 
   async function showOffer(offer: PublicOffer) {
+    if (offer.terms.background && !ownIds.includes(offer.id)) {
+      if (!busy) onMirror(offer);
+      return;
+    }
     selectedOffer = offer;
     copied = "";
     paymentSourceAsset = "";
@@ -219,7 +225,7 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
     <span class="obPrice"><b data-testid="otc-book-price">{formatPrice(level.price, numberLocale)}</b><small>{token}</small></span>
     <span class="obAmount">{formatEver(level.amount, numberLocale)}</span>
     <span class="obTotal">{formatEver(level.total, numberLocale)}<small>{token}</small></span>
-    <button type="button" class="obTake" class:takeBuy={taker === "buy"} class:takeSell={taker === "sell"} data-testid="otc-offer-take" aria-label={`${level.own ? say("Your offer", "Ваш оффер") + ". " : ""}${say("Offer details", "Детали оффера")}: ${formatPrice(level.price, numberLocale)} ${token} / EVER`} on:click={() => showOffer(level.offer)}>{taker === "buy" ? say("Buy EVER", "Купить EVER") : taker === "sell" ? say("Sell EVER", "Продать EVER") : say("Details", "Детали")}</button>
+    <button type="button" class="obTake" class:takeBuy={taker === "buy"} class:takeSell={taker === "sell"} data-testid="otc-offer-take" disabled={depositPending && !level.own} aria-label={`${level.own ? say("Your offer", "Ваш оффер") + ". " : ""}${say("Offer details", "Детали оффера")}: ${formatPrice(level.price, numberLocale)} ${token} / EVER`} on:click={() => showOffer(level.offer)}>{taker === "buy" ? say("Buy EVER", "Купить EVER") : taker === "sell" ? say("Sell EVER", "Продать EVER") : say("Details", "Детали")}</button>
   </div>
 {/snippet}
 
@@ -297,7 +303,7 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
         {/each}
       </div>
     {/if}
-    <p class="bookFooter">{config?.public_offers_available ? (config.p2p_available ? say("Public offers · USDT or USDC / EVER · accept to settle wallet to wallet", "Публичные офферы · USDT или USDC / EVER · примите оффер для расчёта между кошельками") : config.available ? say("Public offers · USDT or USDC / EVER", "Публичные офферы · USDT или USDC / EVER") : say("Offers are public · settlement on this site is paused", "Офферы публичны · расчёты через сайт отключены")) : say("Desk quotes · USDT / EVER", "Котировки деска · USDT / EVER")}</p>
+    <p class="bookFooter">{config?.public_offers_available ? (config.background_offers ? say("Funded orders match automatically at the exact amounts shown.", "Заявки с депозитом исполняются автоматически при полном совпадении сумм.") : config.p2p_available ? say("Public offers · USDT or USDC / EVER · accept to settle wallet to wallet", "Публичные офферы · USDT или USDC / EVER · примите оффер для расчёта между кошельками") : config.available ? say("Public offers · USDT or USDC / EVER", "Публичные офферы · USDT или USDC / EVER") : say("Offers are public · settlement on this site is paused", "Офферы публичны · расчёты через сайт отключены")) : say("Desk quotes · USDT / EVER", "Котировки деска · USDT / EVER")}</p>
   {/if}
 {/if}
 
@@ -310,11 +316,11 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
   {@const offerChain = selected.terms.ethereum_chain_id ?? 1}
   {@const stablecoinNetwork = balanceNetworkLabels[selected.terms.stablecoin_network || "ethereum"] ?? selected.terms.stablecoin_network ?? "Ethereum"}
   {@const wrongNetwork = !!config?.p2p_usdt_contract && offerChain !== (config.p2p_ethereum_chain_id ?? config.ethereum_chain_id)}
-  {@const canAccept = !!config?.p2p_available && !isOwn && !wrongNetwork && selected.state === "open" && Date.parse(selected.expires_at) > Date.now()}
+  {@const canAccept = !selected.terms.background && !!config?.p2p_available && !isOwn && !wrongNetwork && selected.state === "open" && Date.parse(selected.expires_at) > Date.now()}
   <dialog bind:this={dialog} class="offerDialog" aria-labelledby="otc-offer-details-title" on:cancel|preventDefault={closeOffer} on:click={(event) => { if (event.target === dialog) closeOffer(); }}>
     <div class="dialogHead"><div><span class="dialogEyebrow" class:sell={side === "sell"}>{side === "buy" ? say("BUY OFFER", "ОФФЕР НА ПОКУПКУ") : say("SELL OFFER", "ОФФЕР НА ПРОДАЖУ")}</span><h2 id="otc-offer-details-title">{say("Offer details", "Детали оффера")}</h2></div><button type="button" class="iconButton" aria-label={say("Close", "Закрыть")} on:click={closeOffer}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></button></div>
     <div class="dialogSummary"><div><span>{say("Price", "Цена")}</span><strong>{saleRate(selected.terms.ever_amount,selected.terms.usdt_amount)} <small>{token} / EVER</small></strong></div><div><span>{say("Amount", "Количество")}</span><strong>{selected.terms.ever_amount} <small>EVER</small></strong></div><div><span>{say("Total", "Сумма")}</span><strong>{selected.terms.usdt_amount} <small>{token}</small></strong></div></div>
-    {#if fee}
+    {#if fee && !selected.terms.background}
       <p class="feeSummary">
         {say("Service fee", "Комиссия сервиса")}: {fee.serviceFee} USDT (3%){fee.connectionFee && fee.connectionFee !== "0" ? ` + WalletConnect ${fee.connectionFee} USDT` : ""}.
         {token === "USDC" ? say("Calculated at nominal 1:1 USDC/USDT parity.", "Рассчитана по номинальному курсу 1:1 USDC/USDT.") : ""}
@@ -416,7 +422,7 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
   .bookTabs button { flex:1; min-height:34px; border:1px solid var(--color-border); border-radius:8px; background:var(--color-panel); color:var(--color-text-soft); font-size:11px; font-weight:650; }
   .bookTabs button.active { border-color:var(--color-accent-strong); background:var(--color-accent); color:#152016; }
   .obTables { display:flex; flex-wrap:wrap; align-items:flex-start; gap:20px; }
-  .obTable { display:flex; flex:1 1 300px; min-width:0; flex-direction:column; gap:6px; }
+  .obTable { display:flex; flex:1 1 480px; min-width:0; flex-direction:column; gap:6px; }
   .obHead { display:grid; grid-template-columns:minmax(0,1.1fr) minmax(0,.9fr) minmax(0,.9fr) minmax(0,1fr) 96px; gap:8px; align-items:center; min-height:32px; padding:0 12px; color:var(--color-text-soft); font-size:11px; line-height:1.35; text-align:right; }
   .obHead > span { min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .obHead > span:first-child { text-align:left; }

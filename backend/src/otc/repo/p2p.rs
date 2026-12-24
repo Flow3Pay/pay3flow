@@ -12,7 +12,7 @@ const LOCK_PUBLIC_OFFER: &str = "SELECT * FROM otc_public_offers WHERE id=$1 FOR
 const MARK_OFFER_TAKEN: &str = "UPDATE otc_public_offers SET state='taken' WHERE id=$1";
 const INSERT_TRADE: &str = "INSERT INTO otc_p2p_trades(id,offer_id,owner_actor,taker_actor,body,state,idempotency_key,pay_by) VALUES($1,$2,$3,$4,$5,'payment_pending',$6,$7)";
 const TRADE_BY_ID: &str = "SELECT * FROM otc_p2p_trades WHERE id=$1";
-const TRADES_BY_ACTOR: &str = "SELECT * FROM otc_p2p_trades WHERE owner_actor=$1 OR taker_actor=$1 ORDER BY created_at DESC LIMIT 50";
+const TRADES_BY_ACTOR: &str = "SELECT * FROM otc_p2p_trades WHERE (owner_actor=$1 OR taker_actor=$1) AND NOT (body ? 'offer_refund') ORDER BY created_at DESC LIMIT 50";
 const TRADE_BY_ACTOR: &str =
     "SELECT * FROM otc_p2p_trades WHERE id=$1 AND (owner_actor=$2 OR taker_actor=$2)";
 const LOCK_TRADE_BY_ACTOR: &str =
@@ -47,7 +47,11 @@ const FEE_ATTEMPT_BY_KEY: &str = "SELECT id,state,instructions FROM otc_p2p_atte
 const UNRESOLVED_FEE_ATTEMPT: &str =
     "SELECT id FROM otc_p2p_attempts WHERE trade_id=$1 AND kind='fee' AND state!='failed'";
 const INSERT_NEAR_FEE_ATTEMPT: &str = "INSERT INTO otc_p2p_attempts(id,trade_id,kind,payer_actor,chain,state,instructions,idempotency_key) VALUES($1,$2,'fee',$3,'near-intents','prepared',$4,$5)";
-const ATTEMPT_SUBMIT_CONTEXT: &str = "SELECT a.trade_id,a.kind,a.reference,a.chain,t.owner_actor,t.taker_actor,a.instructions FROM otc_p2p_attempts a JOIN otc_p2p_trades t ON t.id=a.trade_id WHERE a.id=$1";
+const ATTEMPT_SUBMIT_CONTEXT: &str =
+    "SELECT COALESCE(a.trade_id,a.funding_id),a.kind,a.reference,a.chain,
+    COALESCE(f.actor,t.owner_actor),COALESCE(f.actor,t.taker_actor),a.instructions
+    FROM otc_p2p_attempts a LEFT JOIN otc_p2p_trades t ON t.id=a.trade_id
+    LEFT JOIN otc_offer_funding f ON f.id=a.funding_id WHERE a.id=$1";
 const SUBMIT_ATTEMPT: &str = "UPDATE otc_p2p_attempts SET reference=$2,last_polled_at=NULL,last_checked_at=NULL,state=CASE WHEN state IN ('prepared','failed') THEN 'submitted' ELSE state END,updated_at=now() WHERE id=$1";
 const ATTEMPT_STATE: &str = "SELECT state FROM otc_p2p_attempts WHERE id=$1";
 const LOCK_TRADE: &str = "SELECT * FROM otc_p2p_trades WHERE id=$1 FOR UPDATE";
@@ -57,12 +61,14 @@ const CANCEL_TRADE: &str =
 const REOPEN_OFFER: &str =
     "UPDATE otc_public_offers SET state='open' WHERE id=$1 AND state='taken' AND expires_at>now()";
 const ATTEMPTS_TO_POLL: &str = "WITH due AS (
-    SELECT a.id FROM otc_p2p_attempts a JOIN otc_p2p_trades t ON t.id=a.trade_id
+    SELECT a.id FROM otc_p2p_attempts a LEFT JOIN otc_p2p_trades t ON t.id=a.trade_id
+    LEFT JOIN otc_offer_funding f ON f.id=a.funding_id
     WHERE a.state IN ('prepared','submitted','confirming')
-      AND (t.state IN ('payment_pending','delivery_pending') OR (t.state='completed' AND a.kind='fee'))
+      AND (t.state IN ('payment_pending','delivery_pending') OR (t.state='completed' AND a.kind='fee')
+           OR (a.trade_id IS NULL AND (f.expires_at>now() OR a.state!='prepared' OR a.last_checked_at IS NULL OR a.last_checked_at<f.expires_at)))
     ORDER BY a.last_polled_at NULLS FIRST, a.created_at, a.id LIMIT 50 FOR UPDATE OF a SKIP LOCKED
 ) UPDATE otc_p2p_attempts a SET last_polled_at=now() FROM due WHERE a.id=due.id
-  RETURNING a.id,a.trade_id,a.kind,a.chain,a.instructions,a.reference,a.last_polled_at";
+  RETURNING a.id,COALESCE(a.trade_id,a.funding_id),a.kind,a.chain,a.instructions,a.reference,a.last_polled_at";
 const FAIL_POLLED_ATTEMPT: &str = "UPDATE otc_p2p_attempts SET state='failed',intents_progress=NULL,evidence=$2,updated_at=now() WHERE id=$1 AND state IN ('prepared','submitted','confirming')";
 const CONFIRM_POLLED_ATTEMPT: &str = "UPDATE otc_p2p_attempts SET state='confirming',evidence=$2,
     intents_progress=COALESCE($3,intents_progress),updated_at=now()
@@ -104,7 +110,13 @@ const ADVANCE_TRADE: &str =
 /// Finishes a deal from the EVER worker without overwriting the payout deadline.
 const COMPLETE_TRADE: &str =
     "UPDATE otc_p2p_trades SET state='completed',updated_at=now() WHERE id=$1 AND state='delivery_pending'";
-const FINISH_TRADE: &str = "WITH trade AS (UPDATE otc_p2p_trades SET state='completed',updated_at=now() WHERE id=$1 AND state='delivery_pending' RETURNING offer_id) UPDATE otc_public_offers SET state='settled' WHERE state='taken' AND id IN (SELECT offer_id FROM trade UNION ALL SELECT offer_id FROM otc_p2p_trades WHERE id=$1 AND state='completed')";
+const FINISH_TRADE: &str = "WITH trade AS (
+    UPDATE otc_p2p_trades SET state='completed',updated_at=now()
+    WHERE id=$1 AND state='delivery_pending' RETURNING offer_id,mirror_offer_id
+) UPDATE otc_public_offers SET state='settled' WHERE state='taken' AND id IN (
+    SELECT unnest(ARRAY[offer_id,mirror_offer_id]) FROM trade UNION ALL
+    SELECT unnest(ARRAY[offer_id,mirror_offer_id]) FROM otc_p2p_trades WHERE id=$1 AND state='completed'
+)";
 const INSERT_FEE: &str = "INSERT INTO otc_p2p_fees(id,trade_id,offer_id,asset,basis_asset,precision,basis_units,fee_units,net_units,rate,version,state,payer_actor) VALUES($1,$2,$3,$4,$5,6,$6::text::numeric,$7::text::numeric,$8::text::numeric,$9::text::numeric,$10,'accrued',$11) ON CONFLICT (trade_id) DO NOTHING";
 const SETTLE_OFFER: &str =
     "UPDATE otc_public_offers SET state='settled' WHERE id=$1 AND state='taken'";

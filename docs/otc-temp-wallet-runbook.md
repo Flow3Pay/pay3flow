@@ -12,8 +12,14 @@ and no owner. Compare `treasury_address` with `fee_recipient` in
 `/api/otc/p2p/assets` after any wallet change.
 
 Scope includes configured EVM networks, NEAR, Solana and TON with
-`OTC_TEMP_WALLETS=1`. Accept reserves the EVER and USD deposit wallets and
-reserves a `usd_out` wallet when the recipient chose cross-network custody.
+`OTC_TEMP_WALLETS=1`. For [background orders](otc-service.md#background-p2p-orders)
+each funding request reserves its own input wallet. Look up
+`otc_offer_funding.id` via `otc_temp_wallets.funding_id` or
+`otc_p2p_attempts.funding_id` before a trade exists. A match attaches both
+deposits to the same trade. A cancelled order uses a private cancelled trade
+with `body.offer_refund` set to `ever` or `usd` for the return. For legacy
+advertisements Accept reserves both inputs. Cross-network custody also
+reserves a `usd_out` wallet.
 For a same-network deal the USD deposit wallet pays the net directly. For a
 cross-network deal it funds the Intents quote, which delivers to the booked
 recipient or to `usd_out` according to the booked delivery preference.

@@ -119,6 +119,10 @@ pub async fn apply_schema(pool: &DbPool) -> Result<()> {
         .await
         .context("apply OTC treasury gas top-up migration")?;
     client
+        .batch_execute(include_str!("../../migrations/otc_offer_funding.sql"))
+        .await
+        .context("apply OTC offer funding migration")?;
+    client
         .batch_execute(include_str!("../../migrations/otc_history.sql"))
         .await?;
     client
