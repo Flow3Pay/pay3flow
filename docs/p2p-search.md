@@ -166,6 +166,13 @@ GET /api/p2p/search?fiat=AMD&asset=USDT&side=buy&amount=100000&min_orders=20&min
 - `buy`: pay fiat and receive the crypto asset;
 - `sell`: give the crypto asset and receive fiat.
 
+For a purchase, `amount` is the fiat input. For a sale, `asset_amount` is the
+crypto input. The optional `network` restricts offers with a known transfer
+network. Single-leg routes pass the requested crypto network through to this
+search. The service checks network, fiat limits and available crypto before
+limiting the result list. P2P ads without a fixed network remain estimates.
+Intermediate legs of multi-step routes can use other networks.
+
 The response contains normalized prices, fiat limits, available asset amount,
 the venue's fixed transfer network when known, payment methods, public
 advertiser reputation, source status, the advertiser profile URL when the

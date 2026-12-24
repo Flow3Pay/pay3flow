@@ -593,6 +593,7 @@ mod tests {
             side,
             amount: Some(10_000.0),
             asset_amount: None,
+            network: None,
             payment_method: Some("Sberbank".into()),
             merchant_only: None,
             min_orders: None,

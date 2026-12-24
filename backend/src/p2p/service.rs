@@ -29,6 +29,7 @@ pub(crate) use crate::p2p::models::P2pOfferMarket;
 pub(crate) use crate::p2p::models::{
     Advertiser, FiatRouteQuote, P2pOffer, P2pSearchQuery, P2pSearchResponse, P2pSide, SourceStatus,
 };
+use crate::p2p::routes::{offer_matches_network, positive_number};
 use crate::p2p::spot::{CryptoMarketSource, CryptoTicker};
 use crate::route_engine::{Asset, PublicRouteProvider, PublicRouteQuote};
 
@@ -46,6 +47,10 @@ impl P2pSearchQuery {
     pub(crate) fn normalize(mut self) -> Result<Self> {
         self.fiat = normalized_code(&self.fiat, "fiat")?;
         self.asset = normalized_code(&self.asset, "asset")?;
+        if let Some(network) = self.network.as_deref() {
+            let id = crate::route_engine::canonical_network_id(network);
+            self.network = Asset::new(&self.asset, Some(&id))?.location;
+        }
         if self
             .amount
             .is_some_and(|amount| !amount.is_finite() || amount <= 0.0)
@@ -214,10 +219,11 @@ impl P2pOffer {
         PaymentMethodMatch::No
     }
 
-    fn matches(&self, query: &P2pSearchQuery) -> bool {
+    pub(crate) fn matches(&self, query: &P2pSearchQuery) -> bool {
         if !self.fiat.eq_ignore_ascii_case(&query.fiat)
             || !self.asset.eq_ignore_ascii_case(&query.asset)
             || self.side != query.side
+            || !offer_matches_network(self, query.network.as_deref())
             || query.sources.as_deref().is_some_and(|requested| {
                 !requested
                     .split(',')
@@ -226,23 +232,24 @@ impl P2pOffer {
         {
             return false;
         }
-        if query
-            .amount
-            .is_some_and(|amount| !self.covers_amount(amount))
-        {
+        // Check both sides of the fill before sorting and truncating the book.
+        let Some(price) = positive_number(&self.price) else {
             return false;
+        };
+        let Some(available) = positive_number(&self.available_asset) else {
+            return false;
+        };
+        if let Some(fiat) = query.amount {
+            if !self.covers_amount(fiat)
+                || (self.side == P2pSide::BuyCrypto && available < fiat / price)
+            {
+                return false;
+            }
         }
-        if query.asset_amount.is_some_and(|amount| {
-            self.available_asset
-                .parse::<f64>()
-                .map_or(true, |available| {
-                    !available.is_finite() || available < amount
-                })
-                || self
-                    .price_number()
-                    .is_none_or(|price| !self.covers_amount(amount * price))
-        }) {
-            return false;
+        if let Some(amount) = query.asset_amount {
+            if available < amount || !self.covers_amount(amount * price) {
+                return false;
+            }
         }
         if query.merchant_only.unwrap_or(false) && !self.advertiser.is_merchant {
             return false;
@@ -1442,6 +1449,8 @@ impl P2pSearchService {
                 self.cache_response(cache_key, response.clone());
             }
             if query.amount.is_none()
+                && query.asset_amount.is_none()
+                && query.network.is_none()
                 && query.payment_method.is_none()
                 && query.merchant_only.is_none()
                 && query.min_orders.is_none()
@@ -1890,12 +1899,13 @@ fn fmatch_p2p_content(query: &P2pSearchQuery, market: Option<P2pOfferMarket>) ->
         None => "all",
     };
     format!(
-        "p2p route candidates; market={market}; fiat={}; asset={}; side={:?}; amount={:?}; asset_amount={:?}; payment_method={:?}; merchant_only={:?}; min_orders={:?}; min_completion_rate={:?}; limit={:?}; sources={:?}",
+        "p2p route candidates; market={market}; fiat={}; asset={}; side={:?}; amount={:?}; asset_amount={:?}; network={:?}; payment_method={:?}; merchant_only={:?}; min_orders={:?}; min_completion_rate={:?}; limit={:?}; sources={:?}",
         query.fiat,
         query.asset,
         query.side,
         query.amount,
         query.asset_amount,
+        query.network,
         query.payment_method,
         query.merchant_only,
         query.min_orders,

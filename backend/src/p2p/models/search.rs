@@ -19,6 +19,9 @@ pub struct P2pSearchQuery {
     /// Crypto amount to sell. Filters by available asset and the resulting fiat limits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asset_amount: Option<f64>,
+    /// Requested crypto transfer network for a single fiat/crypto leg.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<String>,
     pub payment_method: Option<String>,
     pub merchant_only: Option<bool>,
     pub min_orders: Option<u64>,
