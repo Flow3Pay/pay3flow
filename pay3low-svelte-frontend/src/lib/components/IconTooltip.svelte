@@ -96,13 +96,18 @@
       if (node?.matches(":focus-visible")) void show(node);
       else hide();
     };
+    const click = (event: MouseEvent) => {
+      const node = candidate(event.target);
+      if (node?.hasAttribute("data-tooltip-on-click") && trigger !== node) void show(node);
+      else hide();
+    };
     const key = (event: KeyboardEvent) => { if (event.key === "Escape") hide(); };
     document.addEventListener("pointerover", over);
     document.addEventListener("pointerout", out);
     document.addEventListener("focusin", focus);
     document.addEventListener("focusout", scheduleHide);
     document.addEventListener("keydown", key);
-    document.addEventListener("click", hide);
+    document.addEventListener("click", click);
     document.addEventListener("scroll", hide, true);
     window.addEventListener("resize", hide);
     return () => {
@@ -112,7 +117,7 @@
       document.removeEventListener("focusin", focus);
       document.removeEventListener("focusout", scheduleHide);
       document.removeEventListener("keydown", key);
-      document.removeEventListener("click", hide);
+      document.removeEventListener("click", click);
       document.removeEventListener("scroll", hide, true);
       window.removeEventListener("resize", hide);
     };
@@ -127,7 +132,7 @@
 {/if}
 
 <style>
-  .iconTooltip { position: fixed; z-index: 2000; display: flex; align-items: center; gap: 8px; max-width: min(280px, calc(100vw - 16px)); padding: 8px 12px; border-radius: 8px; background: var(--color-text); color: var(--color-paper); font-size: 12px; font-weight: 650; line-height: 1.5; overflow-wrap: anywhere; }
+  .iconTooltip { position: fixed; z-index: 2001; display: flex; align-items: center; gap: 8px; max-width: min(280px, calc(100vw - 16px)); padding: 8px 12px; border-radius: 8px; background: var(--color-text); color: var(--color-paper); font-size: 12px; font-weight: 650; line-height: 1.5; overflow-wrap: anywhere; }
   .iconTooltip kbd { flex: 0 0 auto; padding: 1px 5px; border: 1px solid currentColor; border-radius: 4px; font-family: var(--font-mono); font-size: 11px; font-weight: 600; white-space: nowrap; opacity: .85; }
   .iconTooltip::before { position: absolute; inset: -8px 0; z-index: -1; content: ""; }
 </style>

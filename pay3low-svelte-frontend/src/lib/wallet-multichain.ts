@@ -218,12 +218,12 @@ function standardWalletId(wallet: StandardWallet, index: number): string {
   return walletConnectorId(wallet.name, index);
 }
 
-function rememberedWallet(family: "solana" | "sui"): string | null {
+export function rememberedWallet(family: "solana" | "sui" | "ton"): string | null {
   try { return localStorage.getItem(`${EXTRA_WALLET_KEY}.${family}`); }
   catch { return null; }
 }
 
-function rememberWallet(family: "solana" | "sui", id: string): void {
+function rememberWallet(family: "solana" | "sui" | "ton", id: string): void {
   try { localStorage.setItem(`${EXTRA_WALLET_KEY}.${family}`, id); }
   catch { /* Storage is optional; a reload can ask again. */ }
 }
@@ -552,6 +552,7 @@ export async function connectExtraWallet(network: string, connectorId?: string):
     });
     const account = ui.account;
     if (!account || account.chain !== "-239") throw new Error("TON wallet did not connect to mainnet");
+    rememberWallet("ton", connectorId ?? "tonconnect");
     return { family: "ton", address: normalizedTonAddress(account.address), chainId: -239, ui };
   }
   throw new Error(`Wallet execution is not available for ${network}`);
@@ -668,7 +669,7 @@ export async function disconnectExtraWallet(wallet: ExtraWallet): Promise<void> 
     const disconnect = record(wallet.wallet.features["standard:disconnect"])?.disconnect;
     if (typeof disconnect === "function") await (disconnect as () => Promise<void>)();
   }
-  if (wallet.family === "solana" || wallet.family === "sui") {
+  if (wallet.family === "solana" || wallet.family === "sui" || wallet.family === "ton") {
     try { localStorage.removeItem(`${EXTRA_WALLET_KEY}.${wallet.family}`); }
     catch { /* Storage is optional. */ }
   }

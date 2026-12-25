@@ -19,6 +19,7 @@ import {
   isExtraNetwork,
   observeExtraWallet,
   restoreExtraWallet,
+  rememberedWallet,
   validateExtraRecipient,
   type ExtraWallet,
 } from "./wallet-multichain";
@@ -61,6 +62,12 @@ let lastEvmConnector: string | null = null;
 function preferredEvmConnector() {
   if (lastEvmConnector) return lastEvmConnector;
   try { return localStorage.getItem(EVM_CONNECTOR_KEY); } catch { return null; }
+}
+
+export function preferredWalletConnector(family: WalletFamily) {
+  if (family === "evm") return preferredEvmConnector();
+  if (family === "solana" || family === "sui" || family === "ton") return rememberedWallet(family);
+  return null;
 }
 
 function rememberEvmConnector(id: string) {

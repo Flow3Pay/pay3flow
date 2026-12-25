@@ -284,7 +284,7 @@ fn components() -> Value {
                 "properties": {
                     "network": { "type": "string", "description": "Canonical OTC wallet network id." },
                     "address": { "type": "string", "description": "Canonical wallet address whose ownership was proven for this OTC account." },
-                    "custodial": { "type": "boolean", "description": "Whether cross-network Intents delivery should pass through an output temporary wallet." },
+                    "custodial": { "type": "boolean", "description": "Use a temporary payout wallet for cross-network Intents delivery to this network and address. The extra transfer may delay delivery. The setting defaults to false and does not change accepted deals." },
                     "created_at": { "type": "string", "format": "date-time", "nullable": true },
                     "updated_at": { "type": "string", "format": "date-time", "nullable": true }
                 }
