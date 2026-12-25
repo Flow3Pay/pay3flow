@@ -98,7 +98,7 @@ test("shared fiat and crypto link restores its currencies in a new browser", asy
 });
 
 test("shared USDT to RUB link searches TRON and the selected bank with the full amount", async ({ page }) => {
-  await mockBackend(page, { usdtFiatNetwork: "tron" });
+  await mockBackend(page, { usdtFiatNetwork: "tron", guideVenue: "htx" });
   const search = page.waitForRequest(request => new URL(request.url()).pathname === "/api/p2p/routes");
   await openApp(page, "/#/swap/USDT/RUB?amount=1287.006206&fromNetwork=tron&to=ru-sberbank");
   const params = new URL((await search).url()).searchParams;
@@ -107,6 +107,8 @@ test("shared USDT to RUB link searches TRON and the selected bank with the full 
     target_fiat: "RUB", target_payment_method: "Sberbank",
   });
   await expect(page.getByTestId("complete-route")).toHaveCount(1);
+  expect(params.get("sources")?.split(",")).toContain("htx");
+  await expect(page.getByTestId("complete-route")).toContainText("HTX");
 });
 
 test("system theme follows the browser until the user chooses a theme", async ({ page }) => {
@@ -945,7 +947,9 @@ async function mockBackend(page: Page, options: { includeGeorgia?: boolean; incl
           { slug: "symbiosis", name: "Symbiosis Buy", side: "buy", source_url: "https://api.symbiosis.finance", currencies: [], banks: [], searchable: true, search_mode: "selectable" },
         );
       }
-      if (options.guideVenue && options.guideVenue !== "cifra-broker") providers.push({ slug: options.guideVenue, name: ({ "bitcoin-center": "Bitcoin Center", "cow-swap": "CoW Swap", bestchange: "BestChange", symbiosis: "Symbiosis", dzengi: "Dzengi", bncex: "bncex", binance: "Binance", bybit: "Bybit", mexc: "MEXC", okx: "OKX", bitget: "Bitget", gate: "Gate.io", whitebird: "Whitebird" } as Record<string, string>)[options.guideVenue], side: "sell", source_url: "https://example.com/", currencies: ["AMD", "RUB"], banks: [], searchable: true });
+      if (options.guideVenue === "htx") {
+        providers.push({ slug: "htx", name: "HTX Sell", side: "sell", source_url: "https://www.htx.com", currencies: ["RUB"], banks: [], searchable: true, exchange_methods: ["p2p"] });
+      } else if (options.guideVenue && options.guideVenue !== "cifra-broker") providers.push({ slug: options.guideVenue, name: ({ "bitcoin-center": "Bitcoin Center", "cow-swap": "CoW Swap", bestchange: "BestChange", symbiosis: "Symbiosis", dzengi: "Dzengi", bncex: "bncex", binance: "Binance", bybit: "Bybit", mexc: "MEXC", okx: "OKX", bitget: "Bitget", gate: "Gate.io", whitebird: "Whitebird" } as Record<string, string>)[options.guideVenue], side: "sell", source_url: "https://example.com/", currencies: ["AMD", "RUB"], banks: [], searchable: true });
       if (options.spotGuidance) for (const provider of providers) {
         if (["binance", "bybit", "mexc", "bitget", "whitebird"].includes(String(provider.slug))) provider.guidance = { description: "P2P only", steps: ["Open the P2P advertiser profile."], links: [{ label: "Open P2P", url: "https://p2p.binance.com" }] };
       }
@@ -1309,6 +1313,7 @@ async function mockBackend(page: Page, options: { includeGeorgia?: boolean; incl
       if (url.searchParams.get("source_fiat") === "USDT") {
         expect(url.searchParams.get("source_network")).toBe(options.usdtFiatNetwork ?? "ethereum");
         expect(url.searchParams.has("source_payment_method")).toBe(false);
+        const venue = options.guideVenue === "htx" ? "htx" : "binance";
         const sourceAmount = url.searchParams.get("source_amount")!;
         return json({
           search_id: "00000000-0000-4000-8000-000000000101",
@@ -1338,9 +1343,9 @@ async function mockBackend(page: Page, options: { includeGeorgia?: boolean; incl
             route_kind: "crypto_to_fiat",
             payment_methods_verified: true,
             entry_offer: null,
-            exit_offer: { ...offer("binance", "exit-usdt", "RUB", "USDT"), price: "90", payment_methods: ["Sberbank"] },
+            exit_offer: { ...offer(venue, "exit-usdt", "RUB", "USDT"), price: "90", payment_methods: ["Sberbank"] },
             warnings: ["Search estimate only."],
-            services: [{ id: "00000000-0000-4000-8000-000000000201", slug: "binance", display_name: "Binance", executions_total: 12400, likes_total: 1800, dislikes_total: 74 }],
+            services: [{ id: "00000000-0000-4000-8000-000000000201", slug: venue, display_name: venue === "htx" ? "HTX" : "Binance", executions_total: 12400, likes_total: 1800, dislikes_total: 74 }],
             reputation: { executions_average: 12400, likes_average: 1800, dislikes_average: 74 },
           }],
         });
