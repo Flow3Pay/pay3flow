@@ -88,6 +88,11 @@ continues to use `POST /api/service-executions/open`. Repeated instruction and
 link events from the same anonymous ID for the same search, route, and provider
 are counted once.
 
+Each P2P venue needs a matching slug in the `services` seed in
+`backend/migrations/schema.sql`. Without it the route still carries an offer,
+but the API omits the venue's counters and signed link. HTX uses the same
+service ID for buying and selling USDT.
+
 Provider scores start at 50 and are clamped to 0–100. Likes add 10, dislikes
 subtract 15, and instruction or provider-link opens add 5. The API keeps raw
 vote and click counters separately from the score. Routes are first ordered by

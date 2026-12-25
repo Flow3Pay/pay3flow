@@ -1577,7 +1577,7 @@ const OPERATIONS: &[Operation] = &[
         "/api/p2p/routes",
         "get",
         "List routes",
-        "Return payment routes by descending output, using votes only for equal amounts. Fiat routes may include P2P followed by Spot or Spot followed by P2P on the same venue. Single-leg fiat/crypto searches check the requested network, balances and limits before selecting offers. A malformed P2P ad does not exclude other valid ads from the same venue. routes_found counts candidates before the requested limit. Relay quotes require RELAY_API_KEY and are indicative only.",
+        "Return payment routes by descending output, using votes only for equal amounts. P2P routes include service counters and signed service links for registered venues, including HTX. Fiat routes may include P2P followed by Spot or Spot followed by P2P on the same venue. Single-leg fiat/crypto searches check the requested network, balances and limits before selecting offers. A malformed P2P ad does not exclude other valid ads from the same venue. routes_found counts candidates before the requested limit. Relay quotes require RELAY_API_KEY and are indicative only.",
         "Routing",
         false,
         false,
