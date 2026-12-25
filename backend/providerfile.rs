@@ -1154,15 +1154,25 @@ price_pointer = "/price"
                 assert_eq!(adapter.excluded_fiats, exclusions, "{slug}");
             }
         }
-        let rapira = parse(
-            include_str!("providers/rapira/Providerfile"),
-            "rapira",
-            "Providerfile",
-        )
-        .unwrap();
-        assert!(rapira
-            .iter()
-            .all(|definition| definition.currencies == ["RUB"]));
+        let htx = include_str!("providers/htx/Providerfile");
+        for (slug, source) in [
+            ("rapira", include_str!("providers/rapira/Providerfile")),
+            ("htx", htx),
+        ] {
+            let definitions = parse(source, slug, "Providerfile").unwrap();
+            assert_eq!(definitions.len(), 2, "{slug}");
+            for definition in definitions {
+                assert_eq!(definition.currencies, ["RUB"], "{slug}");
+                let adapter = definition.adapter.unwrap().p2p.unwrap();
+                assert_eq!(adapter.supported_fiats, ["RUB"], "{slug}");
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_unknown_p2p_item_conditions() {
+        let invalid = include_str!("providers/htx/Providerfile").replace("equals", "equalz");
+        assert!(parse(&invalid, "htx", "Providerfile").is_err());
     }
 
     #[test]

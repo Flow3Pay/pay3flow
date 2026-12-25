@@ -385,6 +385,12 @@ All response `*_pointer` fields use RFC 6901 JSON Pointer syntax and must begin
 with `/`. Without `items_pointer`, the whole response is treated as one object
 or an array. `null` yields no offers.
 
+An operation can require `item_conditions` using the same pointer, operator
+and value syntax as `merchant_conditions`. Every condition must match before
+an ad is mapped. For example, HTX returns numeric asset, fiat and trade side
+IDs. The adapter checks all three before labeling an ad as a USDT/RUB quote.
+A mismatch follows the malformed-ad error handling.
+
 `success_pointer` and `success_value` must be set together. Scalar JSON values
 are compared as strings, so JSON `true` matches `success_value = "true"`. When
 `success_missing_allowed = true`, a missing success field is accepted. On a

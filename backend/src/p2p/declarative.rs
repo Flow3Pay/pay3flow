@@ -111,6 +111,12 @@ impl DeclarativeP2pSource {
         query: &P2pSearchQuery,
         mapping: &OfferMapping,
     ) -> Result<P2pOffer> {
+        let operation = self.operation(query.side)?;
+        for condition in &operation.item_conditions {
+            if !condition_matches(item, condition) {
+                bail!("unexpected P2P ad field at {}", condition.pointer);
+            }
+        }
         let fiat = optional_string(item, mapping.fiat_pointer.as_deref())
             .unwrap_or_else(|| query.fiat.clone());
         let remote_asset = optional_string(item, mapping.asset_pointer.as_deref())
@@ -125,7 +131,6 @@ impl DeclarativeP2pSource {
             .or_else(|| mapping.network.clone())
             .or_else(|| mapping.network_by_asset.get(&query.asset).cloned())
             .map(|network| canonical_network_id(&network));
-        let operation = self.operation(query.side)?;
         let input_amount = self.template_values(query, operation)?.amount;
         let price = mapped_price(item, mapping, query.side, input_amount)?;
         let available_asset = mapped_number_string(
@@ -1285,6 +1290,103 @@ mod tests {
             "pages were fetched serially"
         );
         server.abort();
+    }
+
+    fn htx_source() -> DeclarativeP2pSource {
+        let document: toml::Value =
+            toml::from_str(include_str!("../../providers/htx/Providerfile")).unwrap();
+        let record = ProviderAdapterRecord {
+            slug: "htx".into(),
+            source_url: "https://www.htx.com".into(),
+            display_name: "HTX".into(),
+            exchange_methods: vec![ProviderExchangeMethod::P2p],
+            config: Some(document["adapter"].clone().try_into().unwrap()),
+            workflow: None,
+        };
+        DeclarativeP2pSource::from_record(Client::new(), &record).unwrap()
+    }
+
+    #[tokio::test]
+    async fn htx_usdt_rub_uses_opposite_ads_and_checks_the_pair_and_limits() {
+        use axum::extract::Query;
+        let app = axum::Router::new().route(
+            "/market",
+            axum::routing::get(|Query(q): Query<BTreeMap<String, String>>| async move {
+                assert_eq!(q["coinId"], "2");
+                assert_eq!(q["currency"], "11");
+                assert_eq!(q["currPage"], "1");
+                let side = match q["tradeType"].as_str() {
+                    "sell" => { assert_eq!(q["amount"], "25000"); 1 }
+                    "buy" => { assert_eq!(q["amount"], ""); 0 }
+                    _ => panic!("unexpected HTX market"),
+                };
+                let ad = |id, coin, fiat, trade_type| json!({
+                    "id": id, "coinId": coin, "currency": fiat, "tradeType": trade_type,
+                    "price": "85.00", "tradeCount": "300.000000",
+                    "minTradeLimit": "10000.00", "maxTradeLimit": "25000.00",
+                    "tradeMonthTimes": 123, "orderCompleteRate": "97", "payTerm": 15,
+                    "payMethods": [{"name": "SBP - Fast Bank Transfer"}, {"name": "Sberbank"}]
+                });
+                axum::Json(json!({"code": 200, "data": [
+                    ad(1, 2, 11, 1 - side), ad(2, 1, 11, side), ad(3, 2, 4, side), ad(4, 2, 11, side)
+                ]}))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut source = htx_source();
+        source.config.endpoint = format!("http://{}/market", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        for side in ["buy", "sell"] {
+            let mut query: P2pSearchQuery = serde_json::from_value(json!({
+                "fiat":"RUB", "asset":"USDT", "side":side, "payment_method":"SBP",
+                "min_orders":20, "min_completion_rate":0.9
+            }))
+            .unwrap();
+            if side == "buy" {
+                query.amount = Some(25000.0);
+            } else {
+                query.asset_amount = Some(250.0);
+            }
+            let ads = source.search(&query).await.unwrap();
+            assert_eq!(ads.len(), 1);
+            let ad = &ads[0];
+            assert_eq!(ad.market, P2pOfferMarket::P2p);
+            assert_eq!(ad.ad_id, "4");
+            assert!(ad.matches(&query));
+            assert_eq!(ad.advertiser.completed_orders_30d, Some(123));
+            assert_eq!(ad.advertiser.completion_rate_30d, Some(0.97));
+            assert!(ad.source_url.ends_with(&format!("/{side}-usdt-rub")));
+            assert!(!ad.source_url_is_exact);
+            if side == "buy" {
+                query.amount = Some(25001.0);
+            } else {
+                query.asset_amount = Some(295.0);
+            }
+            assert!(!ad.matches(&query));
+            query.fiat = "USD".into();
+            assert!(!source.supports_query(&query));
+            query.fiat = "RUB".into();
+            query.asset = "BTC".into();
+            assert!(!source.supports_query(&query));
+        }
+        server.abort();
+    }
+
+    #[tokio::test]
+    #[ignore = "calls the live HTX P2P market"]
+    async fn live_htx_usdt_rub_returns_ads_in_both_directions() {
+        let source = htx_source();
+        for side in ["buy", "sell"] {
+            let query: P2pSearchQuery = serde_json::from_value(json!({
+                "fiat":"RUB", "asset":"USDT", "side":side, "network":"tron",
+                "amount":(side == "buy").then_some(25000),
+                "asset_amount":(side == "sell").then_some(250),
+                "min_orders":20, "min_completion_rate":0.9, "limit":100
+            }))
+            .unwrap();
+            let ads = source.search(&query).await.unwrap();
+            assert!(ads.iter().any(|ad| ad.matches(&query)), "{side}");
+        }
     }
 
     #[tokio::test]

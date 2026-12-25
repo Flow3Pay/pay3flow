@@ -1559,7 +1559,7 @@ const OPERATIONS: &[Operation] = &[
         "/api/p2p/search",
         "get",
         "Search P2P offers",
-        "Search public offers for a payment route. Use amount for fiat input, asset_amount for crypto input and network to filter known transfer networks. For a network or input amount, selected exchangers missing from the filtered snapshot are queried directly. BestChange and Papa Change rebuild amount-specific quotes from the sending amount. Papa Change accepts listed directions without isEnabled and excludes disabled or depleted directions. RUB bank filters also match Papa Change bank codes for Sberbank, T-Bank, Ozon Bank and Raiffeisenbank. Malformed P2P ads are skipped. A nonempty list with no parseable ads reports a source error.",
+        "Search public offers for a payment route. Use amount for fiat input, asset_amount for crypto input and network to filter known transfer networks. For a network or input amount, selected exchangers missing from the filtered snapshot are queried directly. BestChange and Papa Change rebuild amount-specific quotes from the sending amount. Papa Change accepts listed directions without isEnabled and excludes disabled or depleted directions. RUB bank filters also match Papa Change bank codes for Sberbank, T-Bank, Ozon Bank and Raiffeisenbank. HTX and Rapira provide USDT/RUB P2P ads in both directions. HTX links open the corresponding market, with source_url_is_exact=false. Malformed P2P ads are skipped. A nonempty list with no parseable ads reports a source error.",
         "Routing",
         false,
         false,

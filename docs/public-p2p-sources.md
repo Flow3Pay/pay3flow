@@ -1,6 +1,6 @@
 # Public quote-source policy
 
-Verified against the repository on 2026-10-18. SWAP discovery reads P2P ads,
+SWAP discovery reads P2P ads,
 direct-exchange quotes, exchanger listings and spot tickers. Discovery does
 not reserve funds, create a platform order or request a wallet signature.
 Provider availability in a catalog does not prove pair liquidity or execution
@@ -16,7 +16,7 @@ not implicitly invoked by route search.
 | Source | Discovery data | Access and implementation boundary |
 | --- | --- | --- |
 | Binance, Bybit, OKX, Bitget, MEXC | P2P ads and spot tickers | Public read-only mappings; P2P ads are requested for the user's search |
-| Rapira | P2P offers, currently USDT/RUB | Public read-only adapter; no order creation |
+| HTX, Rapira | Public P2P ads for USDT/RUB | Read-only discovery for both buy and sell orders |
 | Whitebird | Public exchanger calculator and supported spot data | Anonymous quotes; no order submission |
 | Cifra Markets | Calculator and IMEX market data | Anonymous direct quotes and crypto paths |
 | SkyLabs | Homepage rate data | Public direct AMD/USD quote discovery |

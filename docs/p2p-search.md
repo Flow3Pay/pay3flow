@@ -7,7 +7,7 @@ only after the user confirms the transaction in their own wallet.
 
 ## Sources
 
-- Binance, Bybit, OKX, Bitget, MEXC, and Rapira public P2P advertisement lists.
+- Binance, Bybit, OKX, Bitget, MEXC, HTX, and Rapira public P2P advertisement lists.
 - Whitebird, Cifra Markets, SkyLabs, bncex, and Bitcoin Center public
   direct-quote APIs. Bitcoin Center is restricted to AMD bank transfers and
   USDT on Solana.
@@ -207,6 +207,14 @@ nickname and verify the ad ID. Routes keep valuable offers even when a venue
 only provides a generic market URL. Binance, Bybit, OKX, Bitget, MEXC, and
 Rapira expose public advertiser profile URLs. Rapira currently contributes only
 to the USDT/RUB market.
+
+For exchange P2P ads only, use `methods=p2p&sources=htx,rapira` on
+`/api/p2p/routes`. HTX supports USDT/RUB in both directions. Its public
+market reports the advertiser’s side, so a sale of USDT searches buy ads
+and a purchase searches sell ads. The adapter verifies HTX coin, currency
+and side codes on each row before applying the amount and bank filters.
+The HTX link opens the corresponding market (`source_url_is_exact=false`).
+Funding networks and account eligibility must be checked on the exchange.
 
 `payment_method` accepts the bank selected in the frontend. Named payment
 methods are matched after punctuation/case normalization. Some venues return
