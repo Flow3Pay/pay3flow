@@ -339,6 +339,19 @@ test("NEAR publication opens the NEAR selector and uses the connected NEAR accou
   });
 });
 
+for (const remembered of [false, true]) test(`publication reconnects the ${remembered ? "previously selected" : "only available"} Ethereum provider directly`, async ({ page }) => {
+  if (remembered) await page.addInitScript(() => localStorage.setItem("pay3flow.evm-connector", "com.trustwallet.app"));
+  await setup(page, { signedIn: true, verifiedEthereum: true, advertiseWallets: remembered });
+  await page.getByTestId("otc-offer-ever").fill("1000");
+  await page.getByTestId("otc-offer-usdt").fill("10");
+  await page.getByRole("button", { name: /Connect Ethereum.* wallet/ }).click();
+  await expect(page.getByRole("button", { name: "Wallets (1)" })).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "Connector selection" })).toHaveCount(0);
+  await page.locator(".walletMenu .walletToggle").click();
+  await expect(page.locator('[data-family="evm"] .optionMeta')).toHaveAttribute("title", new RegExp(`^${remembered ? trustEth : eth}$`, "i"));
+  expect(await page.evaluate(() => (window as any).evmCalls.some((method: string) => /sign|sendTransaction/i.test(method)))).toBe(false);
+});
+
 test("publication opens the searchable Ethereum wallet picker and uses the selected account", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   const { calls } = await setup(page, { signedIn: true, verifiedEthereum: true, advertiseWallets: true });
