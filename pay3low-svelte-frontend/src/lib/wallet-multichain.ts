@@ -701,7 +701,7 @@ async function getAptosStoreBalance(owner: string, metadata: string): Promise<bi
   return BigInt(store?.data?.balance ?? "0");
 }
 
-interface JettonBalance { jetton?: { address?: string }; wallet_address?: { address?: string }; balance?: string }
+interface JettonBalance { jetton?: { address?: string }; wallet_address?: string; balance?: string }
 async function tonJettonBalance(wallet: string, master: string): Promise<{ amount: bigint; walletAddress: string }> {
   const base = rpcUrl(env.PUBLIC_TON_API_URL, "TON API").replace(/\/+$/, "");
   const response = await fetch(`${base}/v2/accounts/${encodeURIComponent(wallet)}/jettons`);
@@ -714,7 +714,7 @@ async function tonJettonBalance(wallet: string, master: string): Promise<{ amoun
     try { return Address.parse(item.jetton.address).toRawString().toLowerCase() === canonicalMaster; }
     catch { return false; }
   });
-  return { amount: BigInt(token?.balance ?? "0"), walletAddress: token?.wallet_address?.address ?? "" };
+  return { amount: BigInt(token?.balance ?? "0"), walletAddress: token?.wallet_address ?? "" };
 }
 
 export async function hasExtraExecutionFunds(action: Extract<RouteExecutionAction, { kind: "near_deposit" }>, wallet: ExtraWallet, required: bigint): Promise<boolean> {
