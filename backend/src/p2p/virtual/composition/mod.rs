@@ -536,13 +536,8 @@ pub(in crate::p2p) fn positive_number(value: &str) -> Option<f64> {
 }
 
 pub(in crate::p2p) fn covers_target(offer: &P2pOffer, target_amount: f64) -> bool {
-    let Some(minimum) = positive_number(&offer.min_fiat) else {
-        return false;
-    };
-    let Some(maximum) = positive_number(&offer.max_fiat) else {
-        return false;
-    };
-    minimum <= target_amount && target_amount <= maximum
+    // Exchangers can explicitly quote a zero lower bound.
+    offer.covers_amount(target_amount)
 }
 
 pub(in crate::p2p) fn route_target(route: &P2pRoute) -> f64 {

@@ -250,12 +250,18 @@ impl BestChangeSource {
         response: &RateResponse,
     ) -> Vec<P2pOffer> {
         let mut offers = Vec::new();
-        'pairs: for (from, to) in combinations {
-            let pair = format!("{}-{}", from.id, to.id);
-            let Some(rates) = response.rates.get(&pair) else {
-                continue;
-            };
-            for (index, row) in rates.iter().enumerate() {
+        let books = combinations
+            .iter()
+            .filter_map(|&(from, to)| {
+                let rates = response.rates.get(&format!("{}-{}", from.id, to.id))?;
+                Some((from, to, rates))
+            })
+            .collect::<Vec<_>>();
+        // Interleave books so a busy payment method cannot fill the whole response.
+        let depth = books.iter().map(|(_, _, rates)| rates.len()).max().unwrap_or(0);
+        for index in 0..depth {
+            for &(from, to, rates) in &books {
+                let Some(row) = rates.get(index) else { continue };
                 let Some(rate) = row.rate.value().filter(|value| *value > 0.0) else {
                     continue;
                 };
@@ -287,7 +293,7 @@ impl BestChangeSource {
                     continue;
                 }
                 let changer = catalog.changers.get(&row.changer);
-                offers.push(P2pOffer {
+                let offer = P2pOffer {
                     // BestChange aggregates quotes from exchange services; these
                     // are not advertisements from P2P counterparties.
                     market: P2pOfferMarket::DirectExchange,
@@ -309,9 +315,16 @@ impl BestChangeSource {
                     min_fiat: number(min_fiat),
                     max_fiat: number(max_fiat),
                     payment_methods: {
-                        let unit = match query.side { P2pSide::BuyCrypto => from, P2pSide::SellCrypto => to };
-                        let label = if unit.search_text.contains("sbp") || unit.search_text.contains("сбп") || unit.search_text.contains("системабыстрыхплатежей") { "SBP".to_string() } else { unit.search_text.clone() };
-                        vec![label]
+                        let unit = match query.side {
+                            P2pSide::BuyCrypto => from,
+                            P2pSide::SellCrypto => to,
+                        };
+                        let label = payment_label(unit);
+                        if matches!(unit.slug.as_str(), "tinkoff" | "alfaclick") {
+                            vec![label.to_string(), unit.slug.clone()]
+                        } else {
+                            vec![label.to_string()]
+                        }
                     },
                     pay_time_limit_minutes: None,
                     advertiser: Advertiser {
@@ -327,11 +340,14 @@ impl BestChangeSource {
                         positive_rate: None,
                     },
                     advertiser_profile_url: changer.and_then(|changer| changer.profile_url.clone()),
-                    source_url: self.direction_url(from, to, query.amount),
+                    source_url: self.direction_url(from, to, query.input_amount()),
                     source_url_is_exact: false,
-                });
-                if offers.len() >= self.config.max_results {
-                    break 'pairs;
+                };
+                if offer.matches(query) {
+                    offers.push(offer);
+                    if offers.len() >= self.config.max_results {
+                        return offers;
+                    }
                 }
             }
         }
@@ -349,42 +365,17 @@ impl P2pSource for BestChangeSource {
         P2pOfferMarket::DirectExchange
     }
 
+    fn requires_exact_input(&self) -> bool {
+        true
+    }
+
     fn timeout(&self, _default: Duration) -> Duration {
         Duration::from_millis(self.config.timeout_ms)
     }
 
     async fn search(&self, query: &P2pSearchQuery) -> Result<Vec<P2pOffer>> {
         let catalog = self.metadata().await?;
-        let (from_code, to_code) = match query.side {
-            P2pSide::BuyCrypto => (&query.fiat, &query.asset),
-            P2pSide::SellCrypto => (&query.asset, &query.fiat),
-        };
-        let (from_payment, to_payment) = match query.side {
-            P2pSide::BuyCrypto => (query.payment_method.as_deref(), None),
-            P2pSide::SellCrypto => (None, query.payment_method.as_deref()),
-        };
-        let from_units = select_units(
-            &catalog.units,
-            from_code,
-            from_payment,
-            matches!(query.side, P2pSide::SellCrypto),
-            3,
-        );
-        let to_units = select_units(
-            &catalog.units,
-            to_code,
-            to_payment,
-            matches!(query.side, P2pSide::BuyCrypto),
-            6,
-        );
-        if from_units.is_empty() || to_units.is_empty() {
-            bail!("BestChange has no exchange-unit mapping for {from_code} -> {to_code}");
-        }
-        let combinations = from_units
-            .iter()
-            .flat_map(|from| to_units.iter().map(move |to| (*from, *to)))
-            .take(MAX_UNIT_COMBINATIONS)
-            .collect::<Vec<_>>();
+        let combinations = fiat_pairs(catalog, query)?;
         let pair_list = combinations
             .iter()
             .map(|(from, to)| format!("{}-{}", from.id, to.id))
@@ -648,18 +639,61 @@ fn bestchange_route_asset(currency: &ApiCurrency) -> Option<Asset> {
     Asset::new(symbol, Some(network)).ok()
 }
 
+fn fiat_pairs<'a>(
+    catalog: &'a Catalog,
+    query: &P2pSearchQuery,
+) -> Result<Vec<(&'a CatalogUnit, &'a CatalogUnit)>> {
+    let fiat = select_units(&catalog.units, &query.fiat, query.payment_method.as_deref(), false, None);
+    let crypto = select_units(&catalog.units, &query.asset, None, true, query.network.as_deref());
+    if fiat.is_empty() || crypto.is_empty() {
+        bail!("BestChange has no exchange-unit mapping for {} / {}", query.asset, query.fiat);
+    }
+    // Rotate the payment unit between networks. Each pair is visited at most
+    // once, and the same bounded batch covers both directions of the search.
+    let mut pairs = Vec::new();
+    for offset in 0..fiat.len() {
+        for (index, &asset) in crypto.iter().enumerate() {
+            let payment = fiat[(index + offset) % fiat.len()];
+            pairs.push(match query.side {
+                P2pSide::BuyCrypto => (payment, asset),
+                P2pSide::SellCrypto => (asset, payment),
+            });
+            if pairs.len() == MAX_UNIT_COMBINATIONS {
+                return Ok(pairs);
+            }
+        }
+    }
+    Ok(pairs)
+}
+
+fn payment_label(unit: &CatalogUnit) -> &str {
+    match unit.slug.as_str() {
+        "tinkoff" => "T-Bank",
+        "alfaclick" => "Alfa-Bank",
+        _ if unit.search_text.contains("sbp")
+            || unit.search_text.contains("сбп")
+            || unit.search_text.contains("системабыстрыхплатежей") => "SBP",
+        _ => &unit.search_text,
+    }
+}
+
 fn select_units<'a>(
     units: &'a [CatalogUnit],
     code: &str,
     payment_method: Option<&str>,
     crypto: bool,
-    limit: usize,
+    network: Option<&str>,
 ) -> Vec<&'a CatalogUnit> {
     let code = normalize(code);
     let payment = payment_method.map(normalize_payment_method);
     let mut candidates = units
         .iter()
         .filter(|unit| unit.crypto == crypto)
+        .filter(|unit| network.is_none_or(|network| {
+            unit.route_asset.as_ref().is_some_and(|asset| {
+                normalize(&asset.symbol) == code && asset.location.as_deref() == Some(network)
+            })
+        }))
         .filter(|unit| {
             let unit_code = normalize(&unit.code);
             unit_code == code
@@ -669,6 +703,7 @@ fn select_units<'a>(
         .filter(|unit| {
             payment.as_deref().is_none_or(|payment| {
                 unit.search_text.contains(payment)
+                    || normalize_payment_method(payment_label(unit)) == payment
                     || (payment.contains("visa") && unit.slug.starts_with("visa-mastercard-"))
             })
         })
@@ -680,7 +715,7 @@ fn select_units<'a>(
         (!exact, unit.order)
     });
     candidates.dedup_by_key(|unit| unit.id);
-    candidates.truncate(limit);
+    candidates.truncate(MAX_UNIT_COMBINATIONS);
     candidates
 }
 
@@ -749,6 +784,7 @@ mod tests {
             side,
             amount: Some(10_000.0),
             asset_amount: None,
+            network: None,
             payment_method: Some("Visa Mastercard".into()),
             merchant_only: None,
             min_orders: None,
@@ -928,7 +964,7 @@ mod tests {
         ];
 
         assert_eq!(
-            select_units(&units, "RUB", Some("Visa Mastercard"), false, 3)[0].id,
+            select_units(&units, "RUB", Some("Visa Mastercard"), false, None)[0].id,
             2
         );
     }
@@ -956,8 +992,8 @@ mod tests {
             },
         ];
 
-        assert_eq!(select_units(&units, "USD", None, false, 3)[0].id, 1);
-        assert_eq!(select_units(&units, "USDT", None, true, 3)[0].id, 2);
+        assert_eq!(select_units(&units, "USD", None, false, None)[0].id, 1);
+        assert_eq!(select_units(&units, "USDT", None, true, None)[0].id, 2);
     }
 
     #[test]
@@ -973,9 +1009,117 @@ mod tests {
         }];
 
         assert_eq!(
-            select_units(&units, "RUB", Some("T-Bank"), false, 3)[0].id,
+            select_units(&units, "RUB", Some("T-Bank"), false, None)[0].id,
             105
         );
+        assert_eq!(payment_label(&units[0]), "T-Bank");
+        let alfa = [CatalogUnit {
+            slug: "alfaclick".into(),
+            search_text: "альфабанкrubrubальфабанкalfaclick".into(),
+            ..units[0].clone()
+        }];
+        let selected = select_units(&alfa, "RUB", Some("Alfa-Bank"), false, None);
+        assert_eq!(payment_label(selected[0]), "Alfa-Bank");
+    }
+
+    #[test]
+    fn usdt_rub_search_reaches_late_networks_and_counts_only_fillable_rates() {
+        let mut source = source();
+        source.config.max_results = 2;
+        let mut units = (1..=8)
+            .map(|id| CatalogUnit {
+                id,
+                code: "USDTERC20".into(),
+                crypto: true,
+                route_asset: Some(Asset::new("USDT", Some("ethereum")).unwrap()),
+                slug: "tether-erc20".into(),
+                search_text: "tethererc20usdt".into(),
+                order: id as usize,
+            })
+            .collect::<Vec<_>>();
+        units.push(CatalogUnit {
+            id: 10,
+            code: "USDTTRC20".into(),
+            crypto: true,
+            route_asset: Some(Asset::new("USDT", Some("tron")).unwrap()),
+            slug: "tether-trc20".into(),
+            search_text: "tethertrc20usdt".into(),
+            order: 9,
+        });
+        units.push(CatalogUnit {
+            id: 42,
+            code: "SBPRUB".into(),
+            crypto: false,
+            route_asset: None,
+            slug: "sbp".into(),
+            search_text: "сбпrubrubсбпsbp".into(),
+            order: 10,
+        });
+        let catalog = Catalog { units, changers: HashMap::new() };
+        let rates: RateResponse = serde_json::from_value(serde_json::json!({"rates": {
+            "42-10": [
+                {"changer": 1, "rate": 100, "reserve": 249},
+                {"changer": 2, "rate": 100, "inmin": 30000},
+                {"changer": 3, "rate": 100, "reserve": 250},
+                {"changer": 4, "rate": 101, "reserve": 500}
+            ],
+            "10-42": [
+                {"changer": 1, "rate": 0.01, "reserve": 24900},
+                {"changer": 2, "rate": 0.01, "inmin": 300},
+                {"changer": 3, "rate": 0.01, "reserve": 25000},
+                {"changer": 4, "rate": 0.011, "reserve": 50000}
+            ]
+        }})).unwrap();
+
+        for side in [P2pSide::BuyCrypto, P2pSide::SellCrypto] {
+            let buy = side == P2pSide::BuyCrypto;
+            let query = P2pSearchQuery {
+                amount: buy.then_some(25_000.0),
+                asset_amount: (!buy).then_some(250.0),
+                payment_method: Some("SBP".into()),
+                network: Some("tron".into()),
+                ..query(side)
+            };
+            let pairs = fiat_pairs(&catalog, &query).unwrap();
+            let offers = source.offers_from_rates(&query, &catalog, &pairs, &rates);
+            assert_eq!(offers.len(), 2, "{side:?}");
+            assert_eq!(offers[0].advertiser.id.as_deref(), Some("3"));
+            assert_eq!(offers[1].advertiser.id.as_deref(), Some("4"));
+            assert!(offers.iter().all(|offer| offer.network.as_deref() == Some("tron")));
+            let amount = if buy { "25000" } else { "250" };
+            assert!(offers[0].source_url.ends_with(&format!("fromAmount={amount}")));
+        }
+    }
+
+    #[test]
+    fn broad_rub_search_shares_the_result_limit_across_payment_units() {
+        let mut source = source();
+        source.config.max_results = 2;
+        let mut catalog = Catalog { units: Vec::new(), changers: HashMap::new() };
+        for (id, code, slug) in [(1, "SBPRUB", "sbp"), (2, "SBERRUB", "sberbank"), (3, "USDTTRC20", "tether-trc20")] {
+            catalog.units.push(CatalogUnit {
+                id,
+                code: code.into(),
+                crypto: id == 3,
+                route_asset: (id == 3).then(|| Asset::new("USDT", Some("tron")).unwrap()),
+                slug: slug.into(),
+                search_text: normalize(slug),
+                order: id as usize,
+            });
+        }
+        let query = P2pSearchQuery {
+            payment_method: None,
+            ..query(P2pSide::BuyCrypto)
+        };
+        let rates: RateResponse = serde_json::from_value(serde_json::json!({"rates": {
+            "1-3": [{"changer": 1, "rate": 90}, {"changer": 2, "rate": 91}],
+            "2-3": [{"changer": 3, "rate": 92}]
+        }})).unwrap();
+        let pairs = fiat_pairs(&catalog, &query).unwrap();
+        let offers = source.offers_from_rates(&query, &catalog, &pairs, &rates);
+        assert_eq!(offers.len(), 2);
+        assert_eq!(offers[0].payment_methods, ["SBP"]);
+        assert_eq!(offers[1].payment_methods, ["sberbank"]);
     }
 
     #[test]

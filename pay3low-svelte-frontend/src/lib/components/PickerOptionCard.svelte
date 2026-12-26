@@ -8,7 +8,7 @@
   export let color = "#171a17";
   export let selected = false;
   export let category: string | undefined = undefined;
-  export let role: "option" | "button" = "option";
+  export let role: "option" | "button" | "group" = "option";
   export let ariaLabel: string | undefined = undefined;
   export let disabled = false;
   export let onSelect: () => void;
@@ -17,7 +17,7 @@
   let imageFailed = false;
   $: if (iconUrl) imageFailed = false;
   function activate(event: MouseEvent | KeyboardEvent) {
-    if (disabled) return;
+    if (disabled || role === "group") return;
     if (event.type === "keydown") {
       const key = (event as KeyboardEvent).key;
       if (key !== "Enter" && key !== " ") return;
@@ -28,7 +28,7 @@
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-<div class="optionCard" {role} tabindex={disabled ? -1 : 0} aria-label={ariaLabel} aria-selected={role === "option" ? selected : undefined} aria-disabled={disabled || undefined} data-selected={selected || undefined} on:click={activate} on:keydown={activate}>
+<div class="optionCard" {role} tabindex={role === "group" ? undefined : disabled ? -1 : 0} aria-label={ariaLabel} aria-selected={role === "option" ? selected : undefined} aria-disabled={disabled || undefined} data-selected={selected || undefined} on:click={activate} on:keydown={activate}>
   <span class="optionLogo" style:background-color={iconUrl && !imageFailed ? "transparent" : color} aria-hidden="true">
     {#if iconUrl && !imageFailed}
       <img src={iconUrl} alt="" width="42" height="42" loading="lazy" decoding="async" on:error={() => imageFailed = true} />

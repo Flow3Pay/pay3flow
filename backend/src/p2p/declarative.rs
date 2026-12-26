@@ -111,6 +111,12 @@ impl DeclarativeP2pSource {
         query: &P2pSearchQuery,
         mapping: &OfferMapping,
     ) -> Result<P2pOffer> {
+        let operation = self.operation(query.side)?;
+        for condition in &operation.item_conditions {
+            if !condition_matches(item, condition) {
+                bail!("unexpected P2P ad field at {}", condition.pointer);
+            }
+        }
         let fiat = optional_string(item, mapping.fiat_pointer.as_deref())
             .unwrap_or_else(|| query.fiat.clone());
         let remote_asset = optional_string(item, mapping.asset_pointer.as_deref())
@@ -125,7 +131,6 @@ impl DeclarativeP2pSource {
             .or_else(|| mapping.network.clone())
             .or_else(|| mapping.network_by_asset.get(&query.asset).cloned())
             .map(|network| canonical_network_id(&network));
-        let operation = self.operation(query.side)?;
         let input_amount = self.template_values(query, operation)?.amount;
         let price = mapped_price(item, mapping, query.side, input_amount)?;
         let available_asset = mapped_number_string(
@@ -390,6 +395,8 @@ impl P2pSource for DeclarativeP2pSource {
             request_templates.into_iter().map(Some).collect()
         };
         let mut offers = Vec::new();
+        let mut first_error = None;
+        let mut skipped = 0;
         let wanted = self
             .config
             .max_results
@@ -439,17 +446,38 @@ impl P2pSource for DeclarativeP2pSource {
                 let (limit, response) = result?;
                 let items = response_items(&response, operation.items_pointer.as_deref())?;
                 let count = items.len();
-                offers.extend(
-                    items
-                        .into_iter()
-                        .take(wanted.saturating_sub(offers.len() - template_start))
-                        .map(|item| self.into_offer(item, query, mapping))
-                        .collect::<Result<Vec<_>>>()?,
-                );
+                // Rapira can mix null quantities with usable ads on the same page.
+                // Count only successfully mapped offers against the result limit.
+                for item in items {
+                    if offers.len() - template_start >= wanted {
+                        break;
+                    }
+                    match self.into_offer(item, query, mapping) {
+                        Ok(offer) => offers.push(offer),
+                        // Direct exchanger snapshots must be complete before caching.
+                        Err(error) if self.config.market == P2pAdapterMarket::DirectExchange => {
+                            return Err(error);
+                        }
+                        Err(error) => {
+                            first_error.get_or_insert(error);
+                            skipped += 1;
+                        }
+                    }
+                }
                 if offers.len() - template_start >= wanted || count < limit {
                     break;
                 }
             }
+        }
+        if let Some(error) = first_error {
+            // A broken mapping must still surface as a source failure.
+            if offers.is_empty() {
+                return Err(error);
+            }
+            tracing::debug!(
+                source = %self.slug, asset = %query.asset, fiat = %query.fiat, side = ?query.side,
+                skipped, accepted = offers.len(), %error, "p2p.offers.skipped_invalid"
+            );
         }
         Ok(offers)
     }
@@ -1236,6 +1264,7 @@ mod tests {
             side: crate::p2p::P2pSide::BuyCrypto,
             amount: Some(100.0),
             asset_amount: None,
+            network: None,
             payment_method: None,
             merchant_only: None,
             min_orders: None,
@@ -1260,6 +1289,181 @@ mod tests {
             peak.load(Ordering::SeqCst) > 1,
             "pages were fetched serially"
         );
+        server.abort();
+    }
+
+    fn htx_source() -> DeclarativeP2pSource {
+        let document: toml::Value =
+            toml::from_str(include_str!("../../providers/htx/Providerfile")).unwrap();
+        let record = ProviderAdapterRecord {
+            slug: "htx".into(),
+            source_url: "https://www.htx.com".into(),
+            display_name: "HTX".into(),
+            exchange_methods: vec![ProviderExchangeMethod::P2p],
+            config: Some(document["adapter"].clone().try_into().unwrap()),
+            workflow: None,
+        };
+        DeclarativeP2pSource::from_record(Client::new(), &record).unwrap()
+    }
+
+    #[tokio::test]
+    async fn htx_usdt_rub_uses_opposite_ads_and_checks_the_pair_and_limits() {
+        use axum::extract::Query;
+        let app = axum::Router::new().route(
+            "/market",
+            axum::routing::get(|Query(q): Query<BTreeMap<String, String>>| async move {
+                assert_eq!(q["coinId"], "2");
+                assert_eq!(q["currency"], "11");
+                assert_eq!(q["currPage"], "1");
+                let side = match q["tradeType"].as_str() {
+                    "sell" => { assert_eq!(q["amount"], "25000"); 1 }
+                    "buy" => { assert_eq!(q["amount"], ""); 0 }
+                    _ => panic!("unexpected HTX market"),
+                };
+                let ad = |id, coin, fiat, trade_type| json!({
+                    "id": id, "coinId": coin, "currency": fiat, "tradeType": trade_type,
+                    "price": "85.00", "tradeCount": "300.000000",
+                    "minTradeLimit": "10000.00", "maxTradeLimit": "25000.00",
+                    "tradeMonthTimes": 123, "orderCompleteRate": "97", "payTerm": 15,
+                    "payMethods": [{"name": "SBP - Fast Bank Transfer"}, {"name": "Sberbank"}]
+                });
+                axum::Json(json!({"code": 200, "data": [
+                    ad(1, 2, 11, 1 - side), ad(2, 1, 11, side), ad(3, 2, 4, side), ad(4, 2, 11, side)
+                ]}))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut source = htx_source();
+        source.config.endpoint = format!("http://{}/market", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        for side in ["buy", "sell"] {
+            let mut query: P2pSearchQuery = serde_json::from_value(json!({
+                "fiat":"RUB", "asset":"USDT", "side":side, "payment_method":"SBP",
+                "min_orders":20, "min_completion_rate":0.9
+            }))
+            .unwrap();
+            if side == "buy" {
+                query.amount = Some(25000.0);
+            } else {
+                query.asset_amount = Some(250.0);
+            }
+            let ads = source.search(&query).await.unwrap();
+            assert_eq!(ads.len(), 1);
+            let ad = &ads[0];
+            assert_eq!(ad.market, P2pOfferMarket::P2p);
+            assert_eq!(ad.ad_id, "4");
+            assert!(ad.matches(&query));
+            assert_eq!(ad.advertiser.completed_orders_30d, Some(123));
+            assert_eq!(ad.advertiser.completion_rate_30d, Some(0.97));
+            assert!(ad.source_url.ends_with(&format!("/{side}-usdt-rub")));
+            assert!(!ad.source_url_is_exact);
+            if side == "buy" {
+                query.amount = Some(25001.0);
+            } else {
+                query.asset_amount = Some(295.0);
+            }
+            assert!(!ad.matches(&query));
+            query.fiat = "USD".into();
+            assert!(!source.supports_query(&query));
+            query.fiat = "RUB".into();
+            query.asset = "BTC".into();
+            assert!(!source.supports_query(&query));
+        }
+        server.abort();
+    }
+
+    #[tokio::test]
+    #[ignore = "calls the live HTX P2P market"]
+    async fn live_htx_usdt_rub_returns_ads_in_both_directions() {
+        let source = htx_source();
+        for side in ["buy", "sell"] {
+            let query: P2pSearchQuery = serde_json::from_value(json!({
+                "fiat":"RUB", "asset":"USDT", "side":side, "network":"tron",
+                "amount":(side == "buy").then_some(25000),
+                "asset_amount":(side == "sell").then_some(250),
+                "min_orders":20, "min_completion_rate":0.9, "limit":100
+            }))
+            .unwrap();
+            let ads = source.search(&query).await.unwrap();
+            assert!(ads.iter().any(|ad| ad.matches(&query)), "{side}");
+        }
+    }
+
+    #[tokio::test]
+    async fn rapira_usdt_to_rub_keeps_valid_ads_when_quantity_is_null() {
+        use crate::p2p::P2pSearchService;
+        use std::sync::Arc;
+
+        let document: toml::Value =
+            toml::from_str(include_str!("../../providers/rapira/Providerfile")).unwrap();
+        let adapters: ProviderAdapters = document["adapter"].clone().try_into().unwrap();
+        let mut source = DeclarativeP2pSource {
+            client: Client::new(),
+            slug: "rapira".into(),
+            source_url: "https://rapira.net".into(),
+            display_name: "Rapira".into(),
+            config: adapters.p2p.unwrap(),
+        };
+        let app = axum::Router::new().route(
+            "/offers",
+            axum::routing::get(|| async {
+                let ad = |id, quantity: Option<u32>| json!({
+                    "advertiseId": id, "externalCoinUnit": "RUB", "internalCoinUnit": "USDT",
+                    "price": 86, "quantity": quantity, "minLimit": 15000, "maxLimit": 500000,
+                    "merchant": {"profileUid": "merchant", "totalTerminatedAfterAcceptCount": 100,
+                                 "totalCompletedPercent": 95.6},
+                    "paymentTypes": [{"paymentName": "SBP"}]
+                });
+                axum::Json(json!({"content": [
+                    ad(1, None), ad(2, Some(1000)), ad(3, Some(249)), ad(4, None)
+                ]}))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        source.config.endpoint = format!("http://{}/offers", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let service =
+            P2pSearchService::with_sources(vec![Arc::new(source)], Duration::from_secs(2));
+        let query = serde_json::from_value(json!({
+            "source_fiat": "USDT", "source_network": "tron", "source_amount": 250,
+            "target_fiat": "RUB", "target_payment_method": "SBP", "methods": "p2p",
+            "sources": "rapira", "min_orders": 20, "min_completion_rate": 0.9, "limit": 50
+        }))
+        .unwrap();
+        let response = service.search_routes(query).await.unwrap();
+        server.abort();
+        assert_eq!(response.routes_found, 1, "{:?}", response.asset_statuses);
+        let route = &response.routes[0];
+        assert_eq!(route.exit_offer.as_ref().unwrap().ad_id, "2");
+        assert_eq!(route.target_amount, "21500.00");
+        assert!(route.payment_methods_verified);
+    }
+
+    #[tokio::test]
+    async fn malformed_ads_are_distinct_from_an_empty_market() {
+        let app = axum::Router::new()
+            .route(
+                "/empty",
+                axum::routing::get(|| async { axum::Json(json!({"data": []})) }),
+            )
+            .route(
+                "/invalid",
+                axum::routing::get(|| async {
+                    axum::Json(json!({"data": [{"price": 1, "available": null}, {}]}))
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let query: P2pSearchQuery = serde_json::from_value(json!({
+            "fiat": "USD", "asset": "USDT", "side": "buy", "amount": 100
+        }))
+        .unwrap();
+        let empty = probe_p2p_source(format!("http://{address}/empty"), 20);
+        assert!(empty.search(&query).await.unwrap().is_empty());
+        let invalid = probe_p2p_source(format!("http://{address}/invalid"), 20);
+        let error = invalid.search(&query).await.unwrap_err();
+        assert_eq!(error.to_string(), "invalid available asset");
         server.abort();
     }
 
@@ -1584,6 +1788,7 @@ mod tests {
             side: P2pSide::BuyCrypto,
             amount: Some(10_000.0),
             asset_amount: None,
+            network: None,
             payment_method: Some("Sberbank".into()),
             merchant_only: None,
             min_orders: None,
@@ -1649,6 +1854,7 @@ mod tests {
                 side: P2pSide::BuyCrypto,
                 amount: None,
                 asset_amount: None,
+                network: None,
                 payment_method: None,
                 merchant_only: None,
                 min_orders: None,
@@ -1688,6 +1894,7 @@ mod tests {
             side: P2pSide::BuyCrypto,
             amount: None,
             asset_amount: None,
+            network: None,
             payment_method: None,
             merchant_only: None,
             min_orders: None,
@@ -1733,6 +1940,7 @@ mod tests {
             side: P2pSide::BuyCrypto,
             amount: Some(20_000.0),
             asset_amount: None,
+            network: None,
             payment_method: None,
             merchant_only: None,
             min_orders: None,
@@ -1763,6 +1971,7 @@ mod tests {
             side: P2pSide::BuyCrypto,
             amount: Some(100_000.0),
             asset_amount: None,
+            network: None,
             payment_method: None,
             merchant_only: None,
             min_orders: None,
@@ -1804,6 +2013,7 @@ mod tests {
             side: P2pSide::BuyCrypto,
             amount: Some(1000.0),
             asset_amount: None,
+            network: None,
             payment_method: None,
             merchant_only: None,
             min_orders: None,
@@ -1870,6 +2080,7 @@ mod tests {
                     side,
                     amount: Some(1000.0),
                     asset_amount: None,
+                    network: None,
                     payment_method: None,
                     merchant_only: None,
                     min_orders: None,
@@ -1914,6 +2125,7 @@ mod tests {
             side: P2pSide::BuyCrypto,
             amount: Some(10_000.0),
             asset_amount: None,
+            network: None,
             payment_method: None,
             merchant_only: None,
             min_orders: None,
@@ -1945,6 +2157,7 @@ mod tests {
             side: P2pSide::BuyCrypto,
             amount: Some(100_000.0),
             asset_amount: None,
+            network: None,
             payment_method: None,
             merchant_only: None,
             min_orders: None,
@@ -2000,6 +2213,7 @@ mod tests {
             side: P2pSide::BuyCrypto,
             amount: Some(250_000.0),
             asset_amount: None,
+            network: None,
             payment_method: None,
             merchant_only: None,
             min_orders: None,
@@ -2072,6 +2286,7 @@ mod tests {
             side: P2pSide::BuyCrypto,
             amount: Some(100_000.0),
             asset_amount: None,
+            network: None,
             payment_method: None,
             merchant_only: None,
             min_orders: None,
@@ -2113,6 +2328,7 @@ mod tests {
             side: P2pSide::BuyCrypto,
             amount: Some(100_000.0),
             asset_amount: None,
+            network: None,
             payment_method: None,
             merchant_only: None,
             min_orders: None,
@@ -2172,6 +2388,7 @@ mod tests {
                     side,
                     amount: (side == P2pSide::BuyCrypto).then_some(100_000.0),
                     asset_amount: None,
+                    network: None,
                     payment_method: Some("Bank Transfer".into()),
                     merchant_only: None,
                     min_orders: None,
@@ -2202,6 +2419,7 @@ mod tests {
                     side,
                     amount: (side == P2pSide::BuyCrypto).then_some(100_000.0),
                     asset_amount: None,
+                    network: None,
                     payment_method: None,
                     merchant_only: None,
                     min_orders: None,
@@ -2240,6 +2458,7 @@ mod tests {
                     side,
                     amount: (side == P2pSide::BuyCrypto).then_some(10_000.0),
                     asset_amount: None,
+                    network: None,
                     payment_method: None,
                     merchant_only: None,
                     min_orders: None,
@@ -2267,6 +2486,7 @@ mod tests {
             side: P2pSide::BuyCrypto,
             amount: Some(100_000.0),
             asset_amount: None,
+            network: None,
             payment_method: None,
             merchant_only: None,
             min_orders: None,
@@ -2296,6 +2516,7 @@ mod tests {
             side: P2pSide::BuyCrypto,
             amount: Some(100_000.0),
             asset_amount: None,
+            network: None,
             payment_method: None,
             merchant_only: None,
             min_orders: None,
@@ -2334,6 +2555,7 @@ mod tests {
             side: P2pSide::BuyCrypto,
             amount: Some(100_000.0),
             asset_amount: None,
+            network: None,
             payment_method: None,
             merchant_only: None,
             min_orders: None,
@@ -2362,6 +2584,7 @@ mod tests {
                     side,
                     amount: Some(1_000.0),
                     asset_amount: None,
+                    network: None,
                     payment_method: None,
                     merchant_only: None,
                     min_orders: None,
@@ -2415,6 +2638,7 @@ mod tests {
                     side,
                     amount: Some(100_000.0),
                     asset_amount: None,
+                    network: None,
                     payment_method: None,
                     merchant_only: None,
                     min_orders: None,

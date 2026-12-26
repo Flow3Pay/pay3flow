@@ -1,0 +1,87 @@
+exchange_methods = ["p2p"]
+
+[guidance]
+description = "HTX P2P lists public USDT/RUB advertisements. Availability and eligibility can change."
+steps = ["Match the advertiser, price, limits and payment method on the HTX P2P market before creating an order."]
+buy_steps = ["Follow only the payment instructions in the active HTX order."]
+sell_steps = ["Confirm receipt in your own account before releasing crypto on HTX."]
+
+[[guidance.links]]
+label = "HTX P2P"
+url = "https://www.htx.com/en-us/fiat-crypto/c2c-common/buy-usdt-rub"
+
+[buy]
+source_url = "https://www.htx.com"
+name = "HTX Buy"
+currency = ["rub"]
+banks = []
+
+[sell]
+source_url = "https://www.htx.com"
+name = "HTX Sell"
+currency = ["rub"]
+banks = []
+
+[adapter.p2p]
+kind = "http_json"
+endpoint = "https://www.htx.com/-/x/otc/v1/data/trade-market"
+method = "GET"
+timeout_ms = 4000
+page_size = 10
+max_results = 30
+supported_assets = ["USDT"]
+supported_fiats = ["RUB"]
+
+[adapter.p2p.payment_method_aliases]
+"SBP" = ["SBP - Fast Bank Transfer"]
+"T-Bank" = ["Tinkoff"]
+"Ozon Bank" = ["Ozon"]
+"VTB" = ["VTB BANK"]
+
+# HTX config-list?type=coin,currency identifies USDT as 2 and RUB as 11.
+# tradeType describes the advertiser. The user takes the opposite side.
+[adapter.p2p.buy]
+query = { coinId = "2", currency = "11", tradeType = "sell", currPage = "{{page}}", payMethod = "0", acceptOrder = "-1", country = "", blockType = "general", online = "1", range = "0", amount = "{{amount}}" }
+items_pointer = "/data"
+item_conditions = [
+  { pointer = "/coinId", operator = "equals", value = "2" },
+  { pointer = "/currency", operator = "equals", value = "11" },
+  { pointer = "/tradeType", operator = "equals", value = "1" },
+  { pointer = "/id", operator = "non_empty" }
+]
+success_pointer = "/code"
+success_value = "200"
+error_pointer = "/message"
+
+[adapter.p2p.sell]
+query = { coinId = "2", currency = "11", tradeType = "buy", currPage = "{{page}}", payMethod = "0", acceptOrder = "-1", country = "", blockType = "general", online = "1", range = "0", amount = "{{amount}}" }
+items_pointer = "/data"
+item_conditions = [
+  { pointer = "/coinId", operator = "equals", value = "2" },
+  { pointer = "/currency", operator = "equals", value = "11" },
+  { pointer = "/tradeType", operator = "equals", value = "0" },
+  { pointer = "/id", operator = "non_empty" }
+]
+success_pointer = "/code"
+success_value = "200"
+error_pointer = "/message"
+
+[adapter.p2p.offer]
+ad_id_pointer = "/id"
+price_pointer = "/price"
+available_asset_pointer = "/tradeCount"
+min_fiat_pointer = "/minTradeLimit"
+max_fiat_pointer = "/maxTradeLimit"
+payment_methods_pointer = "/payMethods"
+payment_method_value_pointer = "/name"
+pay_time_limit_pointer = "/payTerm"
+advertiser_id_pointer = "/uid"
+advertiser_nickname_pointer = "/userName"
+advertiser_user_type_pointer = "/merchantLevel"
+completed_orders_pointer = "/tradeMonthTimes"
+completion_rate_pointer = "/orderCompleteRate"
+source_url_template = "https://www.htx.com/en-us/fiat-crypto/c2c-common/{{side}}-usdt-rub"
+
+[[adapter.p2p.offer.merchant_conditions]]
+pointer = "/merchantLevel"
+operator = "truthy"

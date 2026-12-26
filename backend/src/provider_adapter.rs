@@ -267,6 +267,9 @@ pub struct P2pOperation {
     #[serde(default = "default_amount_mode")]
     pub amount_mode: String,
     pub items_pointer: Option<String>,
+    /// Require every condition before assigning the requested pair and side to an ad.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub item_conditions: Vec<ValueCondition>,
     pub success_pointer: Option<String>,
     pub success_value: Option<String>,
     #[serde(default)]
@@ -834,6 +837,9 @@ impl P2pOperation {
         }
         if let Some(auth) = &adapter.auth {
             auth.validate(context)?;
+        }
+        for condition in &self.item_conditions {
+            condition.validate(context)?;
         }
         validate_request(method, &self.query, self.request_json.as_deref(), context)?;
         if adapter.page_size.is_some()

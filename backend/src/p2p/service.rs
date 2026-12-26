@@ -29,6 +29,7 @@ pub(crate) use crate::p2p::models::P2pOfferMarket;
 pub(crate) use crate::p2p::models::{
     Advertiser, FiatRouteQuote, P2pOffer, P2pSearchQuery, P2pSearchResponse, P2pSide, SourceStatus,
 };
+use crate::p2p::routes::{offer_matches_network, positive_number};
 use crate::p2p::spot::{CryptoMarketSource, CryptoTicker};
 use crate::route_engine::{Asset, PublicRouteProvider, PublicRouteQuote};
 
@@ -46,6 +47,10 @@ impl P2pSearchQuery {
     pub(crate) fn normalize(mut self) -> Result<Self> {
         self.fiat = normalized_code(&self.fiat, "fiat")?;
         self.asset = normalized_code(&self.asset, "asset")?;
+        if let Some(network) = self.network.as_deref() {
+            let id = crate::route_engine::canonical_network_id(network);
+            self.network = Asset::new(&self.asset, Some(&id))?.location;
+        }
         if self
             .amount
             .is_some_and(|amount| !amount.is_finite() || amount <= 0.0)
@@ -71,6 +76,14 @@ impl P2pSearchQuery {
         self.sources = normalize_sources(self.sources)?;
         self.limit = Some(self.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT));
         Ok(self)
+    }
+
+    /// Amount in the sending currency, as expected by exchanger links and tiers.
+    pub(crate) fn input_amount(&self) -> Option<f64> {
+        match self.side {
+            P2pSide::BuyCrypto => self.amount,
+            P2pSide::SellCrypto => self.asset_amount,
+        }
     }
 
     pub(crate) fn fetch_limit(&self) -> usize {
@@ -176,10 +189,10 @@ impl P2pOffer {
         self.price.parse().ok()
     }
 
-    fn covers_amount(&self, amount: f64) -> bool {
+    pub(super) fn covers_amount(&self, amount: f64) -> bool {
         let min = self.min_fiat.parse::<f64>().unwrap_or(f64::INFINITY);
         let max = self.max_fiat.parse::<f64>().unwrap_or(f64::NEG_INFINITY);
-        min <= amount && amount <= max
+        min >= 0.0 && max.is_finite() && amount > 0.0 && min <= amount && amount <= max
     }
 
     pub(crate) fn payment_method_match(&self, requested: &str) -> PaymentMethodMatch {
@@ -214,10 +227,11 @@ impl P2pOffer {
         PaymentMethodMatch::No
     }
 
-    fn matches(&self, query: &P2pSearchQuery) -> bool {
+    pub(crate) fn matches(&self, query: &P2pSearchQuery) -> bool {
         if !self.fiat.eq_ignore_ascii_case(&query.fiat)
             || !self.asset.eq_ignore_ascii_case(&query.asset)
             || self.side != query.side
+            || !offer_matches_network(self, query.network.as_deref())
             || query.sources.as_deref().is_some_and(|requested| {
                 !requested
                     .split(',')
@@ -226,23 +240,24 @@ impl P2pOffer {
         {
             return false;
         }
-        if query
-            .amount
-            .is_some_and(|amount| !self.covers_amount(amount))
-        {
+        // Check both sides of the fill before sorting and truncating the book.
+        let Some(price) = positive_number(&self.price) else {
             return false;
+        };
+        let Some(available) = positive_number(&self.available_asset) else {
+            return false;
+        };
+        if let Some(fiat) = query.amount {
+            if !self.covers_amount(fiat)
+                || (self.side == P2pSide::BuyCrypto && available < fiat / price)
+            {
+                return false;
+            }
         }
-        if query.asset_amount.is_some_and(|amount| {
-            self.available_asset
-                .parse::<f64>()
-                .map_or(true, |available| {
-                    !available.is_finite() || available < amount
-                })
-                || self
-                    .price_number()
-                    .is_none_or(|price| !self.covers_amount(amount * price))
-        }) {
-            return false;
+        if let Some(amount) = query.asset_amount {
+            if available < amount || !self.covers_amount(amount * price) {
+                return false;
+            }
         }
         if query.merchant_only.unwrap_or(false) && !self.advertiser.is_merchant {
             return false;
@@ -329,6 +344,10 @@ pub(crate) trait P2pSource: Send + Sync {
     }
     fn timeout(&self, default: Duration) -> Duration {
         default
+    }
+    /// Rates or direction links depend on the exact amount being sent.
+    fn requires_exact_input(&self) -> bool {
+        false
     }
     async fn search(&self, query: &P2pSearchQuery) -> Result<Vec<P2pOffer>>;
 }
@@ -1048,6 +1067,10 @@ impl P2pSearchService {
                 offers_found = response.offers.len(),
                 "p2p.background_snapshot.served"
             );
+            let response = self.complete_direct_offers(response, updates).await;
+            if self.provider_snapshot_complete(&query, market, &response) {
+                self.cache_response(cache_key, response.clone());
+            }
             if let Some(updates) = updates {
                 let _ = updates.send(response.clone()).await;
             }
@@ -1074,14 +1097,19 @@ impl P2pSearchService {
                 );
                 response.sources = source_statuses_from_offers(&response.offers);
                 if usable_fmatch_response(&response) {
-                    self.cache_response(cache_key.clone(), response.clone());
-                    spawn_fmatch_answer_persist(
-                        backend.pool.clone(),
-                        cache_key.clone(),
-                        response.clone(),
-                        "fmatch",
-                        backend.answer_ttl,
-                    );
+                    let response = self.complete_direct_offers(response, updates).await;
+                    if usable_fmatch_response(&response)
+                        && response.sources.iter().all(|status| status.ok)
+                    {
+                        self.cache_response(cache_key.clone(), response.clone());
+                        spawn_fmatch_answer_persist(
+                            backend.pool.clone(),
+                            cache_key.clone(),
+                            response.clone(),
+                            "fmatch",
+                            backend.answer_ttl,
+                        );
+                    }
                     response
                 } else {
                     self.fmatch_cache_or_provider(
@@ -1154,15 +1182,13 @@ impl P2pSearchService {
                 offers_found = response.offers.len(),
                 "p2p.background_snapshot.served_after_fmatch_miss"
             );
-            if let Some(updates) = updates {
-                let _ = updates.send(response.clone()).await;
-            }
-            return Ok(response);
+            return Ok(self.complete_direct_offers(response, updates).await);
         }
         if let Some(cached) = self
             .cached_fmatch_answer(backend, cache_key, query.clone(), market, reason)
             .await?
         {
+            // The database key already identifies the exact input and network.
             return Ok(cached);
         }
         tracing::warn!(reason, "Fmatch cache miss; using live P2P providers");
@@ -1286,19 +1312,178 @@ impl P2pSearchService {
         if market == Some(P2pOfferMarket::DirectExchange) {
             if let Some(mut response) = self.cached(&cache_key) {
                 response.cached = true;
+                for status in &mut response.sources {
+                    status.cached = true;
+                }
                 if let Some(updates) = updates {
                     let _ = updates.send(response.clone()).await;
                 }
                 return Ok(response);
             }
-            if let Some(mut response) = self.provider_snapshot(&query, market) {
-                response.cached = true;
+            if let Some(response) = self.provider_snapshot(&query, market) {
+                let response = self
+                    .complete_direct_offers(response, updates.as_ref())
+                    .await;
+                if !response.stale && self.provider_snapshot_complete(&query, market, &response) {
+                    self.cache_response(cache_key, response.clone());
+                }
                 if let Some(updates) = &updates {
                     let _ = updates.send(response.clone()).await;
                 }
                 return Ok(response);
             }
         }
+        let (collected_offers, sources) = self
+            .fetch_provider_offers(&query, updates.as_ref(), market, provider_search_semaphores)
+            .await;
+        let response = build_search_response(
+            query.clone(),
+            &collected_offers,
+            sources,
+            false,
+            "provider",
+            false,
+            Some(Utc::now()),
+        );
+        let matching_raw_offers = collected_offers
+            .into_iter()
+            .filter(|offer| offer.matches(&query))
+            .collect::<Vec<_>>();
+        if response.sources.iter().any(|source| source.ok) {
+            if market == Some(P2pOfferMarket::DirectExchange)
+                && self.provider_snapshot_complete(&query, market, &response)
+            {
+                self.cache_response(cache_key, response.clone());
+            }
+            if query.amount.is_none()
+                && query.asset_amount.is_none()
+                && query.network.is_none()
+                && query.payment_method.is_none()
+                && query.merchant_only.is_none()
+                && query.min_orders.is_none()
+                && query.min_completion_rate.is_none()
+            {
+                let snapshot_response = P2pSearchResponse {
+                    offers: matching_raw_offers.clone(),
+                    ..response.clone()
+                };
+                if market.is_none() {
+                    let p2p_sources = self
+                        .sources
+                        .iter()
+                        .filter(|source| source.market() == P2pOfferMarket::P2p)
+                        .map(|source| source.name())
+                        .collect::<HashSet<_>>();
+                    self.cache_provider_snapshot(
+                        &query,
+                        Some(P2pOfferMarket::P2p),
+                        P2pSearchResponse {
+                            offers: snapshot_response
+                                .offers
+                                .iter()
+                                .filter(|offer| offer.market == P2pOfferMarket::P2p)
+                                .cloned()
+                                .collect(),
+                            sources: snapshot_response
+                                .sources
+                                .iter()
+                                .filter(|status| p2p_sources.contains(status.source.as_str()))
+                                .cloned()
+                                .collect(),
+                            ..snapshot_response.clone()
+                        },
+                    );
+                }
+                self.cache_provider_snapshot(&query, market, snapshot_response);
+            }
+            self.publish_p2p_offers(&matching_raw_offers);
+        }
+        Ok(response)
+    }
+
+    // A broad snapshot or a bounded Fmatch page can cover one exchanger but
+    // miss every matching network or amount at another. Keep the hits visible
+    // while querying missing or amount-dependent venues with the same filters.
+    async fn complete_direct_offers(
+        &self,
+        mut response: P2pSearchResponse,
+        updates: Option<&mpsc::Sender<P2pSearchResponse>>,
+    ) -> P2pSearchResponse {
+        let query = &response.query;
+        if query.network.is_none() && query.input_amount().is_none() {
+            return response;
+        }
+        let missing = self
+            .sources
+            .iter()
+            .filter(|source| source.market() == P2pOfferMarket::DirectExchange)
+            .filter(|source| {
+                query
+                    .sources
+                    .as_deref()
+                    .is_none_or(|sources| sources.split(',').any(|s| s == source.name()))
+            })
+            .filter(|source| {
+                (query.input_amount().is_some() && source.requires_exact_input())
+                    || !response
+                        .offers
+                        .iter()
+                        .any(|offer| offer.source == source.name())
+            })
+            .map(|source| source.name())
+            .collect::<Vec<_>>();
+        if missing.is_empty() {
+            return response;
+        }
+        let request = P2pSearchQuery {
+            sources: Some(missing.join(",")),
+            ..query.clone()
+        };
+        tracing::debug!(sources = ?missing, "p2p.direct_offers.fetch_missing");
+        // Never stream a default tier as an amount-specific quote.
+        response
+            .offers
+            .retain(|offer| !missing.contains(&offer.source.as_str()));
+        response
+            .sources
+            .retain(|s| !missing.contains(&s.source.as_str()));
+        if let Some(updates) = updates.filter(|_| !response.offers.is_empty()) {
+            let _ = updates.send(response.clone()).await;
+        }
+        let (offers, statuses) = self
+            .fetch_provider_offers(
+                &request,
+                None,
+                Some(P2pOfferMarket::DirectExchange),
+                self.provider_search_semaphores.clone(),
+            )
+            .await;
+        if response.offers.is_empty() {
+            response.cached = false;
+            response.stale = false;
+            response.source = "provider".into();
+            response.observed_at = Some(Utc::now());
+        }
+        response.sources.extend(statuses);
+        response.offers.extend(offers);
+        build_search_response(
+            response.query,
+            &response.offers,
+            response.sources,
+            response.cached,
+            &response.source,
+            response.stale,
+            response.observed_at,
+        )
+    }
+
+    async fn fetch_provider_offers(
+        &self,
+        query: &P2pSearchQuery,
+        updates: Option<&mpsc::Sender<P2pSearchResponse>>,
+        market: Option<P2pOfferMarket>,
+        provider_search_semaphores: Arc<HashMap<String, Arc<Semaphore>>>,
+    ) -> (Vec<P2pOffer>, Vec<SourceStatus>) {
         let selected_sources = self
             .sources
             .iter()
@@ -1408,7 +1593,7 @@ impl P2pSearchService {
         while let Some((offers, status)) = searches.next().await {
             collected_offers.extend(offers);
             sources.push(status);
-            if let Some(updates) = &updates {
+            if let Some(updates) = updates {
                 let response = build_search_response(
                     query.clone(),
                     &collected_offers,
@@ -1422,67 +1607,7 @@ impl P2pSearchService {
             }
         }
 
-        let response = build_search_response(
-            query.clone(),
-            &collected_offers,
-            sources,
-            false,
-            "provider",
-            false,
-            Some(Utc::now()),
-        );
-        let matching_raw_offers = collected_offers
-            .into_iter()
-            .filter(|offer| offer.matches(&query))
-            .collect::<Vec<_>>();
-        if response.sources.iter().any(|source| source.ok) {
-            if market == Some(P2pOfferMarket::DirectExchange)
-                && self.provider_snapshot_complete(&query, market, &response)
-            {
-                self.cache_response(cache_key, response.clone());
-            }
-            if query.amount.is_none()
-                && query.payment_method.is_none()
-                && query.merchant_only.is_none()
-                && query.min_orders.is_none()
-                && query.min_completion_rate.is_none()
-            {
-                let snapshot_response = P2pSearchResponse {
-                    offers: matching_raw_offers.clone(),
-                    ..response.clone()
-                };
-                if market.is_none() {
-                    let p2p_sources = self
-                        .sources
-                        .iter()
-                        .filter(|source| source.market() == P2pOfferMarket::P2p)
-                        .map(|source| source.name())
-                        .collect::<HashSet<_>>();
-                    self.cache_provider_snapshot(
-                        &query,
-                        Some(P2pOfferMarket::P2p),
-                        P2pSearchResponse {
-                            offers: snapshot_response
-                                .offers
-                                .iter()
-                                .filter(|offer| offer.market == P2pOfferMarket::P2p)
-                                .cloned()
-                                .collect(),
-                            sources: snapshot_response
-                                .sources
-                                .iter()
-                                .filter(|status| p2p_sources.contains(status.source.as_str()))
-                                .cloned()
-                                .collect(),
-                            ..snapshot_response.clone()
-                        },
-                    );
-                }
-                self.cache_provider_snapshot(&query, market, snapshot_response);
-            }
-            self.publish_p2p_offers(&matching_raw_offers);
-        }
-        Ok(response)
+        (collected_offers, sources)
     }
 
     fn publish_p2p_offers(&self, offers: &[P2pOffer]) {
@@ -1890,12 +2015,13 @@ fn fmatch_p2p_content(query: &P2pSearchQuery, market: Option<P2pOfferMarket>) ->
         None => "all",
     };
     format!(
-        "p2p route candidates; market={market}; fiat={}; asset={}; side={:?}; amount={:?}; asset_amount={:?}; payment_method={:?}; merchant_only={:?}; min_orders={:?}; min_completion_rate={:?}; limit={:?}; sources={:?}",
+        "p2p route candidates; market={market}; fiat={}; asset={}; side={:?}; amount={:?}; asset_amount={:?}; network={:?}; payment_method={:?}; merchant_only={:?}; min_orders={:?}; min_completion_rate={:?}; limit={:?}; sources={:?}",
         query.fiat,
         query.asset,
         query.side,
         query.amount,
         query.asset_amount,
+        query.network,
         query.payment_method,
         query.merchant_only,
         query.min_orders,

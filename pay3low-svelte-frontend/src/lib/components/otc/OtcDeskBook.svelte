@@ -423,14 +423,23 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
   .bookTabs button.active { border-color:var(--color-accent-strong); background:var(--color-accent); color:#152016; }
   .obTables { display:flex; flex-wrap:wrap; align-items:flex-start; gap:20px; }
   .obTable { display:flex; flex:1 1 480px; min-width:0; flex-direction:column; gap:6px; }
-  .obHead { display:grid; grid-template-columns:minmax(0,1.1fr) minmax(0,.9fr) minmax(0,.9fr) minmax(0,1fr) 96px; gap:8px; align-items:center; min-height:32px; padding:0 12px; color:var(--color-text-soft); font-size:11px; line-height:1.35; text-align:right; }
+  .obHead,.obRow {
+    display:grid;
+    /* Price and Total each include both stablecoin icons and symbols. */
+    grid-template-columns:minmax(0,1.1fr) minmax(92px,.9fr) minmax(0,.9fr) minmax(92px,1fr) 96px;
+    padding-inline:12px 8px;
+    align-items:center;
+    gap:8px;
+    text-align:right;
+  }
+  .obHead { min-height:32px; border-inline:1px solid transparent; color:var(--color-text-soft); font-size:11px; line-height:1.35; }
   .obHead > span { min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .obHead > span:first-child { text-align:left; }
   .obHead small { display:flex; min-width:0; align-items:center; justify-content:flex-end; gap:4px; overflow:hidden; color:var(--color-text-faint); font-size:9px; white-space:nowrap; }
   .obHead small img { width:12px; height:12px; flex:0 0 auto; border-radius:50%; object-fit:contain; }
   .obSideHead { display:flex; min-height:24px; align-items:center; justify-content:space-between; gap:8px; padding:4px 12px; border-bottom:1px solid var(--color-border); color:var(--color-text-faint); font-size:9px; font-weight:650; letter-spacing:.08em; line-height:1.4; text-transform:uppercase; }
   .obSideHead > span:last-child { font-family:var(--font-mono); font-size:10px; font-weight:400; letter-spacing:0; }
-  .obRow { display:grid; grid-template-columns:minmax(0,1.1fr) minmax(0,.9fr) minmax(0,.9fr) minmax(0,1fr) 96px; width:100%; min-height:46px; align-items:center; gap:8px; padding:6px 8px 6px 12px; border:1px solid var(--color-border); border-radius:10px; background:transparent; color:var(--color-text); font-family:var(--font-mono); font-size:12px; font-variant-numeric:tabular-nums; line-height:1.35; text-align:right; }
+  .obRow { width:100%; min-height:46px; padding-block:6px; border:1px solid var(--color-border); border-radius:10px; background:transparent; color:var(--color-text); font-family:var(--font-mono); font-size:12px; font-variant-numeric:tabular-nums; line-height:1.35; }
   .obRow:hover { border-color:var(--color-border-strong); background:var(--color-panel); }
   .obRow.own { border-style:dashed; }
   .ownBadge { flex:0 0 auto; padding:1px 5px; border-radius:4px; background:var(--color-panel); color:var(--color-text-soft); font-family:var(--font-sans,inherit); font-size:9px; font-weight:600; }
@@ -533,6 +542,22 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
   .acceptOffer:focus-visible { outline:var(--focus-ring-width) solid var(--color-focus); outline-offset:2px; }
   @media (max-width:760px) { .obTables { flex-direction:column; gap:16px; } .obTable { flex:1 1 auto; width:100%; } }
   @media (min-width:640px) { .rowOwner { display:flex; } }
-  @media (max-width:520px) { .bookHeader,.bookRow { grid-template-columns:minmax(0,1fr) minmax(0,.8fr) minmax(0,.75fr) 12px; gap:5px; } .obOwner code,.rowOwner code { max-width:5ch; } .bookHeader,.bookRow { padding-right:12px; padding-left:12px; } .rowAmount small,.rowTotal small { display:none; } .obHead,.obRow,.obSideHead,.obEmpty { padding-right:8px; padding-left:8px; } .obHead,.obRow { grid-template-columns:minmax(0,1fr) minmax(0,.72fr) minmax(0,.72fr) minmax(0,.85fr) 86px; gap:5px; font-size:10.5px; } .obTake { font-size:10px; } .orderbook { padding-right:12px; padding-left:12px; } .dialogHead,.dialogSummary,.addressList { padding-right:16px; padding-left:16px; } .settlementNote { padding-right:16px; padding-left:16px; } .acceptRow { padding-right:16px; padding-left:16px; } .dialogFoot { align-items:flex-start; padding-right:16px; padding-left:16px; } }
+  @media (max-width:520px) {
+    .bookHeader,.bookRow { grid-template-columns:minmax(0,1fr) minmax(0,.8fr) minmax(0,.75fr) 12px; gap:5px; }
+    .rowOwner code { max-width:5ch; }
+    .bookHeader,.bookRow { padding-right:12px; padding-left:12px; }
+    .rowAmount small,.rowTotal small { display:none; }
+    .obHead,.obRow,.obSideHead,.obEmpty { padding-inline:8px; }
+    .obHead,.obRow { grid-template-columns:minmax(0,1fr) minmax(0,.7fr) minmax(0,1fr); gap:5px; font-size:10.5px; }
+    .obHead small { gap:2px; }
+    .obHead > span:first-child,.obHeadAction { display:none; }
+    .obOwner { grid-row:2; grid-column:1 / 3; }
+    .obTake { grid-row:2; grid-column:3; font-size:10px; }
+    .orderbook { padding-right:12px; padding-left:12px; }
+    .dialogHead,.dialogSummary,.addressList { padding-right:16px; padding-left:16px; }
+    .settlementNote { padding-right:16px; padding-left:16px; }
+    .acceptRow { padding-right:16px; padding-left:16px; }
+    .dialogFoot { align-items:flex-start; padding-right:16px; padding-left:16px; }
+  }
   @media (prefers-reduced-motion:reduce) { .bookRow,.obRow,.proposalSelect,.copyButton { transition:none; } }
 </style>

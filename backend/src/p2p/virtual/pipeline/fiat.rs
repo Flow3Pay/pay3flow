@@ -159,7 +159,8 @@ pub(super) async fn produce_fiat_to_crypto(
     batches: mpsc::Sender<RouteBatch>,
 ) -> Result<()> {
     let asset = query.target_currency.clone();
-    let leg = super::leg_query_for(query, &query.source_currency, &asset, P2pSide::BuyCrypto);
+    let mut leg = super::leg_query_for(query, &query.source_currency, &asset, P2pSide::BuyCrypto);
+    leg.network = query.target_network.clone();
     stream_single_leg(service, query, asset, leg, true, batches).await
 }
 
@@ -170,6 +171,7 @@ pub(super) async fn produce_crypto_to_fiat(
 ) -> Result<()> {
     let asset = query.source_currency.clone();
     let mut leg = super::leg_query_for(query, &query.target_currency, &asset, P2pSide::SellCrypto);
+    leg.network = query.source_network.clone();
     leg.asset_amount = Some(query.source_amount);
     stream_single_leg(service, query, asset, leg, false, batches).await
 }

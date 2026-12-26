@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Toggle from "./Toggle.svelte";
   import { mergeDiscoveryRoutes, asExchangeResponse, type DiscoveryQuery, type DiscoveryRoute } from "$lib/discovery";
   import { searchDiscovery } from "$lib/discovery-client";
   import { browser } from "$app/environment";
@@ -1355,7 +1356,7 @@
                   {/if}
                   {#if showExchangeMethods}
                     <section class="settingsSection"><div class="settingsSectionHeading"><strong>{t("Exchange methods", {}, activeLocale)}</strong><span>Choose any categories</span></div>
-                      <div class="settingsToggleGrid" aria-label={t("Exchange methods", {}, activeLocale)}>{#each EXCHANGE_METHODS as method}{@const enabled = selectedExchangeMethods.includes(method)}<button type="button" class="settingsToggleOption" aria-pressed={enabled} on:click={() => toggleExchangeMethod(method)}><span>{exchangeMethodLabel(method)}</span><span class="iosSwitch" class:iosSwitchOn={enabled} aria-hidden="true"><i></i></span></button>{/each}</div>
+                      <div class="settingsToggleGrid" aria-label={t("Exchange methods", {}, activeLocale)}>{#each EXCHANGE_METHODS as method}{@const enabled = selectedExchangeMethods.includes(method)}<button type="button" class="settingsToggleOption" aria-pressed={enabled} on:click={() => toggleExchangeMethod(method)}><span>{exchangeMethodLabel(method)}</span><Toggle checked={enabled} /></button>{/each}</div>
                     </section>
                   {/if}
                   {#if settingsQuery && !showRefreshSettings && !showExchangeMethods}<p class="settingsNoResults">No matching settings</p>{/if}
@@ -1371,13 +1372,13 @@
                 <div class="titleBar"><h2 class="title">Choose exchanges</h2></div>
                 <div class="settingsModalContent">
                   <section class="settingsSection"><div class="settingsSectionHeading"><strong>Exchanges</strong><span>Switch providers on or off</span></div>
-                    <div class="settingsToggleGrid exchangeChoiceList" aria-label="Exchanges to search">{#each filteredExchangeChoices as source}{@const enabled = selectedSources.includes(source.id)}<button type="button" class="settingsToggleOption" aria-pressed={enabled} title={sourceTitle(source)} on:click={() => toggleSource(source.id)}><span class="settingsToggleLabel"><span class="sourceOptionIcon" aria-hidden="true"><img src={source.iconUrl} alt="" width="18" height="18" loading="lazy" decoding="async" on:error={(event) => fallbackSourceIcon(event, source.id)} /></span>{source.label}</span><span class="iosSwitch" class:iosSwitchOn={enabled} aria-hidden="true"><i></i></span></button>{/each}</div>
+                    <div class="settingsToggleGrid exchangeChoiceList" aria-label="Exchanges to search">{#each filteredExchangeChoices as source}{@const enabled = selectedSources.includes(source.id)}<button type="button" class="settingsToggleOption" aria-pressed={enabled} title={sourceTitle(source)} on:click={() => toggleSource(source.id)}><span class="settingsToggleLabel"><span class="sourceOptionIcon" aria-hidden="true"><img src={source.iconUrl} alt="" width="18" height="18" loading="lazy" decoding="async" on:error={(event) => fallbackSourceIcon(event, source.id)} /></span>{source.label}</span><Toggle checked={enabled} /></button>{/each}</div>
                     {#if filteredAlwaysOnProviders.length}<div class="alwaysOnProviders"><div class="alwaysOnHeading"><strong>Direct quote providers</strong><span>Compared automatically</span></div><div class="settingsToggleGrid exchangeChoiceList">{#each filteredAlwaysOnProviders as provider}<div class="settingsToggleOption alwaysOnProvider" title={sourceTitle(provider)}><span class="settingsToggleLabel"><span class="sourceOptionIcon" aria-hidden="true"><img src={provider.iconUrl} alt="" width="18" height="18" loading="lazy" decoding="async" on:error={(event) => fallbackSourceIcon(event, provider.id)} /></span>{provider.label}</span><small>Always on</small></div>{/each}</div></div>{/if}
                     {#if !exchangesQuery || "cryptocurrency intermediary crypto currency all available".includes(exchangesQuery.trim().toLowerCase()) || filteredIntermediaryAssets.length}
                       <div class="settingsSection"><div class="settingsSectionHeading"><strong>Cryptocurrency intermediary</strong><span>Select assets used between currencies</span></div>
                         <div class="settingsToggleGrid exchangeChoiceList" aria-label="Cryptocurrency intermediaries">
-                          {#if !exchangesQuery || "all available".includes(exchangesQuery.trim().toLowerCase())}<button type="button" class="settingsToggleOption" aria-pressed={selectedIntermediaryAssets.length === 0} on:click={() => { selectedIntermediaryAssets = []; resetResults(); }}><span>All available</span><span class="iosSwitch" class:iosSwitchOn={selectedIntermediaryAssets.length === 0} aria-hidden="true"><i></i></span></button>{/if}
-                          {#each filteredIntermediaryAssets as asset}{@const enabled = selectedIntermediaryAssets.length === 0 || selectedIntermediaryAssets.includes(asset)}<button type="button" class="settingsToggleOption" aria-pressed={enabled} on:click={() => toggleAsset(asset)}><span class="settingsToggleLabel"><span class="intermediaryAssetIcon" aria-hidden="true"><img src={intermediaryIcon(asset)} alt="" width="18" height="18" loading="lazy" decoding="async" on:error={fallbackAssetIcon} /></span>{asset}</span><span class="iosSwitch" class:iosSwitchOn={enabled} aria-hidden="true"><i></i></span></button>{/each}
+                          {#if !exchangesQuery || "all available".includes(exchangesQuery.trim().toLowerCase())}<button type="button" class="settingsToggleOption" aria-pressed={selectedIntermediaryAssets.length === 0} on:click={() => { selectedIntermediaryAssets = []; resetResults(); }}><span>All available</span><Toggle checked={selectedIntermediaryAssets.length === 0} /></button>{/if}
+                          {#each filteredIntermediaryAssets as asset}{@const enabled = selectedIntermediaryAssets.length === 0 || selectedIntermediaryAssets.includes(asset)}<button type="button" class="settingsToggleOption" aria-pressed={enabled} on:click={() => toggleAsset(asset)}><span class="settingsToggleLabel"><span class="intermediaryAssetIcon" aria-hidden="true"><img src={intermediaryIcon(asset)} alt="" width="18" height="18" loading="lazy" decoding="async" on:error={fallbackAssetIcon} /></span>{asset}</span><Toggle checked={enabled} /></button>{/each}
                         </div>
                       </div>
                     {/if}
@@ -1891,29 +1892,6 @@
 .settingsToggleOption:hover { border-color: var(--color-border-strong); }
 .settingsToggleLabel { display: flex; min-width: 0; align-items: center; gap: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.iosSwitch {
-  display: inline-flex;
-  width: 34px;
-  height: 20px;
-  flex: 0 0 34px;
-  align-items: center;
-  padding: 2px;
-  border-radius: 999px;
-  background: #a5a5a5;
-  transition: background 180ms ease;
-}
-
-.iosSwitch i {
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: white;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
-  transition: transform 180ms ease;
-}
-
-.iosSwitchOn { background: var(--color-accent); }
-.iosSwitchOn i { transform: translateX(14px); }
 .alwaysOnProvider { color: var(--color-text-faint); }
 .alwaysOnProvider small { color: var(--color-good-ink); font-size: 10px; font-weight: 800; white-space: nowrap; }
 .settingsNoResults { padding: 22px 0; color: var(--color-text-faint); font-size: 13px; text-align: center; }

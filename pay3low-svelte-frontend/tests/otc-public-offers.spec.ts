@@ -339,6 +339,19 @@ test("NEAR publication opens the NEAR selector and uses the connected NEAR accou
   });
 });
 
+for (const remembered of [false, true]) test(`publication reconnects the ${remembered ? "previously selected" : "only available"} Ethereum provider directly`, async ({ page }) => {
+  if (remembered) await page.addInitScript(() => localStorage.setItem("pay3flow.evm-connector", "com.trustwallet.app"));
+  await setup(page, { signedIn: true, verifiedEthereum: true, advertiseWallets: remembered });
+  await page.getByTestId("otc-offer-ever").fill("1000");
+  await page.getByTestId("otc-offer-usdt").fill("10");
+  await page.getByRole("button", { name: /Connect Ethereum.* wallet/ }).click();
+  await expect(page.getByRole("button", { name: "Wallets (1)" })).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "Connector selection" })).toHaveCount(0);
+  await page.locator(".walletMenu .walletToggle").click();
+  await expect(page.locator('[data-family="evm"] .optionMeta')).toHaveAttribute("title", new RegExp(`^${remembered ? trustEth : eth}$`, "i"));
+  expect(await page.evaluate(() => (window as any).evmCalls.some((method: string) => /sign|sendTransaction/i.test(method)))).toBe(false);
+});
+
 test("publication opens the searchable Ethereum wallet picker and uses the selected account", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   const { calls } = await setup(page, { signedIn: true, verifiedEthereum: true, advertiseWallets: true });
@@ -744,6 +757,29 @@ test("a saved publication populates the book and chart even if the following pub
   await page.getByRole("button",{name:"Cancel offer",exact:true}).click();
   await expect(page.locator(".bookColumn").getByTestId("otc-public-offer")).toHaveCount(0);
   await expect(page.locator(".chartColumn .marketChart")).toHaveAttribute("data-points", "1");
+});
+
+test("order book currency icons fit inside their price, amount and total headers", async ({ page, isMobile }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await setup(page);
+  const headers = page.locator(".bookColumn .obHead");
+  for (const width of isMobile ? [390, 320, 520, 521] : [1500, 1530, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(headers).toHaveCount(isMobile ? 1 : 2);
+    const icons = headers.locator("img");
+    await expect(icons).toHaveCount(isMobile ? 5 : 10);
+    await icons.evaluateAll(async images => {
+      await document.fonts.ready;
+      await Promise.all(images.map(image => (image as HTMLImageElement).decode()));
+    });
+    await expect.poll(() => icons.evaluateAll(images => images.flatMap(image => {
+      const icon = image.getBoundingClientRect();
+      const cell = image.closest("small")!.getBoundingClientRect();
+      const fits = icon.width >= 12 && icon.height >= 12 && icon.left >= cell.left && icon.right <= cell.right
+        && icon.top >= cell.top && icon.bottom <= cell.bottom;
+      return fits ? [] : [image.getAttribute("src")];
+    })), { message: `Clipped icons at ${width}px` }).toEqual([]);
+  }
 });
 
 test("public book loads despite a failed private history, with asks ascending and bids descending",async({page,isMobile})=>{

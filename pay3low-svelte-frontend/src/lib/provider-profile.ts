@@ -24,6 +24,7 @@ const identities: Array<[string, string, string, MarketType[]]> = [
   ['okx', 'OKX', 'https://www.okx.com', ['p2p', 'spot']],
   ['bitget', 'Bitget', 'https://www.bitget.com', ['p2p', 'spot']],
   ['mexc', 'MEXC', 'https://www.mexc.com', ['p2p', 'spot']],
+  ['htx', 'HTX', 'https://www.htx.com', ['p2p']],
   ['rapira', 'Rapira', 'https://rapira.net', ['p2p']],
   ['whitebird', 'Whitebird', 'https://whitebird.io', ['exchanger']],
   ['cifra-broker', 'Cifra Markets', 'https://cifra.by', ['exchanger']],

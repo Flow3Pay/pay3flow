@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Locator, type Page } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 
 // All chain and desk responses here are simulations; no wallet signs or sends funds.
@@ -15,7 +15,7 @@ function makeTrade(state = "quoted", direction = "buy", id = "booking-fixture") 
 async function fixtures(page: Page, options: { signedIn?: boolean; available?: boolean; state?: string; direction?: string; operator?: boolean; demo?: boolean; extra?: ReturnType<typeof makeTrade>[]; lostPrepare?: boolean; lostBooking?: boolean } = {}) {
   const trades = options.state ? [makeTrade(options.state, options.direction), ...(options.extra || [])] : options.extra || [];
   const attempts: any[] = [], rfqs: any[] = [], requests: { path: string; method: string; body: any; key?: string }[] = [];
-  const control = { holdRfq: false, releaseRfq: null as null | (() => void), holdPrivate: false, releasePrivate: null as null | (() => void), enabled: true, walletChains: ["ethereum", "everscale"], available: options.available ?? true, outage: false, sessionExpired: false, wallets: ["ethereum: 0xfixture", "everscale: 0:fixture"] };
+  const control = { holdRfq: false, releaseRfq: null as null | (() => void), holdPrivate: false, releasePrivate: null as null | (() => void), enabled: true, walletChains: ["ethereum", "everscale"], custodyChains: [] as string[], available: options.available ?? true, outage: false, sessionExpired: false, wallets: ["ethereum: 0xfixture", "everscale: 0:fixture"] };
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.addInitScript(({ customer, desk, signedIn, operator }) => {
     localStorage.setItem("pay3flow-locale", "en");
@@ -30,7 +30,7 @@ async function fixtures(page: Page, options: { signedIn?: boolean; available?: b
     const body = req.method() === "POST" ? req.postDataJSON() : null;
     requests.push({ path, method: req.method(), body, key: req.headers()["idempotency-key"] });
     let response: unknown = {}, status = 200;
-    if (path === "/config") { if (control.outage) status = 503; response = { enabled: control.enabled, wallet_login_available: true, wallet_login_chains: control.walletChains, available: control.available, demo: !!options.demo, desk, desk_name: "Fixture desk", ever_resource: ever, usdt_resource: usdt, counterparty_risk: "Two separate transfers" }; }
+    if (path === "/config") { if (control.outage) status = 503; response = { enabled: control.enabled, wallet_login_available: true, wallet_login_chains: control.walletChains, wallet_proof_chains: [...new Set([...control.walletChains, ...control.custodyChains])], wallet_custody_chains: control.custodyChains, available: control.available, demo: !!options.demo, desk, desk_name: "Fixture desk", ever_resource: ever, usdt_resource: usdt, counterparty_risk: "Two separate transfers" }; }
     else if (path === "/listings") response = ["buy", "sell"].map(direction => ({ id: `${desk}/listings/${direction}`, name: `${direction} EVER`, publishes: { resourceConformsTo: direction === "buy" ? ever : usdt }, reciprocal: { resourceConformsTo: direction === "buy" ? usdt : ever } }));
     else if (path === "/session" && req.method() === "GET") {
       status = control.sessionExpired ? 401 : 200;
@@ -130,17 +130,17 @@ test("desk console decisions reserve first and unknown payout blocks refund", as
   await expect(page.getByRole("button", { name: "Review validated refund" })).toHaveCount(0); await expect(page.getByRole("button", { name: "Review and send desk payout" })).toHaveCount(0); expect(f.attempts[0].kind).toBe("payout");
 });
 
-test("server history and volume count completed USDT legs once, refunds stay visible", async ({ page }) => {
+test("server history and volume count completed USDT legs once, refunds stay visible", async ({ page, isMobile }) => {
   await fixtures(page, { signedIn: true, extra: [makeTrade("completed", "buy", "done-buy"), makeTrade("completed", "sell", "done-sell"), makeTrade("refunded", "buy", "refund")] }); await open(page);
   await expect(page.locator(".volumeStat")).toContainText("300 USDT"); await expect(page.locator(".chartColumn .marketChart")).toHaveAttribute("data-points", "3");
   await page.getByRole("tab", { name: "History", exact: true }).click(); await expect(page.locator(".tradeTables tbody tr[data-testid='otc-order-row']")).toHaveCount(3); await expect(page.locator(".tradeTables")).toContainText("Refunded");
-  await page.getByRole("tab", { name: "History", exact: true }).press("Home"); await expect(page.getByRole("tab", { name: "Desk offers", exact: true })).toHaveAttribute("aria-selected", "true");
+  await page.getByRole("tab", { name: "History", exact: true }).press("Home"); await expect(page.getByRole("tab", { name: isMobile ? "Buy EVER" : "Desk offers", exact: true })).toHaveAttribute("aria-selected", "true");
 });
 
 test("logout discards a delayed participant response", async ({ page }) => {
   const f = await fixtures(page, { signedIn: true, state: "accepted" }); await open(page); await select(page, "accepted"); f.control.holdPrivate = true;
   await expect.poll(() => !!f.control.releasePrivate, { timeout: 12000 }).toBe(true);
-  await page.locator(".walletMenu .walletToggle").click(); await page.getByRole("button", { name: "Disconnect", exact: true }).click();
+  await page.locator(".walletMenu .walletToggle").click(); await page.getByRole("button", { name: "Sign out of OTC", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Buy EVER · accepted" })).toHaveCount(0); f.control.releasePrivate!();
   await page.waitForTimeout(250); await expect(page.locator(".tradeTables tbody tr[data-testid='otc-order-row']")).toHaveCount(0); await expect(page.locator(".chartColumn .marketChart")).toHaveAttribute("data-points", "0");
 });
@@ -159,6 +159,11 @@ test("navigation and public sharing retain the terminal without exposing private
   await page.getByRole("link", { name: "OTC EVER", exact: true }).click(); await expect(page.getByRole("heading", { name: "Buy EVER · quoted" })).toBeVisible();
   expect(errors).toEqual([]);
 });
+
+async function selectEthereum(dialog: Locator, action = "Connect") {
+  await dialog.getByRole("button", { name: "Select EVM network" }).click();
+  await dialog.getByRole("button", { name: `${action} Ethereum wallet`, exact: true }).click();
+}
 
 async function walletLoginFixtures(page: Page, reject = false) {
   const f = await fixtures(page);
@@ -203,7 +208,7 @@ async function walletLoginFixtures(page: Page, reject = false) {
       const body = route.request().postDataJSON(); auth.push({ path, body });
       let response: unknown;
       if (path.endsWith("/challenge")) {
-        selectedChain = body.chain; selectedAddress = body.address;
+        selectedChain = body.chain; selectedAddress = body.chain === "ethereum" ? body.address.toLowerCase() : body.address;
         response = { id: `fixture-${selectedChain}`, message: `Pay3Flow OTC sign-in: ${selectedChain} ${selectedAddress}`, everscale_data: "Zml4dHVyZQ==" };
       } else {
         f.control.wallets = [...f.control.wallets.filter(value => !value.startsWith(`${selectedChain}:`)), `${selectedChain}: ${selectedAddress}`];
@@ -215,15 +220,104 @@ async function walletLoginFixtures(page: Page, reject = false) {
   return { ...f, auth };
 }
 
+test("Solana only shows the saved payout setting for the proven address and allows a retry", async ({ page }) => {
+  const { control } = await fixtures(page, { signedIn: true });
+  const address = "So11111111111111111111111111111111111111112";
+  control.wallets = [`solana: ${address}`];
+  control.custodyChains = ["solana"];
+  const reads: string[] = [];
+  await page.route("**/api/otc/wallet/custody**", route => {
+    reads.push(new URL(route.request().url()).searchParams.get("address")!);
+    return route.fulfill(reads.length === 1
+      ? { status: 503, json: { error: "Unavailable" } }
+      : { json: { custodial: true } });
+  });
+  const setAddress = (address: string) => page.evaluate(async address => {
+    const path = "/src/lib/wallet-session.ts";
+    const { wallets } = await import(/* @vite-ignore */ path);
+    wallets.set({ solana: { family: "solana", address } });
+  }, address);
+  await open(page);
+  await setAddress(address);
+  await page.locator(".walletMenu .walletToggle").click();
+  const card = page.locator('[data-family="solana"].connected');
+  const toggle = card.getByRole("switch", { name: "Use temporary payout wallet for Solana" });
+  await expect(card.getByRole("alert")).toContainText("Could not load");
+  await expect(toggle).toBeDisabled();
+  await card.getByRole("button", { name: "Retry" }).click();
+  await expect(toggle).toBeChecked();
+  await expect(toggle).toBeEnabled();
+  await expect(card.getByRole("alert")).toHaveCount(0);
+  await setAddress("11111111111111111111111111111111");
+  await expect(card.getByRole("button", { name: "Verify Solana wallet" })).toBeVisible();
+  await expect(toggle).toHaveCount(0);
+  expect(reads).toEqual([address, address]);
+});
+
+test("the verified wallet card saves the temporary payout switch and explains it on demand", async ({ page, isMobile }) => {
+  const f = await walletLoginFixtures(page);
+  f.control.custodyChains = ["ethereum"];
+  const puts: unknown[] = [];
+  let custodial = false;
+  await page.route("**/api/otc/wallet/custody**", async route => {
+    const req = route.request();
+    if (req.method() === "PUT") {
+      puts.push(req.postDataJSON());
+      if (puts.length === 2) return route.fulfill({ status: 503, json: { error: "Save failed" } });
+      custodial = req.postDataJSON().custodial;
+    }
+    await route.fulfill({ json: { custodial } });
+  });
+  if (isMobile) await page.setViewportSize({ width: 320, height: 780 });
+  await open(page);
+  await page.locator(".walletMenu .walletToggle").click();
+  const dialog = page.locator("#wallet-connections");
+  await selectEthereum(dialog);
+  const card = dialog.locator('[data-family="evm"].connected');
+  const toggle = card.getByRole("switch", { name: "Use temporary payout wallet for Ethereum" });
+  await expect(toggle).toBeEnabled();
+  await expect(toggle).not.toBeChecked();
+  const hint = "This may delay delivery because funds pass through a temporary wallet.";
+  await expect(card).not.toContainText(hint);
+  await expect(card).not.toContainText("Verified");
+  await expect(card.locator('input[type="checkbox"], .check')).toHaveCount(0);
+  const info = card.getByRole("button", { name: hint });
+  if (isMobile) await info.tap();
+  else await info.hover();
+  await expect(page.getByRole("tooltip")).toHaveText(hint);
+  const clock = (await card.locator(".clock").boundingBox())!;
+  const label = (await card.getByText("Use temporary payout wallet", { exact: true }).boundingBox())!;
+  const track = (await toggle.boundingBox())!;
+  expect(clock.x + clock.width).toBeLessThan(label.x);
+  expect(label.x + label.width).toBeLessThan(track.x);
+  expect(track.x + track.width).toBeLessThanOrEqual((await page.viewportSize())!.width);
+  await toggle.click();
+  await expect(toggle).toBeChecked();
+  expect(puts).toEqual([{ network: "ethereum", address: "0x" + "b".repeat(40), custodial: true }]);
+  await toggle.press("Space");
+  await expect(card.getByRole("alert")).toContainText("Could not save");
+  await expect(toggle).toBeChecked();
+  await toggle.click();
+  await expect(toggle).not.toBeChecked();
+  await expect(card.getByRole("alert")).toHaveCount(0);
+  const disconnect = card.getByRole("button", { name: "Disconnect EVM wallet" });
+  await disconnect.hover();
+  await expect(page.getByRole("tooltip")).toHaveText("disconnect wallet");
+  await disconnect.press("Enter");
+  await expect(toggle).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "Select EVM network" })).toBeVisible();
+  expect(f.auth).toHaveLength(2);
+});
+
 for (const revokeFails of [false, true]) test(`OTC logout disconnects both wallets and clears the count${revokeFails ? " even when revocation fails" : ""}`, async ({ page }) => {
   const f = await walletLoginFixtures(page); await open(page);
   if (revokeFails) await page.route("**/api/otc/session/revoke", route => route.fulfill({ status: 503, json: { error: "Revocation unavailable" } }));
   await page.locator(".walletMenu .walletToggle").click();
   const dialog = page.locator("#wallet-connections");
-  await dialog.getByRole("button", { name: "Connect Ethereum wallet", exact: true }).click();
+  await selectEthereum(dialog);
   await dialog.getByRole("button", { name: "Verify Everscale wallet", exact: true }).click();
   await expect(page.locator(".walletMenu .walletToggle")).toHaveAttribute("aria-label", "Wallets (2)");
-  await dialog.getByRole("button", { name: "Disconnect", exact: true }).click();
+  await dialog.getByRole("button", { name: "Sign out of OTC", exact: true }).click();
   await expect(page.locator(".walletMenu .walletToggle")).toHaveAttribute("aria-label", "Connect wallet");
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem("pay3flow.wallet-families")!))).toEqual([]);
   expect(await page.evaluate(() => sessionStorage.getItem("pay3flow.otc.session.v1"))).toBeNull();
@@ -234,10 +328,10 @@ for (const revokeFails of [false, true]) test(`OTC logout disconnects both walle
 });
 
 test("a verified Everscale wallet can disconnect and reconnect without logging out Ethereum", async ({ page }) => {
-  await walletLoginFixtures(page); await open(page);
+  const f = await walletLoginFixtures(page); await open(page);
   await page.locator(".walletMenu .walletToggle").click();
   const dialog = page.locator("#wallet-connections");
-  await dialog.getByRole("button", { name: "Connect Ethereum wallet", exact: true }).click();
+  await selectEthereum(dialog);
   await dialog.getByRole("button", { name: "Verify Everscale wallet", exact: true }).click();
   const everChoice = dialog.locator('[data-family="everscale"]');
   await expect(everChoice.getByRole("button", { name: "Disconnect Everscale wallet", exact: true })).toBeVisible();
@@ -248,13 +342,15 @@ test("a verified Everscale wallet can disconnect and reconnect without logging o
   await everChoice.getByRole("button", { name: "Connect Everscale wallet", exact: true }).click();
   await expect(page.locator(".walletMenu .walletToggle")).toHaveAttribute("aria-label", "Wallets (2)");
   await expect(everChoice.getByRole("button", { name: "Disconnect Everscale wallet", exact: true })).toBeVisible();
+  expect(f.auth.filter(request => request.path === "/wallet/challenge")).toHaveLength(1);
+  expect(await page.evaluate(() => (window as any).otcWalletCalls.filter((call: any) => call.method === "requestPermissions").length)).toBe(2);
 });
 
 test("a connected Everscale wallet has a disconnect action before OTC verification", async ({ page }) => {
   const f = await walletLoginFixtures(page); await open(page);
   await page.locator(".walletMenu .walletToggle").click();
   const dialog = page.locator("#wallet-connections");
-  await dialog.getByRole("button", { name: "Connect Ethereum wallet", exact: true }).click();
+  await selectEthereum(dialog);
   await page.evaluate(async () => {
     const path = "/src/lib/wallet-session.ts";
     await (await import(/* @vite-ignore */ path)).connectWallet("everscale");
@@ -278,11 +374,14 @@ for (const chain of ["ethereum", "everscale"]) test(`OTC ${chain} wallet sign-in
   await dialog.evaluate(node => node.dataset.quoteFlow = "original");
   await expect(dialog.getByRole("searchbox", { name: "Search wallets" })).toBeVisible();
   await expect(dialog.getByText("LF credential", { exact: true })).toHaveCount(0);
-  await dialog.getByRole("button", { name: chain === "ethereum" ? "Connect Ethereum wallet" : "Connect Everscale wallet", exact: true }).click();
-  await expect(dialog.getByText("Verified", { exact: true })).toHaveCount(1);
+  if (chain === "ethereum") await selectEthereum(dialog);
+  else await dialog.getByRole("button", { name: "Connect Everscale wallet", exact: true }).click();
+  await expect(dialog.getByRole("button", { name: "Sign out of OTC" })).toBeEnabled();
   const other = chain === "ethereum" ? "everscale" : "ethereum";
-  await dialog.getByRole("button", { name: other === "ethereum" ? "Verify Ethereum wallet" : "Verify Everscale wallet", exact: true }).click();
-  await expect(dialog.getByText("Verified", { exact: true })).toHaveCount(2);
+  if (other === "ethereum") await selectEthereum(dialog, "Verify");
+  else await dialog.getByRole("button", { name: "Verify Everscale wallet", exact: true }).click();
+  await expect(dialog.locator(".walletChoice.connected")).toHaveCount(2);
+  await expect(dialog.getByText("Verified", { exact: true })).toHaveCount(0);
   await expect(dialog).toHaveAttribute("data-quote-flow", "original");
   expect(f.requests.filter(request => request.path === "/rfqs")).toHaveLength(0);
   await expect(page.getByRole("dialog")).toHaveCount(1);
@@ -298,14 +397,15 @@ for (const chain of ["ethereum", "everscale"]) test(`OTC ${chain} wallet sign-in
   await page.reload();
   await expect(page.getByTestId("otc-workspace")).toHaveAttribute("data-state", "connected");
   await page.locator(".walletMenu .walletToggle").click();
-  await expect(page.locator("#wallet-connections").getByText("Verified", { exact: true })).toHaveCount(2);
+  await expect.poll(() => page.evaluate(() => JSON.parse(sessionStorage.getItem("pay3flow.otc.session.v1")!).wallets.length)).toBe(2);
 });
 
 for (const chain of ["ethereum", "everscale"]) test(`rejected ${chain} signature leaves OTC signed out`, async ({ page }) => {
   const f = await walletLoginFixtures(page, true); await open(page);
   await page.locator("#otc-bridge").getByRole("button", { name: "Request exact quote", exact: true }).click();
   const dialog = page.locator("#wallet-connections");
-  await dialog.getByRole("button", { name: chain === "ethereum" ? "Connect Ethereum wallet" : "Connect Everscale wallet", exact: true }).click();
+  if (chain === "ethereum") await selectEthereum(dialog);
+  else await dialog.getByRole("button", { name: "Connect Everscale wallet", exact: true }).click();
   await expect(dialog.getByRole("alert")).toContainText(/rejected/i);
   expect(f.auth.filter(request => request.path === "/session/proof")).toHaveLength(0);
   expect(await page.evaluate(() => sessionStorage.getItem("pay3flow.otc.session.v1"))).toBeNull();
@@ -315,7 +415,7 @@ test("server wallet status replaces cached proofs and session expiry clears priv
   const f = await fixtures(page, { signedIn: true, state: "accepted" });
   f.control.wallets = []; await open(page);
   await page.locator(".walletMenu .walletToggle").click();
-  await expect(page.locator("#wallet-connections").getByText("Verified", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Verify Everscale wallet", exact: true })).toBeEnabled();
   await page.locator("#wallet-connections .closeButton").click();
   await select(page, "accepted");
   await expect(page.getByRole("heading", { name: "Buy EVER · accepted", exact: true })).toBeVisible();
@@ -334,10 +434,10 @@ test("logout waits for a submitted RFQ while pending reads can still be discarde
   await expect.poll(() => !!f.control.releaseRfq).toBe(true);
   await page.locator(".walletMenu .walletToggle").click();
   const dialog = page.locator("#wallet-connections");
-  await expect(dialog.getByRole("button", { name: "Disconnect", exact: true })).toBeDisabled();
+  await expect(dialog.getByRole("button", { name: "Sign out of OTC", exact: true })).toBeDisabled();
   f.control.releaseRfq!();
-  await expect(dialog.getByRole("button", { name: "Disconnect", exact: true })).toBeEnabled();
-  await dialog.getByRole("button", { name: "Disconnect", exact: true }).click();
+  await expect(dialog.getByRole("button", { name: "Sign out of OTC", exact: true })).toBeEnabled();
+  await dialog.getByRole("button", { name: "Sign out of OTC", exact: true }).click();
   await expect(page.locator(".walletMenu .walletToggle")).toBeVisible();
   await expect(page.locator("#otc-bridge").getByRole("button", { name: "Request exact quote", exact: true })).toBeEnabled();
   expect(await page.evaluate(() => sessionStorage.getItem("pay3flow.otc.session.v1"))).toBeNull();
@@ -349,9 +449,10 @@ test("wallet sign-in remains available when new trading is disabled", async ({ p
   f.control.enabled = false; f.control.available = false; await open(page);
   await page.locator("#otc-bridge").getByRole("button", { name: "Request exact quote", exact: true }).click();
   const dialog = page.locator("#wallet-connections");
-  await dialog.getByRole("button", { name: "Connect Ethereum wallet", exact: true }).click();
+  await selectEthereum(dialog);
   await dialog.getByRole("button", { name: "Verify Everscale wallet", exact: true }).click();
-  await expect(dialog.getByText("Verified", { exact: true })).toHaveCount(2);
+  await expect(dialog.locator(".walletChoice.connected")).toHaveCount(2);
+  await expect(dialog.getByText("Verified", { exact: true })).toHaveCount(0);
   await expect(dialog.getByRole("button", { name: "Request exact quote", exact: true })).toBeDisabled();
   await dialog.locator(".closeButton").click();
   await expect(page.getByRole("button", { name: "Request exact quote", exact: true })).toBeDisabled();
@@ -367,8 +468,8 @@ test("Ethereum-only paused deployment explains quote blocking after successful s
   await expect(ticket.getByText(paused, { exact: true })).toBeVisible();
   await ticket.getByRole("button", { name: "Request exact quote", exact: true }).click();
   const dialog = page.locator("#wallet-connections");
-  await dialog.getByRole("button", { name: "Connect Ethereum wallet", exact: true }).click();
-  await expect(dialog.getByText("Verified", { exact: true })).toHaveCount(1);
+  await selectEthereum(dialog);
+  await expect(dialog.getByRole("button", { name: "Sign out of OTC" })).toBeEnabled();
   await expect(dialog.getByTestId("otc-quote-status")).toHaveText(paused);
   await expect(dialog.locator('[aria-busy="true"]')).toHaveCount(0);
   await expect(dialog.getByRole("searchbox")).toBeEnabled();
@@ -393,12 +494,12 @@ test("unconfigured OTC verification still permits connecting and disconnecting t
   f.control.walletChains = ["ethereum"]; await open(page);
   await page.locator("#otc-bridge").getByRole("button", { name: "Request exact quote", exact: true }).click();
   const dialog = page.locator("#wallet-connections");
-  await expect(dialog.getByRole("button", { name: "Connect Ethereum wallet", exact: true })).toBeEnabled();
+  await expect(dialog.getByRole("button", { name: "Select EVM network", exact: true })).toBeEnabled();
   await expect(dialog.getByRole("button", { name: "Connect Everscale wallet", exact: true })).toBeEnabled();
   await dialog.getByRole("button", { name: "Connect Everscale wallet", exact: true }).click();
   await expect(page.locator(".walletMenu .walletToggle")).toHaveAttribute("aria-label", "Wallets (1)");
-  await expect(dialog.locator('[data-family="everscale"]')).toContainText("Disconnect");
-  await expect(dialog.locator('[data-family="everscale"]')).toContainText("OTC verification is unavailable for this network.");
+  await expect(dialog.locator('[data-family="everscale"]')).not.toContainText("Disconnect");
+  await expect(dialog.locator('[data-family="everscale"]')).not.toContainText("OTC verification is unavailable for this network.");
   await dialog.getByRole("button", { name: "Disconnect Everscale wallet", exact: true }).click();
   await expect(page.locator(".walletMenu .walletToggle")).toHaveAttribute("aria-label", "Connect wallet");
   await expect(dialog.getByRole("button", { name: "Connect Everscale wallet", exact: true })).toBeEnabled();
@@ -416,17 +517,17 @@ test("quote reuses the header picker; cancelling preserves the ticket without an
   await expect(dialog).toHaveAttribute("id", "wallet-connections");
   await expect(page.getByRole("dialog")).toHaveCount(1);
   await expect(dialog.getByRole("searchbox", { name: "Search wallets" })).toBeFocused();
-  await expect.poll(() => dialog.locator(".optionLogo img").evaluateAll(images => images.length === 18 && images.filter(image => (image as HTMLImageElement).complete && (image as HTMLImageElement).naturalWidth > 0).length >= 4)).toBe(true);
+  await expect.poll(() => dialog.locator(".optionLogo img").evaluateAll(images => images.length === 8 && images.filter(image => (image as HTMLImageElement).complete && (image as HTMLImageElement).naturalWidth > 0).length >= 4)).toBe(true);
   expect(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
   await page.keyboard.press("Shift+Tab");
-  await expect(dialog.getByRole("button", { name: "Connect Everscale wallet", exact: true })).toBeFocused();
+  await expect(dialog.getByRole("button", { name: "Connect NEAR wallet", exact: true })).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(dialog.getByRole("searchbox", { name: "Search wallets" })).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(dialog.locator(".closeButton")).toBeFocused();
   await page.keyboard.press("Shift+Tab");
   await expect(dialog.getByRole("searchbox", { name: "Search wallets" })).toBeFocused();
-  await expect(page.locator(".appShell")).toHaveAttribute("inert", "");
+  await expect(dialog).toHaveAttribute("aria-modal", "true");
   await expect(dialog.getByRole("button", { name: "Request exact quote", exact: true })).toBeDisabled();
   expect((await new AxeBuilder({ page }).include("#wallet-connections").withTags(["wcag2a", "wcag2aa"]).analyze()).violations).toEqual([]);
   await page.keyboard.press("Escape");
@@ -440,7 +541,7 @@ test("quote reuses the header picker; cancelling preserves the ticket without an
   await expect(dialog).toHaveAttribute("id", "wallet-connections");
   await expect(page.getByRole("dialog")).toHaveCount(1);
   await expect(dialog.getByRole("button", { name: "Request exact quote", exact: true })).toHaveCount(0);
-  await expect(dialog.locator(".optionName")).toHaveText(["Ethereum", "BNB Smart Chain", "Optimism", "Polygon", "Base", "Avalanche C-Chain", "Arbitrum One", "Gnosis", "Linea", "Plasma", "Ink", "Sei", "NEAR", "Solana", "Sui", "Aptos", "TON", "Everscale"]);
+  await expect(dialog.locator(".optionName")).toHaveText(["EVM", "Everscale", "Solana", "TON", "TRON", "Aptos", "Sui", "NEAR"]);
   await dialog.locator(".closeButton").click();
   expect(f.requests.filter(request => request.path === "/rfqs")).toHaveLength(0);
   expect(f.auth).toHaveLength(0);
@@ -457,7 +558,7 @@ test("closing wallet connection discards a late sign-in response and never reque
   await open(page);
   await page.locator("#otc-bridge").getByRole("button", { name: "Request exact quote", exact: true }).click();
   const dialog = page.locator("#wallet-connections");
-  await dialog.getByRole("button", { name: "Connect Ethereum wallet", exact: true }).click();
+  await selectEthereum(dialog);
   await expect.poll(() => !!release).toBe(true);
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
@@ -507,7 +608,7 @@ for (const theme of ["light", "dark"] as const) test(`OTC keeps panels and contr
   expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false);
 });
 
-test("activity tabs animate their indicator and content height and respect reduced motion", async ({ page }) => {
+test("activity tabs animate their indicator and content height and respect reduced motion", async ({ page, isMobile }) => {
   await fixtures(page, { signedIn: true, state: "accepted", extra: [makeTrade("completed", "sell", "history-fixture")] });
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await open(page);
@@ -525,19 +626,19 @@ test("activity tabs animate their indicator and content height and respect reduc
   const contentHeight = await activity.locator(".activityViewport > div").evaluate(node => node.getBoundingClientRect().height);
   expect(Math.abs(historyHeight - contentHeight)).toBeLessThan(1);
   expect(original).toBeGreaterThan(0);
-  await page.getByRole("tab", { name: "Desk offers", exact: true }).click();
-  await expect(page.getByRole("tabpanel")).toHaveAttribute("id", "otc-trades-content");
+  await page.getByRole("tab", { name: isMobile ? "Buy EVER" : "Desk offers", exact: true }).click();
+  await expect(page.getByRole("tabpanel")).toHaveAttribute("id", isMobile ? "otc-buy-content" : "otc-trades-content");
   await expect.poll(() => activity.evaluate(node => node.getAnimations({ subtree: true }).filter(animation => animation.playState === "running").length)).toBe(0);
   const underline = await activity.locator(".tabIndicator").boundingBox();
-  const selected = await page.getByRole("tab", { name: "Desk offers", exact: true }).boundingBox();
+  const selected = await page.getByRole("tab", { name: isMobile ? "Buy EVER" : "Desk offers", exact: true }).boundingBox();
   expect(Math.abs(underline!.x - selected!.x)).toBeLessThan(1);
   expect(Math.abs(underline!.width - selected!.width)).toBeLessThan(1);
-  await page.getByRole("tab", { name: "Desk offers", exact: true }).press("End");
+  await page.getByRole("tab", { name: isMobile ? "Buy EVER" : "Desk offers", exact: true }).press("End");
   await expect(page.getByRole("tab", { name: "History", exact: true })).toBeFocused();
   await expect(page.getByRole("tabpanel")).toHaveAttribute("id", "otc-history-content");
   await page.locator("#otc-orders-tab").click();
   await expect(page.locator(".tradeTables tbody tr[data-testid='otc-order-row']").first()).toBeVisible();
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.getByRole("tab", { name: "Desk offers", exact: true }).click();
+  await page.getByRole("tab", { name: isMobile ? "Buy EVER" : "Desk offers", exact: true }).click();
   await expect.poll(() => activity.evaluate(node => node.getAnimations({ subtree: true }).filter(animation => animation.playState === "running").length)).toBe(0);
 });

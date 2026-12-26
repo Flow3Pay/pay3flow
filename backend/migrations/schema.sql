@@ -84,6 +84,7 @@ VALUES
     ('okx', 'OKX'),
     ('bitget', 'Bitget'),
     ('mexc', 'MEXC'),
+    ('htx', 'HTX'),
     ('rapira', 'Rapira')
 ON CONFLICT (slug) DO UPDATE SET
     display_name = EXCLUDED.display_name,

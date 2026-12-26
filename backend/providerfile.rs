@@ -1154,15 +1154,55 @@ price_pointer = "/price"
                 assert_eq!(adapter.excluded_fiats, exclusions, "{slug}");
             }
         }
-        let rapira = parse(
-            include_str!("providers/rapira/Providerfile"),
-            "rapira",
-            "Providerfile",
-        )
-        .unwrap();
-        assert!(rapira
-            .iter()
-            .all(|definition| definition.currencies == ["RUB"]));
+        let htx = include_str!("providers/htx/Providerfile");
+        for (slug, source) in [
+            ("rapira", include_str!("providers/rapira/Providerfile")),
+            ("htx", htx),
+        ] {
+            let definitions = parse(source, slug, "Providerfile").unwrap();
+            assert_eq!(definitions.len(), 2, "{slug}");
+            for definition in definitions {
+                assert_eq!(definition.currencies, ["RUB"], "{slug}");
+                let adapter = definition.adapter.unwrap().p2p.unwrap();
+                assert_eq!(adapter.supported_fiats, ["RUB"], "{slug}");
+            }
+        }
+    }
+
+    #[test]
+    fn p2p_venues_have_services_for_route_links_and_reputation() {
+        let services = include_str!("migrations/schema.sql")
+            .split_once("INSERT INTO services (slug, display_name)")
+            .unwrap()
+            .1
+            .split_once("ON CONFLICT")
+            .unwrap()
+            .0;
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("providers");
+        let mut files = Vec::new();
+        collect_providerfiles(&root, &mut files).unwrap();
+        for path in files {
+            let slug = slug_for(path.strip_prefix(&root).unwrap()).unwrap();
+            let source = fs::read_to_string(&path).unwrap();
+            let parsed =
+                parse_document_with_path(&source, &slug, "Providerfile", Some(&path)).unwrap();
+            if parsed.providers.iter().any(|provider| {
+                provider
+                    .exchange_methods
+                    .contains(&ProviderExchangeMethod::P2p)
+            }) {
+                assert!(
+                    services.contains(&format!("('{slug}',")),
+                    "missing service for {slug}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_unknown_p2p_item_conditions() {
+        let invalid = include_str!("providers/htx/Providerfile").replace("equals", "equalz");
+        assert!(parse(&invalid, "htx", "Providerfile").is_err());
     }
 
     #[test]

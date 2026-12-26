@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Toggle from "../Toggle.svelte";
   import { tick } from "svelte";
   import ExchangeFlowBridge from "../ExchangeFlowBridge.svelte";
   import PaymentMethodPicker from "../PaymentMethodPicker.svelte";
@@ -256,7 +257,7 @@
         {#if sale}
           <button type="button" class="marketPriceToggle" aria-pressed={sale.marketPrice} disabled={busy || mirrored || !sale.marketRate} title={say("Market price", "Рыночная цена")} aria-label={say("Market price", "Рыночная цена")} on:click={() => sale.onMarketPrice(!sale.marketPrice)}>
             <span class="marketPriceLabel">{say("Market price", "Рыночная цена")}</span>
-            <span class="iosSwitch" class:iosSwitchOn={sale.marketPrice} aria-hidden="true"><i></i></span>
+            <Toggle checked={sale.marketPrice} />
           </button>
         {/if}
       </div>
@@ -299,10 +300,6 @@
   .marketPriceToggle { display: inline-flex; align-items: center; gap: 8px; min-height: 30px; padding: 4px 8px; border: 0; border-radius: 8px; background: transparent; color: var(--color-text-soft); font-size: 11px; font-weight: 650; white-space: nowrap; }
   .marketPriceToggle:disabled { opacity: .5; cursor: default; }
   .marketPriceLabel { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .iosSwitch { display: inline-flex; width: 34px; height: 20px; flex: 0 0 34px; align-items: center; padding: 2px; border-radius: 999px; background: #a5a5a5; transition: background 180ms ease; }
-  .iosSwitch i { width: 16px; height: 16px; border-radius: 50%; background: white; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22); transition: transform 180ms ease; }
-  .iosSwitchOn { background: var(--color-accent); }
-  .iosSwitchOn i { transform: translateX(14px); }
   .moneyPanel .amountInput::placeholder { color: var(--color-text-soft); font-size: 20px; letter-spacing: -.02em; opacity: .55; }
   .priceHint { margin: 6px 0 12px; color: var(--color-text-soft); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
   .intentLabel { margin: 0 0 8px; color: var(--color-text-soft); font-family: var(--font-mono); font-size: 12px; font-weight: 400; letter-spacing: .04em; text-transform: uppercase; }

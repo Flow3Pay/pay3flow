@@ -49,8 +49,8 @@ struct ApiExchange {
 #[serde(rename_all = "camelCase")]
 struct ApiDirection {
     id: u64,
-    #[serde(default)]
-    is_enabled: bool,
+    // The public availableDirections list now omits this field.
+    is_enabled: Option<bool>,
     base_exchange_id: u64,
     target_exchange_id: u64,
     commission_percent: f64,
@@ -197,6 +197,7 @@ impl PapaChangeSource {
             .directions
             .iter()
             .filter_map(|direction| self.offer(query, snapshot, direction))
+            .filter(|offer| offer.matches(query))
             .take(query.fetch_limit().min(self.config.max_results))
             .collect()
     }
@@ -207,7 +208,7 @@ impl PapaChangeSource {
         snapshot: &Snapshot,
         direction: &ApiDirection,
     ) -> Option<P2pOffer> {
-        if !direction.is_enabled {
+        if direction.is_enabled == Some(false) {
             return None;
         }
         let base = snapshot.exchange(direction.base_exchange_id)?;
@@ -226,8 +227,7 @@ impl PapaChangeSource {
         let base_rate = snapshot.rate(base.id)?;
         let target_rate = snapshot.rate(target.id)?;
         let price = effective_price(
-            query.side,
-            query.amount,
+            query,
             direction,
             base,
             target,
@@ -236,16 +236,7 @@ impl PapaChangeSource {
         )?;
         let (min_fiat, max_fiat, available_asset) =
             limits(query.side, direction, target, price)?;
-        let source_url = direction_url(&self.config.public_endpoint, base, target, query.amount);
-        let mut payment_methods = vec![fiat.name.trim().to_string()];
-        let english_name = fiat.name_en.trim();
-        if !english_name.is_empty()
-            && !payment_methods
-                .iter()
-                .any(|name| name.eq_ignore_ascii_case(english_name))
-        {
-            payment_methods.push(english_name.to_string());
-        }
+        let source_url = direction_url(&self.config.public_endpoint, base, target, query.input_amount());
 
         Some(P2pOffer {
             market: P2pOfferMarket::DirectExchange,
@@ -259,7 +250,7 @@ impl PapaChangeSource {
             available_asset: number(available_asset),
             min_fiat: number(min_fiat),
             max_fiat: number(max_fiat),
-            payment_methods,
+            payment_methods: payment_methods(fiat),
             pay_time_limit_minutes: None,
             advertiser: Advertiser {
                 id: None,
@@ -288,6 +279,10 @@ impl P2pSource for PapaChangeSource {
         P2pOfferMarket::DirectExchange
     }
 
+    fn requires_exact_input(&self) -> bool {
+        true
+    }
+
     fn timeout(&self, default: Duration) -> Duration {
         Duration::from_millis(self.config.timeout_ms).min(default)
     }
@@ -300,30 +295,25 @@ impl P2pSource for PapaChangeSource {
 
 #[allow(clippy::too_many_arguments)]
 fn effective_price(
-    side: P2pSide,
-    fiat_amount: Option<f64>,
+    query: &P2pSearchQuery,
     direction: &ApiDirection,
     base: &ApiExchange,
     target: &ApiExchange,
     default_base_rate: f64,
     default_target_rate: f64,
 ) -> Option<f64> {
-    let source_amount = match side {
-        P2pSide::BuyCrypto => fiat_amount
-            .and_then(positive)
-            .or_else(|| direction.base_exchange_min_incoming.and_then(positive))
-            .unwrap_or(1.0),
-        P2pSide::SellCrypto => {
+    let source_amount = query.input_amount()
+        .and_then(positive)
+        .or_else(|| {
+            // A standalone sell search can specify only the fiat payout.
+            let fiat = query.amount.and_then(positive)?;
             let baseline = default_base_rate
                 / default_target_rate
                 / (1.0 + direction.commission_percent / 100.0);
-            fiat_amount
-                .and_then(positive)
-                .map(|amount| amount / baseline)
-                .or_else(|| direction.base_exchange_min_incoming.and_then(positive))
-                .unwrap_or(1.0)
-        }
-    };
+            positive(fiat / baseline)
+        })
+        .or_else(|| direction.base_exchange_min_incoming.and_then(positive))
+        .unwrap_or(1.0);
     let base_rate = volume_rate(
         &direction.base_volume_rate_ranges,
         source_amount,
@@ -345,7 +335,7 @@ fn effective_price(
             target_amount = target_amount.min(source_amount * first_group_rate);
         }
     }
-    let raw_price = match side {
+    let raw_price = match query.side {
         P2pSide::BuyCrypto => source_amount / target_amount,
         P2pSide::SellCrypto => target_amount / source_amount,
     };
@@ -413,7 +403,10 @@ fn limits(
     let base_max = direction.base_exchange_max_incoming.and_then(positive);
     let target_min = direction.target_exchange_min_outgoing.and_then(positive);
     let target_max = direction.target_exchange_max_outgoing.and_then(positive);
-    let target_balance = target.balance.and_then(positive);
+    let target_balance = match target.balance {
+        Some(balance) => Some(positive(balance)?),
+        None => None,
+    };
 
     let (minimum, maximum, available_asset) = match side {
         P2pSide::BuyCrypto => {
@@ -441,6 +434,24 @@ fn max_present(values: [Option<f64>; 2]) -> Option<f64> {
 
 fn min_present(values: [Option<f64>; 3]) -> Option<f64> {
     values.into_iter().flatten().reduce(f64::min)
+}
+
+fn payment_methods(fiat: &ApiExchange) -> Vec<String> {
+    // The same bank can have different display names for deposits and payouts.
+    let bank = match fiat.best_change_currency_name.as_deref() {
+        Some("SBERRUB") => "Sberbank",
+        Some("TCSBRUB") => "T-Bank",
+        Some("OZONBRUB") => "Ozon Bank",
+        Some("RFBRUB") => "Raiffeisenbank",
+        _ => "",
+    };
+    let mut methods = Vec::<String>::new();
+    for label in [fiat.name.trim(), fiat.name_en.trim(), bank] {
+        if !label.is_empty() && !methods.iter().any(|name| name.eq_ignore_ascii_case(label)) {
+            methods.push(label.to_string());
+        }
+    }
+    methods
 }
 
 fn is_crypto(exchange: &ApiExchange) -> bool {
@@ -593,6 +604,7 @@ mod tests {
             side,
             amount: Some(10_000.0),
             asset_amount: None,
+            network: None,
             payment_method: Some("Sberbank".into()),
             merchant_only: None,
             min_orders: None,
@@ -621,6 +633,91 @@ mod tests {
         assert_eq!(sell[0].price, "95.238095238095");
         assert_eq!(sell[0].min_fiat, "5000");
         assert_eq!(sell[0].max_fiat, "50000");
+    }
+
+    #[test]
+    fn rub_bank_labels_keep_usdt_directions_for_selected_banks() {
+        let source = source();
+        let mut book = snapshot();
+        for (code, local, english, bank) in [
+            ("SBERRUB", "СБЕР", "SBER", "Sberbank"),
+            ("TCSBRUB", "Т-Банк", "Т-Банк", "T-Bank"),
+            ("OZONBRUB", "OZON Банк", "OZON Банк", "Ozon Bank"),
+            ("RFBRUB", "Райффайзен", "Raiffeisen", "Raiffeisenbank"),
+        ] {
+            let fiat = book.exchanges.get_mut("24").unwrap();
+            fiat.name = local.into();
+            fiat.name_en = english.into();
+            fiat.best_change_currency_name = Some(code.into());
+            for side in [P2pSide::BuyCrypto, P2pSide::SellCrypto] {
+                let mut request = query(side);
+                request.payment_method = Some(bank.into());
+                let offers = source.offers(&request, &book);
+                assert_eq!(offers.len(), 1, "{code} {side:?}");
+                let methods = &offers[0].payment_methods;
+                assert!(methods.iter().any(|name| name == bank));
+                assert!(methods.iter().any(|name| name == local));
+                request.payment_method = Some("VTB".into());
+                assert!(source.offers(&request, &book).is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn published_usdt_rub_directions_can_omit_enabled_but_must_have_reserves() {
+        let source = source();
+        let mut book = snapshot();
+        let payload = CATALOG.replace("\"isEnabled\":true,", "");
+        let catalog: CatalogResponse = serde_json::from_str(&payload).unwrap();
+        book.directions = catalog.available_directions;
+        for side in [P2pSide::BuyCrypto, P2pSide::SellCrypto] {
+            assert_eq!(source.offers(&query(side), &book).len(), 1);
+        }
+
+        let disabled = CATALOG.replace("\"isEnabled\":true", "\"isEnabled\":false");
+        let catalog: CatalogResponse = serde_json::from_str(&disabled).unwrap();
+        book.directions[0] = catalog.available_directions.into_iter().next().unwrap();
+        book.exchanges.get_mut("24").unwrap().balance = Some(0.0);
+        assert!(source.offers(&query(P2pSide::BuyCrypto), &book).is_empty());
+        assert!(source.offers(&query(P2pSide::SellCrypto), &book).is_empty());
+    }
+
+    #[tokio::test]
+    async fn usdt_sale_uses_the_input_amount_for_tiers_and_the_exchange_link() {
+        let mut snapshot = snapshot();
+        snapshot.directions[1].base_volume_rate_ranges.push(VolumeRateRange {
+            min: Some(200.0),
+            max: None,
+            rate: 1.05,
+            is_main: false,
+        });
+        let provider = source();
+        *provider.cache.lock().await = Some(CachedSnapshot {
+            loaded_at: Instant::now(),
+            value: Arc::new(snapshot),
+        });
+        let service = crate::p2p::P2pSearchService::with_sources(
+            vec![Arc::new(provider)],
+            Duration::from_secs(1),
+        );
+        let market = Some(P2pOfferMarket::DirectExchange);
+        let broad = P2pSearchQuery {
+            amount: None,
+            payment_method: None,
+            ..query(P2pSide::SellCrypto)
+        };
+        let first = service.search_market(broad.clone(), market).await.unwrap();
+        assert_eq!(first.offers[0].price, "95.238095238095");
+
+        let exact = P2pSearchQuery {
+            asset_amount: Some(250.0),
+            network: Some("tron".into()),
+            ..broad
+        };
+        let sell = service.search_market(exact, market).await.unwrap().offers;
+        assert_eq!(sell.len(), 1);
+        assert_eq!(sell[0].price, "100");
+        assert!(sell[0].source_url.ends_with("&amt_from=250"));
     }
 
     #[test]

@@ -239,6 +239,7 @@ pub(in crate::p2p) fn leg_query(
         side,
         amount,
         asset_amount: None,
+        network: None,
         payment_method,
         merchant_only: Some(route.merchant_only),
         min_orders: route.min_orders,

@@ -284,7 +284,7 @@ fn components() -> Value {
                 "properties": {
                     "network": { "type": "string", "description": "Canonical OTC wallet network id." },
                     "address": { "type": "string", "description": "Canonical wallet address whose ownership was proven for this OTC account." },
-                    "custodial": { "type": "boolean", "description": "Whether cross-network Intents delivery should pass through an output temporary wallet." },
+                    "custodial": { "type": "boolean", "description": "Use a temporary payout wallet for cross-network Intents delivery to this network and address. The extra transfer may delay delivery. The setting defaults to false and does not change accepted deals." },
                     "created_at": { "type": "string", "format": "date-time", "nullable": true },
                     "updated_at": { "type": "string", "format": "date-time", "nullable": true }
                 }
@@ -1559,7 +1559,7 @@ const OPERATIONS: &[Operation] = &[
         "/api/p2p/search",
         "get",
         "Search P2P offers",
-        "Search public P2P offers for a payment route.",
+        "Search public offers for a payment route. Use amount for fiat input, asset_amount for crypto input and network to filter known transfer networks. For a network or input amount, selected exchangers missing from the filtered snapshot are queried directly. BestChange and Papa Change rebuild amount-specific quotes from the sending amount. Papa Change accepts listed directions without isEnabled and excludes disabled or depleted directions. RUB bank filters also match Papa Change bank codes for Sberbank, T-Bank, Ozon Bank and Raiffeisenbank. HTX and Rapira provide USDT/RUB P2P ads in both directions. HTX links open the corresponding market, with source_url_is_exact=false. Malformed P2P ads are skipped. A nonempty list with no parseable ads reports a source error.",
         "Routing",
         false,
         false,
@@ -1577,7 +1577,7 @@ const OPERATIONS: &[Operation] = &[
         "/api/p2p/routes",
         "get",
         "List routes",
-        "Return payment routes by descending output, using votes only for equal amounts. Fiat routes may include P2P followed by Spot or Spot followed by P2P on the same venue. Provider legs check available balances and limits before selecting ads. routes_found counts candidates before the requested limit. Relay quotes require RELAY_API_KEY and are indicative only.",
+        "Return payment routes by descending output, using votes only for equal amounts. P2P routes include service counters and signed service links for registered venues, including HTX. Fiat routes may include P2P followed by Spot or Spot followed by P2P on the same venue. Single-leg fiat/crypto searches check the requested network, balances and limits before selecting offers. A malformed P2P ad does not exclude other valid ads from the same venue. routes_found counts candidates before the requested limit. Relay quotes require RELAY_API_KEY and are indicative only.",
         "Routing",
         false,
         false,

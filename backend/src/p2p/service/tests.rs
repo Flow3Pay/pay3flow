@@ -184,6 +184,7 @@ fn crypto_amount_filters_unusable_ads_before_global_offer_limit() {
         side: P2pSide::SellCrypto,
         amount: None,
         asset_amount: Some(100.0),
+        network: None,
         payment_method: None,
         merchant_only: None,
         min_orders: None,
@@ -219,6 +220,7 @@ fn global_offer_limit_keeps_several_ads_per_source() {
         side: P2pSide::SellCrypto,
         amount: None,
         asset_amount: None,
+        network: None,
         payment_method: None,
         merchant_only: None,
         min_orders: None,
@@ -299,6 +301,7 @@ fn all_market_query_uses_a_generic_wildcard_fact() {
         side: P2pSide::SellCrypto,
         amount: Some(100.0),
         asset_amount: None,
+        network: None,
         payment_method: None,
         merchant_only: None,
         min_orders: None,
@@ -319,6 +322,7 @@ fn cached_p2p_answer_round_trips_with_market_restored_by_query() {
             side: P2pSide::BuyCrypto,
             amount: Some(1000.0),
             asset_amount: None,
+            network: None,
             payment_method: None,
             merchant_only: None,
             min_orders: None,
@@ -351,6 +355,7 @@ fn provider_fallback_does_not_expose_fmatch_as_a_venue() {
             side: P2pSide::BuyCrypto,
             amount: Some(1000.0),
             asset_amount: None,
+            network: None,
             payment_method: None,
             merchant_only: None,
             min_orders: None,
@@ -408,6 +413,7 @@ fn empty_fmatch_response_is_not_usable() {
             side: P2pSide::BuyCrypto,
             amount: Some(10_000.0),
             asset_amount: None,
+            network: None,
             payment_method: None,
             merchant_only: None,
             min_orders: None,
@@ -434,6 +440,7 @@ fn reputation_filters_keep_offers_when_metrics_are_not_published() {
         side: P2pSide::SellCrypto,
         amount: Some(100.0),
         asset_amount: None,
+        network: None,
         payment_method: Some("Sberbank".into()),
         merchant_only: None,
         min_orders: Some(20),
@@ -467,6 +474,7 @@ fn fmatch_boundary_rejects_wrong_pair_side_and_unrequested_source() {
         side: P2pSide::BuyCrypto,
         amount: Some(100_000.0),
         asset_amount: None,
+        network: None,
         payment_method: None,
         merchant_only: None,
         min_orders: None,
@@ -511,6 +519,7 @@ fn global_limit_keeps_the_best_offer_from_each_source() {
         side: P2pSide::SellCrypto,
         amount: None,
         asset_amount: None,
+        network: None,
         payment_method: None,
         merchant_only: None,
         min_orders: None,
@@ -567,6 +576,7 @@ fn merging_market_partitions_keeps_a_lower_ranked_direct_source() {
         side: P2pSide::BuyCrypto,
         amount: Some(10_000.0),
         asset_amount: None,
+        network: None,
         payment_method: None,
         merchant_only: None,
         min_orders: None,
@@ -649,6 +659,7 @@ async fn market_filter_only_queries_matching_sources() {
         side: P2pSide::BuyCrypto,
         amount: None,
         asset_amount: None,
+        network: None,
         payment_method: None,
         merchant_only: None,
         min_orders: None,
@@ -700,6 +711,7 @@ async fn fans_out_filters_and_sorts() {
             side: P2pSide::BuyCrypto,
             amount: Some(50_000.0),
             asset_amount: None,
+            network: None,
             payment_method: None,
             merchant_only: Some(true),
             min_orders: Some(50),
@@ -740,6 +752,7 @@ async fn times_out_one_source_without_losing_other_results() {
             side: P2pSide::BuyCrypto,
             amount: None,
             asset_amount: None,
+            network: None,
             payment_method: None,
             merchant_only: None,
             min_orders: None,
@@ -782,6 +795,7 @@ async fn queries_only_requested_sources() {
             side: P2pSide::BuyCrypto,
             amount: None,
             asset_amount: None,
+            network: None,
             payment_method: None,
             merchant_only: None,
             min_orders: None,
@@ -816,6 +830,7 @@ async fn unavailable_requested_source_returns_an_empty_result() {
             side: P2pSide::BuyCrypto,
             amount: None,
             asset_amount: None,
+            network: None,
             payment_method: None,
             merchant_only: None,
             min_orders: None,
@@ -891,6 +906,7 @@ async fn p2p_search_refreshes_on_every_request() {
         side: P2pSide::BuyCrypto,
         amount: None,
         asset_amount: None,
+        network: None,
         payment_method: None,
         merchant_only: None,
         min_orders: None,
@@ -926,6 +942,7 @@ async fn direct_exchanger_search_keeps_its_cache() {
         side: P2pSide::BuyCrypto,
         amount: Some(10_000.0),
         asset_amount: None,
+        network: None,
         payment_method: None,
         merchant_only: None,
         min_orders: None,
@@ -969,6 +986,7 @@ async fn provider_snapshot_keeps_bank_offers_beyond_display_limit() {
         side: P2pSide::BuyCrypto,
         amount: None,
         asset_amount: None,
+        network: None,
         payment_method: None,
         merchant_only: None,
         min_orders: None,
@@ -1014,6 +1032,7 @@ async fn source_specific_search_does_not_replace_the_full_provider_snapshot() {
         side: P2pSide::BuyCrypto,
         amount: None,
         asset_amount: None,
+        network: None,
         payment_method: None,
         merchant_only: None,
         min_orders: None,
@@ -1075,6 +1094,7 @@ async fn p2p_snapshot_survives_a_failed_direct_provider() {
         side: P2pSide::BuyCrypto,
         amount: None,
         asset_amount: None,
+        network: None,
         payment_method: None,
         merchant_only: None,
         min_orders: None,
@@ -1116,6 +1136,7 @@ async fn transient_provider_failure_is_retried_before_finishing_search() {
             side: P2pSide::BuyCrypto,
             amount: Some(10_000.0),
             asset_amount: None,
+            network: None,
             payment_method: None,
             merchant_only: None,
             min_orders: None,
@@ -1148,6 +1169,7 @@ async fn concurrent_searches_do_not_query_the_same_provider_at_once() {
         side: P2pSide::BuyCrypto,
         amount: Some(10_000.0),
         asset_amount: None,
+        network: None,
         payment_method: None,
         merchant_only: None,
         min_orders: None,
@@ -1185,6 +1207,7 @@ async fn a_failed_venue_is_not_hidden_by_its_previous_offers() {
         side: P2pSide::BuyCrypto,
         amount: Some(10_000.0),
         asset_amount: None,
+        network: None,
         payment_method: None,
         merchant_only: None,
         min_orders: None,
@@ -1295,6 +1318,7 @@ async fn market_stream_does_not_wait_for_either_partition_and_replaces_its_quote
         side: P2pSide::BuyCrypto,
         amount: Some(10000.0),
         asset_amount: None,
+        network: None,
         payment_method: None,
         merchant_only: None,
         min_orders: None,
@@ -1340,4 +1364,152 @@ async fn market_stream_does_not_wait_for_either_partition_and_replaces_its_quote
         .await
         .unwrap();
     }
+}
+
+#[tokio::test]
+async fn usdt_rub_keeps_matching_exchange_and_p2p_offers_before_the_leg_limit() {
+    for side in [P2pSide::BuyCrypto, P2pSide::SellCrypto] {
+        let buy = side == P2pSide::BuyCrypto;
+        let mut exchange = offer("bestchange", "90", "0", "100000", 100);
+        exchange.market = P2pOfferMarket::DirectExchange;
+        exchange.fiat = "RUB".into();
+        exchange.side = side;
+        exchange.network = Some("tron".into());
+        exchange.payment_methods = vec!["SBP".into()];
+        let mut ads = (0..124)
+            .map(|id| {
+                let mut other = exchange.clone();
+                other.ad_id = id.to_string();
+                other.price = if buy { "85" } else { "95" }.into();
+                if id % 2 == 0 {
+                    other.network = Some("ethereum".into());
+                } else {
+                    other.available_asset = "1".into();
+                }
+                other
+            })
+            .collect::<Vec<_>>();
+        ads.push(exchange.clone());
+        let mut p2p = exchange;
+        p2p.market = P2pOfferMarket::P2p;
+        p2p.source = "rapira".into();
+        p2p.network = None;
+        let service = P2pSearchService::with_sources(
+            vec![
+                Arc::new(DirectStubSource(StubSource {
+                    name: "bestchange",
+                    offers: ads,
+                    delay: Duration::ZERO,
+                })),
+                Arc::new(StubSource {
+                    name: "rapira",
+                    offers: vec![p2p],
+                    delay: Duration::ZERO,
+                }),
+            ],
+            Duration::from_secs(1),
+        );
+        let query = if buy {
+            json!({"source_fiat":"RUB", "source_amount":22500, "source_payment_method":"SBP",
+                   "target_fiat":"USDT", "target_network":"trc20", "methods":"p2p,exchanger"})
+        } else {
+            json!({"source_fiat":"USDT", "source_amount":250, "source_network":"trc20",
+                   "target_fiat":"RUB", "target_payment_method":"SBP", "methods":"p2p,exchanger"})
+        };
+        let response = service
+            .search_routes(serde_json::from_value(query).unwrap())
+            .await
+            .unwrap();
+        let mut sources = response
+            .routes
+            .iter()
+            .map(|route| {
+                assert!(route.payment_methods_verified);
+                let offer = route
+                    .entry_offer
+                    .as_ref()
+                    .or(route.exit_offer.as_ref())
+                    .unwrap();
+                assert_eq!(offer.price, "90");
+                offer.source.as_str()
+            })
+            .collect::<Vec<_>>();
+        sources.sort();
+        assert_eq!(sources, ["bestchange", "rapira"], "{side:?}");
+    }
+}
+
+#[tokio::test]
+async fn partial_snapshot_keeps_matching_venues_and_fetches_missing_networks() {
+    let market = Some(P2pOfferMarket::DirectExchange);
+    let mut cached = offer("whitebird", "92", "0", "100000", 100);
+    cached.market = P2pOfferMarket::DirectExchange;
+    cached.fiat = "RUB".into();
+    cached.network = Some("tron".into());
+    cached.payment_methods = vec!["SBP".into()];
+    let mut matching = cached.clone();
+    matching.source = "bestchange".into();
+    matching.ad_id = "live".into();
+    let mut other_network = matching.clone();
+    other_network.network = Some("ethereum".into());
+    other_network.ad_id = "cached".into();
+
+    let direct = |name, offers| {
+        Arc::new(DirectStubSource(StubSource {
+            name,
+            offers,
+            delay: Duration::ZERO,
+        })) as Arc<dyn P2pSource>
+    };
+    let service = P2pSearchService::with_sources(
+        vec![
+            direct("whitebird", vec![]),
+            direct("bestchange", vec![matching]),
+            Arc::new(FailingDirectStubSource),
+        ],
+        Duration::from_secs(1),
+    );
+    let broad: P2pSearchQuery = serde_json::from_value(json!({
+        "fiat":"RUB", "asset":"USDT", "side":"buy", "limit":100,
+        "sources":"bestchange,whitebird"
+    }))
+    .unwrap();
+    let offers = [cached, other_network];
+    service.cache_provider_snapshot(
+        &broad,
+        market,
+        build_search_response(
+            broad.clone(),
+            &offers,
+            source_statuses_from_offers(&offers),
+            false,
+            "provider",
+            false,
+            Some(Utc::now()),
+        ),
+    );
+    let query = P2pSearchQuery {
+        network: Some("tron".into()),
+        amount: Some(25_000.0),
+        payment_method: Some("SBP".into()),
+        ..broad
+    };
+    let (tx, mut rx) = mpsc::channel(8);
+    let response = service
+        .stream_search_market(query, tx, market)
+        .await
+        .unwrap();
+    assert_eq!(response.offers.len(), 2);
+    assert!(response.offers.iter().any(|offer| offer.ad_id == "live"));
+    assert_eq!(response.sources.len(), 2);
+    assert!(response
+        .sources
+        .iter()
+        .any(|s| s.source == "whitebird" && s.cached));
+    assert!(response
+        .sources
+        .iter()
+        .any(|s| s.source == "bestchange" && !s.cached));
+    assert_eq!(rx.recv().await.unwrap().offers.len(), 1);
+    assert_eq!(rx.recv().await.unwrap().offers, response.offers);
 }

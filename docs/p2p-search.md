@@ -7,11 +7,16 @@ only after the user confirms the transaction in their own wallet.
 
 ## Sources
 
-- Binance, Bybit, OKX, Bitget, MEXC, and Rapira public P2P advertisement lists.
+- Binance, Bybit, OKX, Bitget, MEXC, HTX, and Rapira public P2P advertisement lists.
 - Whitebird, Cifra Markets, SkyLabs, bncex, and Bitcoin Center public
   direct-quote APIs. Bitcoin Center is restricted to AMD bank transfers and
   USDT on Solana.
 - BestChange authenticated rates API and public catalog/direction links.
+- Papa Change public rates and `availableDirections`. A listed direction can
+  omit `isEnabled`. An explicit `false` or zero payout reserve excludes it.
+  For RUB, the bank codes `SBERRUB`, `TCSBRUB`, `OZONBRUB` and `RFBRUB` add
+  the catalog names Sberbank, T-Bank, Ozon Bank and Raiffeisenbank to the
+  provider's labels so the same bank filter works for deposits and payouts.
 - Binance, Bybit, OKX, Bitget, MEXC, Cifra Markets, Dzengi, and Gate spot tickers for
   crypto-to-crypto paths.
 - CoW Swap, NEAR Intents and Symbiosis token catalogs and amount-specific quotes;
@@ -37,6 +42,15 @@ complete route results containing P2P offers, and generic provider snapshots
 are never served as P2P answers. A provider request that fails or times out is
 retried once before that venue is recorded as failed. Only one search per venue
 runs at a time. A user search can retry an HTTP 429 after a short delay.
+
+For P2P advertisement lists, the adapter parses each ad separately. For
+example, a Rapira USDT to RUB ad with a null `quantity` cannot establish an
+available balance. The adapter skips that ad and keeps checking the remaining
+ads against the requested amount, limits and payment method. Only usable rows
+count toward the adapter's result limit. A nonempty list with no parseable ads
+reports the first mapping error. An empty list is a successful search with
+no offers. Enable debug logging for `p2p::declarative` to see skipped counts
+in `p2p.offers.skipped_invalid`.
 
 Direct exchanger searches may reuse complete provider snapshots in process
 memory for up to 35 minutes, bounded to 1,024 pairs. The first 30 minutes are
@@ -73,6 +87,11 @@ link tokens to `POST /api/route-instructions/open`. Opening a provider link
 continues to use `POST /api/service-executions/open`. Repeated instruction and
 link events from the same anonymous ID for the same search, route, and provider
 are counted once.
+
+Each P2P venue needs a matching slug in the `services` seed in
+`backend/migrations/schema.sql`. Without it the route still carries an offer,
+but the API omits the venue's counters and signed link. HTX uses the same
+service ID for buying and selling USDT.
 
 Provider scores start at 50 and are clamped to 0–100. Likes add 10, dislikes
 subtract 15, and instruction or provider-link opens add 5. The API keeps raw
@@ -146,6 +165,15 @@ with `routes_exhaustive: false`. The full window follows without a pacing delay.
 `pay3flow_backend::p2p` to compare `p2p.route_search.first_result` with
 `p2p.route_search.completed` for a search ID.
 
+For a request with an input amount or network, a matching offer from one
+direct exchanger can arrive before another venue has been checked. The
+service streams that first result, then queries selected exchangers missing
+from the filtered background snapshot or Fmatch page. BestChange and Papa
+Change rebuild their direction links and applicable rates for the actual
+input. An identical completed query can reuse its cached result. The service
+combines offers under the original filters. The status of each source records whether its
+result came from cache.
+
 ## Find one P2P leg
 
 ```text
@@ -156,6 +184,21 @@ GET /api/p2p/search?fiat=AMD&asset=USDT&side=buy&amount=100000&min_orders=20&min
 
 - `buy`: pay fiat and receive the crypto asset;
 - `sell`: give the crypto asset and receive fiat.
+
+For a purchase, `amount` is the fiat input. For a sale, `asset_amount` is the
+crypto input. The optional `network` restricts offers with a known transfer
+network. Single-leg routes pass the requested crypto network through to this
+search. The service checks network, fiat limits and available crypto before
+limiting the result list. P2P ads without a fixed network remain estimates.
+Intermediate legs of multi-step routes can use other networks.
+
+For example, selling 250 USDT over TRON for RUB through SBP selects the
+TRC20 and SBP units before BestChange builds its batch of up to 12 rate
+pairs. Buying USDT reverses the pair. Without a specific payment method
+or network, the adapter rotates through matching units and interleaves
+their rates. A zero fiat minimum allows any positive amount up to the
+quoted maximum and available balance. Papa Change uses the amount sent
+to select the rate tier. Both adapters use that amount in direction links.
 
 The response contains normalized prices, fiat limits, available asset amount,
 the venue's fixed transfer network when known, payment methods, public
@@ -169,6 +212,14 @@ nickname and verify the ad ID. Routes keep valuable offers even when a venue
 only provides a generic market URL. Binance, Bybit, OKX, Bitget, MEXC, and
 Rapira expose public advertiser profile URLs. Rapira currently contributes only
 to the USDT/RUB market.
+
+For exchange P2P ads only, use `methods=p2p&sources=htx,rapira` on
+`/api/p2p/routes`. HTX supports USDT/RUB in both directions. Its public
+market reports the advertiser’s side, so a sale of USDT searches buy ads
+and a purchase searches sell ads. The adapter verifies HTX coin, currency
+and side codes on each row before applying the amount and bank filters.
+The HTX link opens the corresponding market (`source_url_is_exact=false`).
+Funding networks and account eligibility must be checked on the exchange.
 
 `payment_method` accepts the bank selected in the frontend. Named payment
 methods are matched after punctuation/case normalization. Some venues return

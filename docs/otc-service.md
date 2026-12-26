@@ -85,13 +85,18 @@ cover finality, selected and simultaneous matches, expiry and refunds.
 Exchange Buy/Sell ticket. `public_offer_directions` in `/config` advertises the
 supported directions. The existing book shows public advertisements
 alongside desk Proposals. With public offers enabled, its labels are Orderbook and
-My orders; History shows the owner’s closed records. There is one terminal and one form.
+My orders. History shows the owner’s closed records. There is one terminal and one form.
+
+The order book shows both USDT and USDC under Price and Total, and EVER
+under Amount. At viewport widths up to 520px the owner and action button
+sit below the values so the currency icons and symbols stay visible.
 
 The author verifies their EVER wallet. Its address sends EVER for a sale and
 receives EVER for a buy offer. The selected network's stablecoin address receives
 USDT or USDC for a sale and pays it for a buy. The ticket uses the connected
-wallet for the selected network. If the wallet is disconnected, the ticket
-opens its wallet picker. The searchable Ethereum picker
+wallet for the selected network. A reconnect request goes directly to the
+previously selected connector when it is still available. When the app needs
+the user to choose a connector, the searchable Ethereum picker
 offers detected wallets such as MetaMask and Trust Wallet, and WalletConnect
 when configured. Publication requires no token inventory, second wallet proof,
 desk identity or transfer.
@@ -182,6 +187,16 @@ addresses.
 before offering a custody preference, rather than treating every connected
 wallet family as proof-capable or every proven address as an eligible receiving
 network.
+
+The wallet card shows **Use temporary payout wallet** when the connected
+address matches the proof for that network. The EVM card shows the active
+network's setting. Hover over, focus, or tap the information icon for the
+delivery warning. The switch reflects the last successful server response.
+If saving fails, the previous value stays visible and the card shows the error.
+
+The disconnect icon on a card disconnects only that provider. Reconnecting
+the same address during a valid OTC session reuses its existing proof.
+A different address requires its own proof before its setting becomes available.
 
 For cross-network temporary-wallet deals, acceptance checks a dry 1Click
 `EXACT_OUTPUT` quote before reserving the offer. The check uses the booked net,
@@ -519,7 +534,7 @@ All mutations use the isolated OTC bearer session; private reads are participant
 | `POST /api/otc/desk/control`, `/accounting`, `/incidents/:key` | Pause/resume, evidence-backed accounting and incident actions |
 | `GET /api/otc/desk/dashboard`, `/metrics` | Restricted durable dashboard and Prometheus exposition |
 
-The wallet picker reports provider connections separately from server-verified addresses. An individual wallet card can disconnect its provider without removing the account's ownership proof or history. Connecting a provider whose OTC verification is unavailable does not authenticate it for trading. The account-wide Disconnect requests application-session revocation and disconnects the Ethereum and Everscale providers. Private browser state and their saved connections are cleared even if server revocation fails. Server-side relay delegation remains available for outstanding-trade delivery and reconciliation. An operator may revoke compromised delegation separately; public wallet sign-in cannot restore revoked delegation or grant desk privileges. Access expiry never releases a reservation or declares an outgoing transfer failed.
+Connecting a provider whose OTC verification is unavailable does not authenticate it for trading. **Sign out of OTC** in the wallet dialog requests application-session revocation and disconnects the Ethereum and Everscale providers. Private browser state and their saved connections are cleared even if server revocation fails. Server-side relay delegation remains available for outstanding-trade delivery and reconciliation. An operator may revoke compromised delegation separately. Public wallet sign-in cannot restore revoked delegation or grant desk privileges. Access expiry never releases a reservation or declares an outgoing transfer failed.
 
 ## Fees, operations and alerts
 

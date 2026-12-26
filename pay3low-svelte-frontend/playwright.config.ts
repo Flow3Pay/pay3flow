@@ -14,7 +14,11 @@ export default defineConfig({
   use: {
     baseURL,
     trace: "on-first-retry",
-    launchOptions: chromiumExecutable ? { executablePath: chromiumExecutable } : undefined,
+    launchOptions: {
+      executablePath: chromiumExecutable,
+      // Anonymous registration must not contact the IP location service in browser tests.
+      args: ["--host-resolver-rules=MAP ipwho.is ~NOTFOUND"],
+    },
   },
   projects: [
     { name: "chromium", use: { ...devices["Desktop Chrome"] } },
