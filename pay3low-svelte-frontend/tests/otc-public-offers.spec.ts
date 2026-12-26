@@ -778,11 +778,10 @@ test("order rows show the owner's avatar, address and the three currencies besid
     await expect(row).toHaveCount(1);
     await expect(headers.locator("img, small")).toHaveCount(0);
     await expect(row.getByText("You", { exact: true })).toHaveCount(0);
-    const groups = row.locator(".workflowControl");
-    await expect(groups).toHaveCount(2);
-    await expect(groups.first().locator(".obAvatar")).toBeVisible();
-    await expect(groups.first().locator(".orderValue")).toHaveCount(1);
-    await expect(groups.last().locator(".orderValue")).toHaveCount(2);
+    const block = row.locator(".orderRoute");
+    await expect(block).toHaveCount(1);
+    await expect(block.locator(".obAvatar")).toBeVisible();
+    await expect(block.locator(".orderValue")).toHaveCount(3);
     await expect(row.locator(".workflowArrow")).toHaveCount(0);
     await expect(row.locator(".action").getByRole("button")).toBeVisible();
     await expect(row.locator(".obAvatar")).toHaveAttribute("src", initialOffers[0].seller_avatar!);
@@ -800,16 +799,37 @@ test("order rows show the owner's avatar, address and the three currencies besid
         const bounds = node.getBoundingClientRect();
         const owner = node.querySelector(".obOwner")!.getBoundingClientRect();
         const avatar = node.querySelector(".obAvatar")!.getBoundingClientRect();
-        const button = node.querySelector(".action button")!.getBoundingClientRect();
+        const action = node.querySelector(".action")!.getBoundingClientRect();
         const panel = node.closest(".obTable")!.getBoundingClientRect();
-        return bounds.left >= 0 && bounds.right <= window.innerWidth &&
-          avatar.left - panel.left <= 12 && Math.abs(avatar.top + avatar.height / 2 - owner.top - owner.height / 2) < 1 &&
-          Math.abs(button.right - panel.right) <= 1 &&
-          [...node.querySelectorAll(".orderValue img, .orderValue b, code, button")].every(element => {
-            const rect = element.getBoundingClientRect();
-            return rect.width > 0 && rect.left >= bounds.left && rect.right <= bounds.right;
-          });
-      }), { message: `Clipped ${tab} row at ${width}px` }).toBe(true);
+        const route = node.querySelector(".orderRoute")!.getBoundingClientRect();
+        const price = node.querySelector(".price")!.getBoundingClientRect();
+        const amount = node.querySelector(".amount")!.getBoundingClientRect();
+        const total = node.querySelector(".total")!.getBoundingClientRect();
+        const adjoining = owner.top > price.top
+          ? owner.top === price.bottom && owner.right === action.left
+          : owner.right === price.left && total.right === action.left;
+        const centered = [...node.querySelectorAll(".orderValue")].every(value => {
+          const cell = value.parentElement!.getBoundingClientRect();
+          const content = value.getBoundingClientRect();
+          return Math.abs(content.left + content.width / 2 - cell.left - cell.width / 2) < 1;
+        });
+        const contained = [...node.querySelectorAll(".orderValue img, .orderValue b, code, button")].every(element => {
+          const rect = element.getBoundingClientRect();
+          return rect.width > 0 && rect.left >= bounds.left && rect.right <= bounds.right;
+        });
+        return {
+          inViewport: bounds.left >= 0 && bounds.right <= window.innerWidth,
+          avatarLeft: avatar.left - panel.left <= 12,
+          avatarCentered: Math.abs(avatar.top + avatar.height / 2 - owner.top - owner.height / 2) < 1,
+          fullWidth: route.left === panel.left && route.right === panel.right,
+          actionRight: Math.abs(action.right - route.right) < 2, // 1px border plus grid rounding
+          adjacent: adjoining && price.right === amount.left && amount.right === total.left,
+          centered, contained,
+        };
+      }), { message: `Expected one full-width ${tab} row with adjacent cells and centered values at ${width}px` }).toEqual({
+        inViewport: true, fullWidth: true, avatarLeft: true, avatarCentered: true, actionRight: true,
+        adjacent: true, centered: true, contained: true,
+      });
     }
     if (tab === "orders" || tab === "history") {
       await row.getByRole("button", { name: /Details/ }).click();
