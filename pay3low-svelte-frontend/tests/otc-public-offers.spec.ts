@@ -606,6 +606,8 @@ test("publication rejects zero, negative and over-cap amounts, floors extra digi
   await expect(page.getByTestId("otc-publish-offer")).toBeEnabled();
   await page.getByTestId("otc-publish-offer").click();
   await expect(page.getByTestId("otc-public-offer")).toHaveCount(1);
+  // On mobile, publication switches tabs. Measure contrast after the new content fades in.
+  await expect.poll(() => page.locator(".activityViewport > div").evaluate(node => node.getAnimations().length)).toBe(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   expect((await new AxeBuilder({ page }).include(".otcWorkspace").withTags(["wcag2a", "wcag2aa"]).analyze()).violations).toEqual([]);
 });
@@ -808,6 +810,25 @@ test("order rows show the owner's avatar, address and the three currencies besid
       await expect(page.getByRole("dialog", { name: "Offer details" })).toBeVisible();
       await page.keyboard.press("Escape");
     }
+  }
+});
+
+test("sell prices and actions have sufficient contrast on light order segments", async ({ page, isMobile }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.addInitScript(() => localStorage.setItem("pay3flow-theme", "light"));
+  await setup(page, { initialOffers: (["buy", "sell"] as const).map(direction => ({
+    id: direction, seller_ever: ever, state: "open", expires_at: "2099-01-01T00:00:00Z",
+    terms: { direction, ever_amount: "10", usdt_amount: "1", usdt_address: eth },
+  })) });
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  for (const side of ["buy", "sell"]) {
+    if (isMobile) await page.locator(`#otc-${side}-tab`).click();
+    const table = side === "buy" ? '[data-side="bids"]' : '[data-side="asks"]';
+    const action = page.locator(table).getByTestId("otc-offer-take");
+    await expect(action).toHaveText(side === "buy" ? "Sell EVER" : "Buy EVER");
+    await action.scrollIntoViewIfNeeded();
+    const scan = await new AxeBuilder({ page }).include(`${table} .obRow`).withRules(["color-contrast"]).analyze();
+    expect(scan.violations).toEqual([]);
   }
 });
 

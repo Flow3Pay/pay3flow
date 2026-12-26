@@ -421,15 +421,16 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
   .bookTabs { display:none; gap:6px; margin:0 0 4px; }
   .bookTabs button { flex:1; min-height:34px; border:1px solid var(--color-border); border-radius:8px; background:var(--color-panel); color:var(--color-text-soft); font-size:11px; font-weight:650; }
   .bookTabs button.active { border-color:var(--color-accent-strong); background:var(--color-accent); color:#152016; }
-  .obTables { display:flex; flex-wrap:wrap; align-items:flex-start; gap:20px; }
+  .obTables { display:flex; flex-wrap:wrap; align-items:flex-start; gap:20px; --sell-ink:var(--color-danger); }
+  :global(html[data-theme="light"]) .obTables { --sell-ink:color-mix(in srgb, var(--color-danger) 80%, var(--color-text)); }
   .obTable { container-type:inline-size; display:flex; flex:1 1 480px; min-width:0; flex-direction:column; gap:6px; }
   .obSideHead { display:flex; min-height:24px; align-items:center; justify-content:space-between; gap:8px; padding:4px 12px; border-bottom:1px solid var(--color-border); color:var(--color-text-faint); font-size:9px; font-weight:650; letter-spacing:.08em; line-height:1.4; text-transform:uppercase; }
   .obSideHead > span:last-child { font-family:var(--font-mono); font-size:10px; font-weight:400; letter-spacing:0; }
   .obRow { padding-block:4px; border-radius:6px; --order-price:var(--color-good-ink); }
   .obRow:hover, .obRow:focus-within { background:var(--color-accent-soft); }
-  .obTable[data-side="asks"] .obRow { --order-price:var(--color-danger); }
+  .obTable[data-side="asks"] .obRow { --order-price:var(--sell-ink); }
   .obRow .obTake.takeBuy { color:var(--color-good-ink); }
-  .obRow .obTake.takeSell { color:var(--color-danger); }
+  .obRow .obTake.takeSell { color:var(--sell-ink); }
   .assessments { display:inline-flex; flex:none; position:relative; gap:2px; z-index:1; }
   .obEmpty { display:flex; min-height:44px; align-items:center; padding:6px 12px; border:1px dashed var(--color-border); border-radius:10px; color:var(--color-text-faint); font-size:11px; }
   .deskQuotes { margin-top:auto; border-top:1px solid var(--color-border-strong); }
