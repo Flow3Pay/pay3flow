@@ -131,15 +131,11 @@ fn authorized(cfg: &Config, headers: &HeaderMap) -> bool {
                 .or_else(|| value.strip_prefix("bearer "))
         })
         .map(str::trim);
-    let spider = headers
-        .get("x-spider-key")
-        .and_then(|value| value.to_str().ok())
-        .map(str::trim);
     let api = headers
         .get("x-api-key")
         .and_then(|value| value.to_str().ok())
         .map(str::trim);
-    [bearer, spider, api]
+    [bearer, api]
         .into_iter()
         .flatten()
         .any(|candidate| constant_time_eq(candidate, expected))
@@ -1107,11 +1103,11 @@ mod tests {
         };
         let mut headers = HeaderMap::new();
         assert!(!authorized(&cfg, &headers));
-        headers.insert("x-spider-key", "wrong".parse().unwrap());
+        headers.insert("x-api-key", "wrong".parse().unwrap());
         assert!(!authorized(&cfg, &headers));
-        headers.insert("x-spider-key", "secret-key".parse().unwrap());
+        headers.insert("x-api-key", "secret-key".parse().unwrap());
         assert!(authorized(&cfg, &headers));
-        headers.remove("x-spider-key");
+        headers.remove("x-api-key");
         headers.insert("authorization", "Bearer secret-key".parse().unwrap());
         assert!(authorized(&cfg, &headers));
         headers.insert("authorization", "Bearer other".parse().unwrap());

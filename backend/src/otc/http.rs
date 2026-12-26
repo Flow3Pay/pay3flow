@@ -31,6 +31,7 @@ pub(crate) fn router() -> Router<AppState> {
         .route("/api/otc/session/revoke", post(revoke))
         .route("/api/otc/wallet/challenge", post(challenge))
         .route("/api/otc/wallet/proof", post(prove))
+        .route("/api/otc/wallet/aml", post(wallet_aml))
         .route(
             "/api/otc/wallet/custody",
             get(wallet_custody).put(set_wallet_custody),
@@ -183,6 +184,20 @@ async fn prove(
     let (id, actor) = state.otc.session(bearer(&headers)?).await?;
     Ok(Json(state.otc.prove(id, &actor, request).await?))
 }
+// A connection can precede OTC login. This lookup confers no wallet authority.
+async fn wallet_aml(
+    State(state): State<AppState>,
+    Json(key): Json<WalletCustodyKey>,
+) -> Result<Json<Value>> {
+    let wallet = super::aml::key(&key.network, &key.address)?;
+    let client = state.otc.pool.get().await?;
+    let scores = repo::aml::scores(&client, [wallet.clone()], true).await?;
+    let score = scores.get(&wallet).copied().unwrap_or_default();
+    Ok(Json(
+        json!({"network":wallet.0,"address":wallet.1,"aml_score":score}),
+    ))
+}
+
 async fn wallet_custody(
     State(state): State<AppState>,
     headers: HeaderMap,

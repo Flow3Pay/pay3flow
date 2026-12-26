@@ -31,6 +31,19 @@ services:
       timeout: 3s
       retries: 5
 
+  flowaml:
+    build:
+      context: .
+      dockerfile: flowaml/Dockerfile
+    restart: unless-stopped
+    environment:
+      FLOWAML_BIND: 0.0.0.0:8787
+      FLOWAML_DATABASE_URL: postgres://pay3flow:pay3flow@postgres:5432/pay3flow
+      FLOWAML_API_KEY: ${FLOWAML_API_KEY:-dev-flowaml-key-change-me}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   backend:
     build:
       context: .
@@ -45,6 +58,8 @@ services:
     environment:
       RUST_LOG: info
       HTTP_ADDR: 0.0.0.0:8080
+      FLOWAML_URL: http://flowaml:8787
+      FLOWAML_API_KEY: ${FLOWAML_API_KEY:-dev-flowaml-key-change-me}
       DATABASE_URL: postgres://pay3flow:pay3flow@postgres:5432/pay3flow
       JWT_SECRET: ${JWT_SECRET:-dev-secret-change-me}
       AP_ORIGIN: http://backend:8080

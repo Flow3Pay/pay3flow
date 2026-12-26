@@ -35,3 +35,6 @@ export function walletNetworkName(chain: string, network: OtcEvmNetwork): string
 export function p2pEvmNetworkFor(config: { ethereum_chain_id?: number; p2p_ethereum_chain_id?: number }): OtcEvmNetwork {
   return evmNetworkFor(config.p2p_ethereum_chain_id ?? config.ethereum_chain_id);
 }
+
+const networkLabels: Record<string, string> = { ethereum: "Ethereum", sei: "Sei", "bnb-smart-chain": "BNB Smart Chain", "polygon-pos": "Polygon", "avalanche-c": "Avalanche", "arbitrum-one": "Arbitrum One", base: "Base", optimism: "Optimism", gnosis: "Gnosis", tron: "TRON", solana: "Solana", ton: "TON", near: "NEAR", sui: "Sui", aptos: "Aptos", everscale: "Everscale", ink: "Ink", linea: "Linea", plasma: "Plasma" };
+export const networkLabel = (network: string) => networkLabels[network] ?? network;

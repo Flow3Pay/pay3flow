@@ -3,7 +3,6 @@
 All `/v1/*` endpoints require the shared API key when `FLOWAML_API_KEY` is configured.
 Accepted headers:
 
-- `x-spider-key: <key>`
 - `x-api-key: <key>`
 - `Authorization: Bearer <key>`
 
@@ -26,7 +25,7 @@ Scores one wallet. `network` accepts the canonical names below and common aliase
 canonicalized for the network before lookup. Set `refresh=1` to bypass the cache.
 
 Supported networks: `ethereum`, `optimism`, `bnb-smart-chain`, `gnosis`,
-`polygon-pos`, `avalanche-c`, `arbitrum-one`, `base`, `sei`, `ton`, `near`,
+`polygon-pos`, `avalanche-c`, `arbitrum-one`, `base`, `sei`, `linea`, `plasma`, `ink`, `ton`, `near`,
 `everscale`, `solana`, `tron`, `sui`, `aptos`.
 
 Example response:

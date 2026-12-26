@@ -3,6 +3,8 @@
 
   let label = "";
   let shortcut = "";
+  let icon = "";
+  let observer: MutationObserver | undefined;
   let x = 0;
   let y = 0;
   let tooltip: HTMLDivElement;
@@ -23,7 +25,10 @@
       else trigger.setAttribute("aria-describedby", previousDescription);
       if (previousTitle !== null) trigger.setAttribute("title", previousTitle);
     }
+    observer?.disconnect();
+    observer = undefined;
     trigger = null;
+    icon = "";
     label = "";
     shortcut = "";
   }
@@ -55,6 +60,16 @@
     // Never repeat the visible text: the shortcut hint is the only new information.
     label = text && normalize(name) === text ? "" : name;
     shortcut = node.getAttribute("data-shortcut") ?? "";
+    icon = node.dataset.tooltipIcon ?? "";
+    if (icon) {
+      // A pending assessment can finish while the wallet is hovered or focused.
+      observer = new MutationObserver(() => {
+        label = resolveLabel(node);
+        icon = node.dataset.tooltipIcon ?? "";
+        void tick().then(position);
+      });
+      observer.observe(node, { attributes: true, attributeFilter: ["data-tooltip", "data-tooltip-icon"] });
+    }
     node.removeAttribute("title");
     node.setAttribute("aria-describedby", [previousDescription, id].filter(Boolean).join(" "));
     await tick();
@@ -126,6 +141,7 @@
 
 {#if label || shortcut}
   <div use:portal bind:this={tooltip} {id} role="tooltip" class="iconTooltip" style:left={`${x}px`} style:top={`${y}px`}>
+    {#if icon}<img src={icon} width="20" height="20" alt="" />{/if}
     {#if label}<span>{label}</span>{/if}
     {#if shortcut}<kbd>{shortcut}</kbd>{/if}
   </div>

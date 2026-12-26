@@ -1,4 +1,5 @@
 pub(crate) mod accounting;
+pub(crate) mod aml;
 pub(crate) mod avatar;
 pub(crate) mod booking;
 pub(crate) mod chain;

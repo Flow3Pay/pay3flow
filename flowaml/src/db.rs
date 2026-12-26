@@ -18,7 +18,7 @@ pub enum Storage {
 impl Storage {
     pub fn is_memory_url(url: &str) -> bool {
         let url = url.trim();
-        url.is_empty() || url.starts_with("memory://") || url.starts_with("sqlite:")
+        url.is_empty() || url.starts_with("memory://")
     }
 }
 

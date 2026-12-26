@@ -7,6 +7,8 @@ export const offerStablecoin = (offer: Pick<PublicOffer, "terms">): Stablecoin =
 export interface PublicOffer {
   id: string;
   seller_ever: string;
+  ever_aml_score?: number;
+  stablecoin_aml_score?: number;
   seller_avatar?: string;
   owner_ever?: string;
   state: string;
