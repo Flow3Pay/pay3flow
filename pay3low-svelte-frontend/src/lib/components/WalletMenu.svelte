@@ -11,11 +11,13 @@
   import { avatarRevision, resolveAvatarTarget, type AvatarTarget } from "$lib/avatar-profile";
   import { getAnonymousUserId } from "$lib/anonymous-user";
   import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, preferredWalletConnector, usesAppKitEvm, WALLETCONNECT_EVM_CONNECTOR_ID, walletFamily, type WalletFamily } from "$lib/wallet-execution";
-  import { getWalletCustody, otcEvmNetwork, otcP2pNetwork, setWalletCustody, walletNetwork, type WalletCustodyPreference } from "$lib/otc/service";
+  import { request, getWalletCustody, otcEvmNetwork, otcP2pNetwork, setWalletCustody, walletNetwork, type WalletCustodyPreference } from "$lib/otc/service";
   import { mobileWalletLinks, type MobileWalletLink } from "$lib/mobile-wallet-links";
   import { walletDialogMode, otcWalletDialog, walletConnectionNetwork, walletConnectionRequest, completeWalletConnection, venueWalletMenu, openWalletDialog, closeWalletDialog } from "$lib/wallet-dialog";
   import PickerOptionCard from "./PickerOptionCard.svelte";
   import AvatarStudio from "./AvatarStudio.svelte";
+  import WalletAml from "./WalletAml.svelte";
+  import { amlBand } from "$lib/otc/aml";
   import Toggle from "./Toggle.svelte";
   import WalletButton from "./WalletButton.svelte";
 
@@ -194,9 +196,53 @@
   function walletChainId(network: string) {
     return account && network === "ethereum" ? otcEvmNetwork().chainId : chainIdForNetwork(network);
   }
-  function custodyKey(network: string, address: string) { return JSON.stringify([network, address]); }
+  function walletKey(network: string, address: string) { return JSON.stringify([network, address]); }
+  let amlScores: Record<string, number> = {};
+  const evmNetwork = (chainId: number) => evmNetworkChoices.find(choice => chainIdForNetwork(choice.network) === chainId)?.network;
+
+  // Connections, restored sessions and provider account changes all update this
+  // store, including while the picker is closed. Never await AML in connect().
+  onMount(() => {
+    const watching = new Map<string, () => void>();
+    const unsubscribe = wallets.subscribe(current => {
+      const active = new Set<string>();
+      for (const wallet of Object.values(current)) {
+        if (!wallet?.address) continue;
+        const network = wallet.family === "evm" ? evmNetwork(wallet.chainId) : wallet.family;
+        if (!network) continue;
+        const { address } = wallet;
+        const key = walletKey(network, address);
+        active.add(key);
+        if (watching.has(key) || amlScores[key]) continue;
+        let timer: ReturnType<typeof setTimeout>;
+        let delay = 2000;
+        let stopped = false;
+        watching.set(key, () => { stopped = true; clearTimeout(timer); });
+        const poll = async () => {
+          const result = await request<{ aml_score: number }>("/wallet/aml", "", { network, address }).catch(() => null);
+          if (stopped) return;
+          if (result && amlBand(result.aml_score)) {
+            amlScores[key] = result.aml_score;
+            watching.delete(key);
+            return;
+          }
+          timer = setTimeout(poll, delay);
+          delay = Math.min(30000, delay * 2);
+        };
+        void poll();
+      }
+      for (const [key, stop] of watching) {
+        if (!active.has(key)) { stop(); watching.delete(key); }
+      }
+    });
+    return () => {
+      unsubscribe();
+      for (const stop of watching.values()) stop();
+    };
+  });
+
   async function loadCustody(token: string, network: string, address: string, retry = false) {
-    const key = custodyKey(network, address);
+    const key = walletKey(network, address);
     const current = custodyPreferences[key];
     if (current?.loading || current?.loaded || (current?.error && !retry)) return;
     custodyPreferences = { ...custodyPreferences, [key]: { loaded: false, loading: true, saving: false, custodial: false } };
@@ -214,7 +260,7 @@
   }
   async function updateCustody(network: string, address: string, custodial: boolean) {
     const current = account?.session;
-    const key = custodyKey(network, address);
+    const key = walletKey(network, address);
     const previous = custodyPreferences[key];
     if (!current || !previous?.loaded || previous.saving) return;
     custodyPreferences = { ...custodyPreferences, [key]: { ...previous, saving: true, error: undefined } };
@@ -498,6 +544,10 @@
                       onSelect={() => selectChoice(choice.family, choice.network)}
                     />
                     {#if connected}
+                      {@const amlNetwork = wallet?.family === "evm" ? evmNetwork(wallet.chainId) : network}
+                      {#if address && amlNetwork}
+                        <WalletAml network={amlNetwork} {address} score={amlScores[walletKey(amlNetwork, address)]} />
+                      {/if}
                       <button type="button" class="cardAction" disabled={working}
                         aria-label={copy("Disconnect {network} wallet", { network: choice.label })}
                         data-tooltip={copy("disconnect wallet")} on:click={() => disconnect(choice.family, choice.network)}>
@@ -506,7 +556,7 @@
                     {/if}
                   </div>
                   {#if connected && verified && proof && account?.session && account.proofChains.includes(network) && account.custodyChains.includes(network)}
-                    {@const preference = custodyPreferences[custodyKey(network, proof)]}
+                    {@const preference = custodyPreferences[walletKey(network, proof)]}
                     {@const hint = copy("This may delay delivery because funds pass through a temporary wallet.")}
                     <div class="custodyPreference">
                       <svg class="clock" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

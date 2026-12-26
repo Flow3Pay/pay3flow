@@ -1,6 +1,11 @@
 export const walletMessages = {
   en: {},
   ru: {
+    "Danger": "Опасный",
+    "Mistrust": "Вызывает сомнения",
+    "Safe": "Безопасный",
+    "Higher scores indicate a safer wallet.": "Чем выше оценка, тем безопаснее кошелёк.",
+    "Awaiting AML assessment": "Ожидается оценка AML",
     "Connector selection": "Выбор кошелька",
     "Mobile wallet apps": "Мобильные кошельки",
     "Open Pay3Flow in a wallet app": "Откройте Pay3Flow в приложении кошелька",
@@ -78,6 +83,11 @@ export const walletMessages = {
     "Rates, limits, and offers can change. Check the provider, payment details, and network before sending money. Executable swaps are signed in your wallet. Other route steps are completed on the provider platform.": "Курсы, лимиты и предложения могут измениться. Перед отправкой проверьте поставщика, реквизиты и сеть. Доступные обмены подписываются в вашем кошельке. Остальные шаги выполняются на площадке поставщика.",
   },
   hy: {
+    "Danger": "Վտանգավոր",
+    "Mistrust": "Կասկածելի",
+    "Safe": "Անվտանգ",
+    "Higher scores indicate a safer wallet.": "Որքան բարձր է գնահատականը, այնքան անվտանգ է դրամապանակը։",
+    "Awaiting AML assessment": "Սպասում է AML գնահատմանը",
     "Connector selection": "Դրամապանակի ընտրություն",
     "Mobile wallet apps": "Բջջային դրամապանակներ",
     "Open Pay3Flow in a wallet app": "Բացեք Pay3Flow-ը դրամապանակի հավելվածում",

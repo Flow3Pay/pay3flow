@@ -93,6 +93,7 @@ async function setup(page: Page, options: { funding?: FundingFixture; signedIn?:
       }
     }
     else if (path === "/config") response = { background_offers: !!funding, funding_available: !!funding, enabled: false, available: false, public_offers_available: true, public_offer_directions: ["buy","sell"], p2p_available: !!options.deals, p2p_fee: { connection_fee_units: "500000" }, wallet_login_available: true, wallet_login_chains: ["everscale", "ethereum"], demo: false, desk: "", desk_name: "", ever_resource: "", usdt_resource: "" };
+    else if (path === "/wallet/aml") response = { ...body, aml_score: 9 };
     else if (path === "/session/challenge") response = { id: "challenge", message: "Sign in only; no transfer", everscale_data: btoa("sign-in") };
     else if (path === "/p2p/assets") response = { assets: [], destination_assets: options.destinationAssets || [], buy_destination_assets: options.destinationAssets || [], min_stablecoin_amount: options.minStablecoinAmount ?? "0.000001" };
     else if (path === "/session/proof" || path === "/session") response = session;
@@ -1095,4 +1096,64 @@ test("My orders opens the buyer's funded mirror without a live deal or another t
   await expect(page.getByTestId("otc-funding")).toContainText("Matched");
   await expect(page.getByTestId("otc-p2p-modal")).toBeHidden();
   await expect(page.getByTestId("otc-send-deposit")).toHaveCount(0);
+});
+
+test("AML shows two wallet assessments without blocking the order or connection", async ({ page, isMobile }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await setup(page, { initialOffers: [{
+    id: "near-bid", seller_ever: ever, state: "open", expires_at: "2099-01-01T00:00:00Z",
+    terms: { direction: "buy", ever_amount: "10", usdt_amount: "1", usdt_address: "alice.near", stablecoin_network: "near" },
+    ever_aml_score: 3, stablecoin_aml_score: 7,
+  }] });
+  const row = page.getByTestId("otc-public-offer");
+  await expect(row).toBeVisible();
+  await row.scrollIntoViewIfNeeded();
+  await page.evaluate(() => document.fonts.ready);
+  const badges = row.locator(".aml");
+  await expect(badges).toHaveText(["D", "M"]);
+  const tooltip = page.getByRole("tooltip");
+  for (const [index, name, icon, score] of [
+    [0, "Everscale · " + ever, "ever.svg", "3/10 · Danger"],
+    [1, "NEAR · alice.near", "near.png", "7/10 · Mistrust"],
+  ] as const) {
+    const badge = badges.nth(index);
+    if (isMobile) await badge.tap();
+    else await badge.hover();
+    await expect(tooltip).toContainText(name);
+    await expect(tooltip).toContainText(score);
+    await expect(tooltip).toContainText("Higher scores indicate a safer wallet.");
+    await expect(tooltip.locator("img")).toHaveAttribute("src", "/icons/assets/" + icon);
+  }
+  if (isMobile) {
+    await page.setViewportSize({ width: 320, height: 700 });
+    const owner = row.locator(".obOwner");
+    expect(await owner.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+    await expect(owner.locator("code")).toBeVisible();
+  }
+  await expect(row.getByTestId("otc-offer-take")).toBeEnabled();
+  let score = 0;
+  const lookups: unknown[] = [];
+  await page.route("**/api/otc/wallet/aml", route => {
+    const body = route.request().postDataJSON();
+    lookups.push(body);
+    return route.fulfill({ json: { ...body, aml_score: score } });
+  });
+  await setConnectedWallet(page, "near", "alice.near");
+  await expect.poll(() => lookups.length).toBeGreaterThan(0);
+  expect(lookups[0]).toEqual({ network: "near", address: "alice.near" });
+  await page.getByRole("button", { name: "Wallets (1)" }).click();
+  const wallet = page.locator(".walletChoice.connected");
+  await expect(wallet.locator(".spinner")).toBeVisible();
+  await expect(wallet.getByRole("button", { name: /Disconnect NEAR/ })).toBeEnabled();
+  score = 8;
+  await expect(wallet.locator(".aml")).toHaveText("S", { timeout: 8000 });
+  await wallet.locator(".aml").focus();
+  await expect(wallet.locator(".aml")).toHaveAccessibleName(/alice.near.*8\/10 · Safe/);
+  score = 1;
+  await setConnectedWallet(page, "near", "bob.near");
+  await expect(wallet.locator(".aml")).toHaveAccessibleName(/bob.near.*1\/10 · Danger/);
+  const requests = lookups.length;
+  await setConnectedWallet(page, "near", "alice.near");
+  await expect(wallet.locator(".aml")).toHaveText("S");
+  expect(lookups).toHaveLength(requests);
 });

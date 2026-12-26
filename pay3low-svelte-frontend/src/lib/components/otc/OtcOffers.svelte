@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { networkLabel } from "$lib/otc/network";
   import { onMount } from "svelte";
   import { locale } from "$lib/i18n";
   import { getBalances, request, sendAttempt, type Config, type Session, type Direction, type WalletBalance } from "$lib/otc/service";
@@ -121,7 +122,7 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
   $: verifyPayer = background && direction === "buy" && stablecoinPaysFromEthereum &&
     (!ethereumWallet || !sameWalletAddress("evm", receivingAddress, ethereumWallet));
   $: walletReady = isValidWalletAddress(stablecoinNetwork, receivingAddress);
-  $: selectedNetworkBalance = walletNetworkBalance(balances, stablecoin, networkLabels[stablecoinNetwork] ?? stablecoinNetwork);
+  $: selectedNetworkBalance = walletNetworkBalance(balances, stablecoin, networkLabel(stablecoinNetwork));
   let payerBalance = "", payerBalanceKey = "";
   $: {
     const address = receivingAddress.trim();
@@ -172,8 +173,6 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
     : swapMinimum && usdtUnits !== null && usdtUnits < (offerUnits(swapMinimum,6) ?? 0)
     ? say(`Minimum for the NEAR Intents swap is ${swapMinimum} ${stablecoin}.`, `Минимум для свопа через NEAR Intents — ${swapMinimum} ${stablecoin}.`)
     : "";
-  const networkLabels: Record<string, string> = { ethereum: "Ethereum", sei: "Sei", "bnb-smart-chain": "BNB Smart Chain", "polygon-pos": "Polygon", "avalanche-c": "Avalanche", "arbitrum-one": "Arbitrum One", base: "Base", optimism: "Optimism", gnosis: "Gnosis", near: "NEAR", solana: "Solana", ton: "TON", sui: "Sui", aptos: "Aptos" };
-  const networkLabel = (network: string) => networkLabels[network] ?? network;
   $: valid = !blockingReason;
   $: if (direction !== loadedDirection) resetDirection(direction);
   function resetDirection(next: Direction) { clearMirror(); loadedDirection = next; amountSource = next === "buy" ? "usdt" : "ever"; stablecoinNetwork = "ethereum"; key = ""; }
