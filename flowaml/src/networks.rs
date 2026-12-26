@@ -10,6 +10,9 @@ pub const NETWORKS: &[&str] = &[
     "arbitrum-one",
     "base",
     "sei",
+    "linea",
+    "plasma",
+    "ink",
     "ton",
     "near",
     "everscale",
@@ -29,6 +32,9 @@ pub const EVM_NETWORKS: &[&str] = &[
     "arbitrum-one",
     "base",
     "sei",
+    "linea",
+    "plasma",
+    "ink",
 ];
 
 pub fn canonical_network(value: &str) -> Option<String> {
@@ -43,6 +49,9 @@ pub fn canonical_network(value: &str) -> Option<String> {
         "arb" | "arbitrum" | "arbitrum-one" => "arbitrum-one",
         "base" => "base",
         "sei" => "sei",
+        "linea" => "linea",
+        "plasma" => "plasma",
+        "ink" => "ink",
         "ton" => "ton",
         "near" => "near",
         "ever" | "everscale" => "everscale",
