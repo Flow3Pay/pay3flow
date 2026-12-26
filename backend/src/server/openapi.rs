@@ -278,6 +278,10 @@ fn components() -> Value {
             },
             "JsonObject": { "type": "object", "additionalProperties": true },
             "JsonResponse": { "type": "object", "additionalProperties": true },
+            "OtcAmlScore": {
+                "type":"integer", "minimum":0, "maximum":10, "default":0,
+                "description":"0 awaiting assessment, 1–3 Danger, 4–7 Mistrust, 8–10 Safe. Higher scores indicate lower risk. Informational only."
+            },
             "OtcWalletCustodyPreference": {
                 "type": "object",
                 "required": ["network", "address", "custodial", "created_at", "updated_at"],
@@ -1440,6 +1444,24 @@ const OPERATIONS: &[Operation] = &[
     ),
     (
         "/api/otc/offers",
+        "get",
+        "List open OTC offers",
+        "Each offer includes the owner's Everscale and stablecoin wallet scores. Missing stablecoin_network means Ethereum.",
+        "OTC",
+        false,
+        false,
+    ),
+    (
+        "/api/otc/offers/mine",
+        "get",
+        "List the current account's offers",
+        "Includes the same advisory wallet scores as the public order book.",
+        "OTC",
+        false,
+        true,
+    ),
+    (
+        "/api/otc/offers",
         "post",
         "Publish an OTC offer",
         "Only available in advertisement mode. Background orders require /offers/funding. A retry with the same Idempotency-Key and terms returns the saved offer with its original creation and expiration times and current state.",
@@ -1536,6 +1558,24 @@ const OPERATIONS: &[Operation] = &[
         "OTC",
         true,
         true,
+    ),
+    (
+        "/api/otc/session",
+        "get",
+        "Read the OTC session",
+        "Each verified wallet includes its advisory aml_score. The login proof returns this same session.",
+        "OTC",
+        false,
+        true,
+    ),
+    (
+        "/api/otc/wallet/aml",
+        "post",
+        "Request or read a wallet assessment",
+        "May be used before login. Queues the first check for a canonical network and address. Poll while aml_score is 0. This neither proves ownership nor changes trading eligibility.",
+        "OTC",
+        true,
+        false,
     ),
     (
         "/api/otc/wallet/custody",
@@ -2298,6 +2338,12 @@ fn request_schema(path: &str, method: &str) -> Value {
     if path == "/api/otc/wallet/proof" && method == "post" {
         return schema_ref("OtcWalletProofRequest");
     }
+    if path == "/api/otc/wallet/aml" && method == "post" {
+        return json!({
+            "type":"object","additionalProperties":false,"required":["network","address"],
+            "properties":{"network":{"type":"string","maxLength":64},"address":{"type":"string","maxLength":128}}
+        });
+    }
     if path == "/api/otc/wallet/custody" && method == "put" {
         return json!({"type":"object", "additionalProperties":false, "required":["network","address","custodial"], "properties":{
             "network":{"type":"string","minLength":1,"maxLength":64,"description":"Supported OTC network id; aliases are canonicalized."},
@@ -2377,6 +2423,26 @@ fn response_schema(path: &str, method: &str) -> Value {
         ("/api/otc/config", "get") => schema_ref("OtcConfig"),
         ("/api/otc/wallet/challenge", "post") => schema_ref("OtcWalletChallenge"),
         ("/api/otc/wallet/proof", "post") => schema_ref("OtcWalletProof"),
+        ("/api/otc/wallet/aml", "post") => json!({
+            "type":"object", "required":["network","address","aml_score"],
+            "properties":{"network":{"type":"string"},"address":{"type":"string"},"aml_score":schema_ref("OtcAmlScore")}
+        }),
+        ("/api/otc/session", "get") => json!({
+            "type":"object","properties":{"wallets":{"type":"array","items":{
+                "type":"object","required":["chain","address","aml_score"],
+                "properties":{"chain":{"type":"string"},"address":{"type":"string"},"aml_score":schema_ref("OtcAmlScore")}
+            }}}
+        }),
+        ("/api/otc/offers" | "/api/otc/offers/mine", "get") => json!({
+            "type":"array","items":{
+                "type":"object","required":["seller_ever","terms","ever_aml_score","stablecoin_aml_score"],
+                "properties":{
+                    "seller_ever":{"type":"string"},
+                    "terms":{"type":"object","properties":{"stablecoin_network":{"type":"string","default":"ethereum"},"usdt_address":{"type":"string"}}},
+                    "ever_aml_score":schema_ref("OtcAmlScore"),"stablecoin_aml_score":schema_ref("OtcAmlScore")
+                }
+            }
+        }),
         ("/api/otc/wallet/custody", "get" | "put") => schema_ref("OtcWalletCustodyPreference"),
         ("/api/auth/register", "post")
         | ("/api/auth/login", "post")
@@ -2692,6 +2758,26 @@ mod tests {
             .as_str()
             .is_some_and(|value| !value.is_empty()));
         assert!(document["components"]["schemas"]["NewPayment"].is_object());
+    }
+
+    #[test]
+    fn documents_advisory_aml_scores() {
+        let document = api_document(true);
+        let paths = &document["paths"];
+        let lookup = &paths["/api/otc/wallet/aml"]["post"];
+        assert!(lookup.get("security").is_none());
+        assert_eq!(
+            lookup["responses"]["200"]["content"]["application/json"]["schema"]["properties"]
+                ["aml_score"]["$ref"],
+            "#/components/schemas/OtcAmlScore"
+        );
+        for path in ["/api/otc/offers", "/api/otc/offers/mine"] {
+            let offer = &paths[path]["get"]["responses"]["200"]["content"]["application/json"]
+                ["schema"]["items"]["properties"];
+            for field in ["ever_aml_score", "stablecoin_aml_score"] {
+                assert_eq!(offer[field]["$ref"], "#/components/schemas/OtcAmlScore");
+            }
+        }
     }
 
     #[test]

@@ -183,11 +183,35 @@ impl Service {
         };
         let addresses = rows.iter().map(|row| row.1.clone()).collect::<Vec<_>>();
         let avatars = repo::avatar::avatars_for(&client, "everscale", &addresses).await?;
+        let keys = rows
+            .iter()
+            .map(|row| {
+                let terms = &row.2;
+                let network = terms["stablecoin_network"].as_str().unwrap_or("ethereum");
+                [
+                    super::aml::key("everscale", &row.1).ok(),
+                    terms["usdt_address"]
+                        .as_str()
+                        .and_then(|address| super::aml::key(network, address).ok()),
+                ]
+            })
+            .collect::<Vec<_>>();
+        let scores = super::aml::scores(&client, keys.iter().flatten().flatten().cloned()).await;
         Ok(Value::Array(
             rows.into_iter()
-                .map(|row| {
+                .zip(keys)
+                .map(|(row, wallets)| {
                     let avatar = avatars.get(&row.1).map(String::as_str);
-                    offer(row, avatar)
+                    let mut item = offer(row, avatar);
+                    let [ever, stablecoin] = wallets.map(|wallet| {
+                        wallet
+                            .and_then(|key| scores.get(&key))
+                            .copied()
+                            .unwrap_or_default()
+                    });
+                    item["ever_aml_score"] = json!(ever);
+                    item["stablecoin_aml_score"] = json!(stablecoin);
+                    item
                 })
                 .collect(),
         ))

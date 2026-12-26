@@ -59,6 +59,10 @@ pub async fn apply_schema(pool: &DbPool) -> Result<()> {
         .await
         .context("apply OTC wallet custody migration")?;
     client
+        .batch_execute(include_str!("../../migrations/otc_wallet_aml.sql"))
+        .await
+        .context("apply OTC wallet AML migration")?;
+    client
         .batch_execute(include_str!("../../migrations/otc_escrow.sql"))
         .await?;
     client
