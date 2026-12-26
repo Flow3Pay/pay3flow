@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Spinner from "./Spinner.svelte";
   import { onMount, tick } from "svelte";
   import { fade, fly } from "svelte/transition";
   import { locale } from "$lib/i18n";
@@ -215,7 +216,7 @@
     <footer class="studioFoot">
       <span class="syncState">
         {#if saving}
-          <i class="spinner" aria-hidden="true"></i>{say("Syncing…", "Синхронизация…", "Համաժամեցում…")}
+          <Spinner />{say("Syncing…", "Синхронизация…", "Համաժամեցում…")}
         {:else if token}
           <svg width="15" height="15" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="m4.5 10 3.4 3.5 7.6-7.6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /></svg>{say("Visible to counterparties", "Виден контрагентам", "Տեսանելի է գործընկերներին")}
         {:else}
@@ -267,12 +268,10 @@
   .studioFoot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 12px; border-top: 1px solid var(--color-border); }
   .syncState { display: inline-flex; min-width: 0; align-items: center; gap: 6px; color: var(--color-text-soft); font-size: 10px; line-height: 1.4; }
   .syncState svg { flex: 0 0 auto; color: var(--color-good-ink); }
-  .spinner { width: 12px; height: 12px; flex: 0 0 auto; border: 2px solid var(--color-border-strong); border-top-color: var(--color-good-ink); border-radius: 50%; animation: spin .7s linear infinite; }
   .done { min-height: 38px; padding: 8px 18px; border: 1px solid var(--color-border-strong); border-radius: 9px; background: var(--color-panel); color: var(--color-text); font: inherit; font-size: 12px; font-weight: 700; cursor: pointer; }
   .done:hover { background: var(--color-accent-soft); }
   .done:disabled { opacity: .55; cursor: default; }
   .close:focus-visible, .regenerate:focus-visible, .nav:focus-visible, .done:focus-visible { outline: var(--focus-ring-width) solid var(--color-focus); outline-offset: 2px; }
-  @keyframes spin { to { transform: rotate(360deg); } }
   @media (max-width: 520px) {
     .avatarBackdrop { align-items: end; padding: 0; }
     .avatarStudio { width: 100%; max-height: 90dvh; gap: 14px; padding: 18px 16px calc(16px + env(safe-area-inset-bottom)); border-radius: 18px 18px 0 0; }
@@ -286,5 +285,5 @@
     .swatch { width: 100%; height: auto; min-height: 30px; aspect-ratio: 1; }
     .studioFoot { align-items: flex-start; }
   }
-  @media (prefers-reduced-motion: reduce) { .swatch, .spinner { transition: none; animation: none; } }
+  @media (prefers-reduced-motion: reduce) { .swatch { transition: none; animation: none; } }
 </style>

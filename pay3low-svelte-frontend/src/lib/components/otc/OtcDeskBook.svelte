@@ -8,6 +8,8 @@
   import { requestWalletConnection, walletDialogMode } from "$lib/wallet-dialog";
   import { paymentUsesWalletConnect, connectedWalletAddress, destinationAddressFor, isValidWalletAddress, preferredDestinationAsset } from "$lib/wallet-address";
   import type { ConnectedWallet, WalletFamily } from "$lib/wallet-execution";
+  import WalletAml from "../WalletAml.svelte";
+  import { networkLabel } from "$lib/otc/network";
   import { networkIcon } from "$lib/icons";
 import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
   import { isEverscaleAddress } from "$lib/everscale-wallet";
@@ -63,7 +65,6 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
   let everPayoutAddress = "";
   let destinationAssetsError = "";
   // The balance check includes known fees. A cross-network route is priced at acceptance.
-  const balanceNetworkLabels: Record<string, string> = { ethereum: "Ethereum", sei: "Sei", "bnb-smart-chain": "BNB Smart Chain", "polygon-pos": "Polygon", "avalanche-c": "Avalanche", "arbitrum-one": "Arbitrum One", base: "Base", optimism: "Optimism", gnosis: "Gnosis", tron: "TRON", solana: "Solana", ton: "TON", near: "NEAR", sui: "Sui", aptos: "Aptos" };
   $: takerSide = selectedOffer ? offerDirection(selectedOffer) : "sell";
   $: takerPaysToken = takerSide === "sell";
   $: takerSymbol = selectedOffer && takerPaysToken ? offerStablecoin(selectedOffer) : "EVER";
@@ -91,7 +92,6 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
     ? (paymentWalletConnect ? config?.p2p_fee?.connection_fee_units : "0")
     : (makerPolicy?.payment_walletconnect ? makerPolicy.connection_fee_units : "0");
   $: takerFee = selectedOffer ? p2pFeeSplit(selectedOffer.terms.usdt_amount, connectionFeeUnits) : null;
-  const networkLabel = (network: string) => balanceNetworkLabels[network] ?? network;
   $: takerNetwork = takerPaysToken
     ? (selectedPaymentSource ? networkLabel(selectedPaymentSource.network) : "Ethereum")
     : "Everscale";
@@ -217,11 +217,18 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
   });
 </script>
 
+{#snippet assessments(offer: PublicOffer)}
+  <span class="assessments">
+    <WalletAml network="everscale" address={offerOwner(offer)} score={offer.ever_aml_score} />
+    <WalletAml network={offer.terms.stablecoin_network || "ethereum"} address={offer.terms.usdt_address} score={offer.stablecoin_aml_score} />
+  </span>
+{/snippet}
+
 {#snippet levelRow(level: BookLevel)}
   {@const taker = level.own ? "own" : offerDirection(level.offer) === "sell" ? "buy" : "sell"}
   {@const token = offerStablecoin(level.offer)}
   <div class="obRow" class:own={level.own} data-testid={testId} title={`${offerOwner(level.offer)} · ${formatEver(level.amount, numberLocale)} EVER → ${formatEver(level.offer.terms.usdt_amount, numberLocale)} ${token}`}>
-    <span class="obOwner"><img class="obAvatar" src={avatar(level.offer)} alt="" width="18" height="18" /><code title={offerOwner(level.offer)}>{offerOwner(level.offer).slice(0, 9)}…</code>{#if level.own}<span class="ownBadge">{say("You", "Вы")}</span>{/if}</span>
+    <span class="obOwner"><img class="obAvatar" src={avatar(level.offer)} alt="" width="18" height="18" /><code title={offerOwner(level.offer)}>{offerOwner(level.offer).slice(0, 9)}…</code>{@render assessments(level.offer)}{#if level.own}<span class="ownBadge">{say("You", "Вы")}</span>{/if}</span>
     <span class="obPrice"><b data-testid="otc-book-price">{formatPrice(level.price, numberLocale)}</b><small>{token}</small></span>
     <span class="obAmount">{formatEver(level.amount, numberLocale)}</span>
     <span class="obTotal">{formatEver(level.total, numberLocale)}<small>{token}</small></span>
@@ -250,14 +257,15 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
         {@const token = offerStablecoin(offer)}
         {@const isOwn = ownIds.includes(offer.id)}
         {@const max = offerSide === "buy" ? maxBuy : maxSell}
-        <button type="button" class="bookRow" class:sell={offerSide === "sell"} data-testid={testId} aria-label={`${say("Offer details", "Детали оффера")}: ${saleRate(offer.terms.ever_amount,offer.terms.usdt_amount)} ${token} / EVER`} on:click={() => showOffer(offer)}>
+        <div class="bookRow" class:sell={offerSide === "sell"} data-testid={testId}>
+          <button type="button" class="bookAction" aria-label={`${say("Offer details", "Детали оффера")}: ${saleRate(offer.terms.ever_amount,offer.terms.usdt_amount)} ${token} / EVER`} on:click={() => showOffer(offer)}></button>
           <span class="depth" style={`--depth:${Math.max(4, Math.min(100, (Number(offer.terms.usdt_amount) || 0) / max * 100))}%`}></span>
           <span class="rowPrice" data-testid="otc-book-price">{saleRate(offer.terms.ever_amount,offer.terms.usdt_amount)}</span>
           <span class="rowAmount">{offer.terms.ever_amount}<small>EVER</small></span>
           <span class="rowTotal">{offer.terms.usdt_amount}<small>{token}</small></span>
-          <span class="rowOwner"><img class="obAvatar" src={avatar(offer)} alt="" width="16" height="16" /><code title={offerOwner(offer)}>{offerOwner(offer).slice(0, 9)}…</code>{#if isOwn}<span class="ownTag">{say("You", "Вы")}</span>{/if}</span>
+          <span class="rowOwner"><img class="obAvatar" src={avatar(offer)} alt="" width="16" height="16" /><code title={offerOwner(offer)}>{offerOwner(offer).slice(0, 9)}…</code>{@render assessments(offer)}{#if isOwn}<span class="ownTag">{say("You", "Вы")}</span>{/if}</span>
           <svg class="rowChevron" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m6 3 5 5-5 5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        </button>
+        </div>
       {/each}
       {#each offers as { proposal, direction }}
         <div class="proposalRow" class:sell={direction === "sell"} class:selected={proposal.id === selectedId}>
@@ -313,8 +321,8 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
   {@const token = offerStablecoin(selected)}
   {@const fee = takerFee}
   {@const isOwn = ownIds.includes(selected.id)}
+  {@const stablecoinNetwork = networkLabel(selected.terms.stablecoin_network || "ethereum")}
   {@const offerChain = selected.terms.ethereum_chain_id ?? 1}
-  {@const stablecoinNetwork = balanceNetworkLabels[selected.terms.stablecoin_network || "ethereum"] ?? selected.terms.stablecoin_network ?? "Ethereum"}
   {@const wrongNetwork = !!config?.p2p_usdt_contract && offerChain !== (config.p2p_ethereum_chain_id ?? config.ethereum_chain_id)}
   {@const canAccept = !selected.terms.background && !!config?.p2p_available && !isOwn && !wrongNetwork && selected.state === "open" && Date.parse(selected.expires_at) > Date.now()}
   <dialog bind:this={dialog} class="offerDialog" aria-labelledby="otc-offer-details-title" on:cancel|preventDefault={closeOffer} on:click={(event) => { if (event.target === dialog) closeOffer(); }}>
@@ -422,11 +430,11 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
   .bookTabs button { flex:1; min-height:34px; border:1px solid var(--color-border); border-radius:8px; background:var(--color-panel); color:var(--color-text-soft); font-size:11px; font-weight:650; }
   .bookTabs button.active { border-color:var(--color-accent-strong); background:var(--color-accent); color:#152016; }
   .obTables { display:flex; flex-wrap:wrap; align-items:flex-start; gap:20px; }
-  .obTable { display:flex; flex:1 1 480px; min-width:0; flex-direction:column; gap:6px; }
+  .obTable { container-type:inline-size; display:flex; flex:1 1 480px; min-width:0; flex-direction:column; gap:6px; }
   .obHead,.obRow {
     display:grid;
     /* Price and Total each include both stablecoin icons and symbols. */
-    grid-template-columns:minmax(0,1.1fr) minmax(92px,.9fr) minmax(0,.9fr) minmax(92px,1fr) 96px;
+    grid-template-columns:minmax(152px,1.45fr) minmax(92px,.9fr) minmax(0,.9fr) minmax(92px,1fr) 96px;
     padding-inline:12px 8px;
     align-items:center;
     gap:8px;
@@ -448,7 +456,8 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
   .obHeadAction { padding-right:4px; }
   .takeBuy { color:var(--color-good-ink); }
   .takeSell { color:var(--color-danger); }
-  .obOwner { display:flex; min-width:0; align-items:center; gap:6px; justify-self:start; text-align:left; }
+  .assessments { display:inline-flex; flex:none; position:relative; gap:2px; z-index:1; }
+  .obOwner { display:flex; max-width:100%; min-width:0; align-items:center; gap:6px; justify-self:start; text-align:left; }
   .obAvatar { width:18px; height:18px; flex:0 0 auto; border-radius:5px; object-fit:cover; }
   .obOwner code { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:700; letter-spacing:-.02em; }
   .obPrice { min-width:0; overflow:hidden; text-overflow:ellipsis; font-weight:650; color:var(--color-good-ink); }
@@ -476,12 +485,13 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
   .bookRow.sell .rowPrice { color:var(--otc-sell); }
   .rowAmount,.rowTotal { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .rowAmount small,.rowTotal small { margin-left:4px; color:var(--color-text-faint); font-family:var(--font-sans,inherit); font-size:9px; }
-  .rowOwner { display:none; grid-column:1/4; align-items:center; gap:6px; color:var(--color-text-soft); text-align:left; }
+  .rowOwner { display:flex; grid-column:1/4; align-items:center; gap:6px; color:var(--color-text-soft); text-align:left; }
   .rowOwner .obAvatar { width:16px; height:16px; border-radius:4px; }
   .rowOwner code { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:10px; }
   .ownTag { padding:2px 5px; border-radius:4px; background:var(--color-panel); color:var(--color-text-soft); font-family:var(--font-sans,inherit); font-size:9px; }
   .rowChevron { color:var(--color-text-faint); }
-  .bookRow:focus-visible,.obTake:focus-visible,.proposalSelect:focus-visible,.copyButton:focus-visible,.iconButton:focus-visible,.cancelOffer:focus-visible { outline:var(--focus-ring-width) solid var(--color-focus); outline-offset:2px; }
+  .bookAction { position:absolute; inset:0; padding:0; background:transparent; border:0; cursor:pointer; z-index:1; }
+  .bookAction:focus-visible,.obTake:focus-visible,.proposalSelect:focus-visible,.copyButton:focus-visible,.iconButton:focus-visible,.cancelOffer:focus-visible { outline:var(--focus-ring-width) solid var(--color-focus); outline-offset:2px; }
   .proposalRow { padding:10px var(--otc-panel-padding,20px); border-bottom:1px solid var(--color-border); }
   .proposalRow.selected { background:var(--otc-buy-soft); }
   .proposalSelect { display:flex; width:100%; min-width:0; min-height:38px; align-items:center; gap:8px; text-align:left; font-size:12px; }
@@ -541,18 +551,19 @@ import { otcNetworkAllowed, p2pCompatibleSources } from "$lib/otc/p2p";
   .acceptOffer:disabled { opacity:.45; cursor:default; }
   .acceptOffer:focus-visible { outline:var(--focus-ring-width) solid var(--color-focus); outline-offset:2px; }
   @media (max-width:760px) { .obTables { flex-direction:column; gap:16px; } .obTable { flex:1 1 auto; width:100%; } }
-  @media (min-width:640px) { .rowOwner { display:flex; } }
-  @media (max-width:520px) {
-    .bookHeader,.bookRow { grid-template-columns:minmax(0,1fr) minmax(0,.8fr) minmax(0,.75fr) 12px; gap:5px; }
-    .rowOwner code { max-width:5ch; }
-    .bookHeader,.bookRow { padding-right:12px; padding-left:12px; }
-    .rowAmount small,.rowTotal small { display:none; }
+  @container (max-width:560px) {
     .obHead,.obRow,.obSideHead,.obEmpty { padding-inline:8px; }
     .obHead,.obRow { grid-template-columns:minmax(0,1fr) minmax(0,.7fr) minmax(0,1fr); gap:5px; font-size:10.5px; }
     .obHead small { gap:2px; }
     .obHead > span:first-child,.obHeadAction { display:none; }
     .obOwner { grid-row:2; grid-column:1 / 3; }
     .obTake { grid-row:2; grid-column:3; font-size:10px; }
+  }
+  @media (max-width:520px) {
+    .bookHeader,.bookRow { grid-template-columns:minmax(0,1fr) minmax(0,.8fr) minmax(0,.75fr) 12px; gap:5px; }
+    .rowOwner code { max-width:5ch; }
+    .bookHeader,.bookRow { padding-right:12px; padding-left:12px; }
+    .rowAmount small,.rowTotal small { display:none; }
     .orderbook { padding-right:12px; padding-left:12px; }
     .dialogHead,.dialogSummary,.addressList { padding-right:16px; padding-left:16px; }
     .settlementNote { padding-right:16px; padding-left:16px; }

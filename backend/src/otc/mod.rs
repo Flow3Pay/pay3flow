@@ -4,6 +4,7 @@ pub use route_provider::OtcRouteProvider;
 pub use test_workspace::{Draft, OrderType, Side, TestOtc};
 
 mod accounting;
+mod aml;
 mod amount;
 pub(crate) mod avatar;
 mod balances;
@@ -146,6 +147,7 @@ impl Service {
     }
     /// Start persistent observation, relay reconciliation, and incident notification workers.
     pub fn start(&self) {
+        self.start_aml();
         let service = self.clone();
         tokio::spawn(async move {
             // Provision the custody treasuries once so their addresses are public

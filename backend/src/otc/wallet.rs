@@ -425,6 +425,7 @@ impl Service {
         repo::login::verify_wallet(&tx, &actor, &chain, &address).await?;
         super::avatar::record(&tx, &chain, &address, request.public_key.as_deref()).await?;
         tx.commit().await?;
+        self.queue_wallet_aml(&chain, &address);
         Ok(json!({"chain":chain,"address":address,"verified":true}))
     }
     pub(crate) async fn verify_wallet_signature(

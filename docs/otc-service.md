@@ -148,6 +148,46 @@ key restores the original advertisement. A different body or seller wallet
 conflicts. `/offers/:id/cancel` authorizes the owner and remains available when
 posting is disabled. The browser saves the exact draft and key before posting.
 
+### Wallet AML scores
+
+[FlowAML](../flowaml/README.md) runs as a private Rust service. In Compose,
+set a random `FLOWAML_API_KEY` in the Compose environment for both services.
+Run `docker compose up -d postgres flowaml backend`. FlowAML shares the
+application PostgreSQL database and has no published port. When running
+separately, give FlowAML the same `DATABASE_URL` as the backend and set the
+backend's `FLOWAML_URL` (default `http://127.0.0.1:8787`). Both services read
+`FLOWAML_API_KEY`, with `DATA_SECRET` as a fallback. Keep the key server-side.
+
+The wallet picker sends `POST /api/otc/wallet/aml` with
+`{"network":"near","address":"alice.near"}` on connection or restoration.
+It works before sign-in and grants no ownership rights. The response contains
+the canonical network, address and `aml_score`. Poll while the score is zero.
+The backend also schedules checks on proof, backfills existing login and
+verified wallets during migration and covers older offers on the first read.
+Unsigned requests for new wallets wait when 1,024 checks are pending.
+
+The primary key of `otc_wallet_aml` is the network and canonical address.
+A worker claims up to four pending rows, releases the database connection,
+then calls FlowAML's `GET /v1/check`. An unfinished check becomes eligible
+again after a minute. A completed score survives restarts, reconnections
+and expiry of the FlowAML response cache. No wallet connection, publication
+or settlement waits for the HTTP check or depends on the score.
+
+`GET /api/otc/session` returns `wallets[].aml_score`. Both `GET /api/otc/offers`
+and `GET /api/otc/offers/mine` include `ever_aml_score` for the Everscale
+owner and `stablecoin_aml_score` for `terms.usdt_address` on
+`terms.stablecoin_network` (Ethereum on older offers). The green spinner
+marks a pending check. Red D means Danger (1–3), yellow M means Mistrust
+(4–7) and green S means Safe (8–10). Hover, focus or tap a circle to see
+the network, wallet and score. Higher scores indicate lower estimated
+risk. The estimate uses local labels and heuristics and cannot guarantee
+the origin of funds.
+
+Run [the network smoke test](../examples/otc-wallet-aml.py) with
+`python3 examples/otc-wallet-aml.py` against a local stack. It submits
+sample addresses on all 19 networks, waits for completion and checks each
+canonical address again. Set `OTC_URL` to override `http://127.0.0.1:8080`.
+
 ### Profile avatars
 
 The wallet menu opens an avatar studio without leaving the page. It shows the

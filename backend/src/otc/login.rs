@@ -277,21 +277,32 @@ impl Service {
             .await?
             .ok_or(Error::Unauthorized)?;
         let avatars = repo::avatar::actor_avatars(&client, &actor).await?;
-        let wallets: Vec<Value> = repo::login::verified_wallets(
-            &client,
-            &actor,
-            super::repo::WALLET_VERIFICATION_DAYS,
-        )
-        .await?
-        .into_iter()
-        .map(|(chain, address, verified_at)| {
-            let avatar = avatars
-                .get(&(chain.clone(), address.clone()))
-                .cloned()
-                .unwrap_or_else(|| super::avatar::identicon(&address));
-            json!({"chain":chain,"address":address,"verified_at":verified_at,"avatar":avatar})
-        })
-        .collect();
+        let verified =
+            repo::login::verified_wallets(&client, &actor, super::repo::WALLET_VERIFICATION_DAYS)
+                .await?;
+        let keys = verified
+            .iter()
+            .map(|(chain, address, _)| super::aml::key(chain, address).ok())
+            .collect::<Vec<_>>();
+        let scores = super::aml::scores(&client, keys.iter().flatten().cloned()).await;
+        let wallets: Vec<Value> = verified
+            .into_iter()
+            .zip(keys)
+            .map(|((chain, address, verified_at), key)| {
+                let aml_score = key
+                    .and_then(|key| scores.get(&key))
+                    .copied()
+                    .unwrap_or_default();
+                let avatar = avatars
+                    .get(&(chain.clone(), address.clone()))
+                    .cloned()
+                    .unwrap_or_else(|| super::avatar::identicon(&address));
+                json!({
+                    "chain":chain, "address":address, "verified_at":verified_at,
+                    "avatar":avatar, "aml_score":aml_score
+                })
+            })
+            .collect();
         let signing_wallet = login_chain
             .zip(login_address)
             .map(|(chain, address)| json!({"chain":chain,"address":address}));
@@ -521,6 +532,20 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(session["wallets"][0]["address"], address);
+        assert_eq!(session["wallets"][0]["aml_score"], 0);
+        repo::aml::complete(
+            &f.service.pool.get().await.unwrap(),
+            &("everscale".into(), address.clone()),
+            2,
+        )
+        .await
+        .unwrap();
+        let restored = f
+            .service
+            .session_info(session["token"].as_str().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(restored["wallets"][0]["aml_score"], 2);
         assert_eq!(session["signing_wallet"]["chain"], "everscale");
         assert_eq!(session["desk"], false);
         assert!(matches!(f.service.ready().await, Err(Error::Disabled)));
