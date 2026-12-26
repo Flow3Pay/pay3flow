@@ -701,7 +701,7 @@ async function getAptosStoreBalance(owner: string, metadata: string): Promise<bi
   return BigInt(store?.data?.balance ?? "0");
 }
 
-interface JettonBalance { jetton?: { address?: string }; wallet_address?: string; balance?: string }
+interface JettonBalance { jetton?: { address?: string }; wallet_address?: { address?: string }; balance?: string }
 async function tonJettonBalance(wallet: string, master: string): Promise<{ amount: bigint; walletAddress: string }> {
   const base = rpcUrl(env.PUBLIC_TON_API_URL, "TON API").replace(/\/+$/, "");
   const response = await fetch(`${base}/v2/accounts/${encodeURIComponent(wallet)}/jettons`);
@@ -714,7 +714,7 @@ async function tonJettonBalance(wallet: string, master: string): Promise<{ amoun
     try { return Address.parse(item.jetton.address).toRawString().toLowerCase() === canonicalMaster; }
     catch { return false; }
   });
-  return { amount: BigInt(token?.balance ?? "0"), walletAddress: token?.wallet_address ?? "" };
+  return { amount: BigInt(token?.balance ?? "0"), walletAddress: token?.wallet_address?.address ?? "" };
 }
 
 export async function hasExtraExecutionFunds(action: Extract<RouteExecutionAction, { kind: "near_deposit" }>, wallet: ExtraWallet, required: bigint): Promise<boolean> {
@@ -911,6 +911,10 @@ export async function executeTonTransfer(
   if (!jetton.walletAddress) throw new Error("TON jetton wallet is not available for this token");
   if (jetton.amount < amount) throw new Error("Недостаточно USDT в сети TON для отправки этой суммы");
   const { Address, Cell, beginCell } = await import("@ton/core");
+  // TON Connect rejects a message whose address is not a valid TON address string.
+  let jettonWallet: string;
+  try { jettonWallet = Address.parse(jetton.walletAddress).toString({ bounceable: true, urlSafe: true }); }
+  catch { throw new Error("TON API returned an invalid jetton wallet address"); }
   const user = Address.parse(wallet.address);
   const body = beginCell()
     .storeUint(0x0f8a7ea5, 32)
@@ -927,7 +931,7 @@ export async function executeTonTransfer(
     validUntil: Math.floor(Date.now() / 1000) + 300,
     network: "-239",
     from: user.toString({ bounceable: false, urlSafe: true }),
-    messages: [{ address: jetton.walletAddress, amount: "100000000", payload }],
+    messages: [{ address: jettonWallet, amount: "100000000", payload }],
   });
   const cell = Cell.fromBoc(Buffer.from(response.boc, "base64"))[0];
   if (!cell) throw new Error("TON wallet returned an invalid transaction payload");
