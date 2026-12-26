@@ -183,6 +183,11 @@ the network, wallet and score. Higher scores indicate lower estimated
 risk. The estimate uses local labels and heuristics and cannot guarantee
 the origin of funds.
 
+Run [the network smoke test](../examples/otc-wallet-aml.py) with
+`python3 examples/otc-wallet-aml.py` against a local stack. It submits
+sample addresses on all 19 networks, waits for completion and checks each
+canonical address again. Set `OTC_URL` to override `http://127.0.0.1:8080`.
+
 ### Profile avatars
 
 The wallet menu opens an avatar studio without leaving the page. It shows the
