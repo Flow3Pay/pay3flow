@@ -271,7 +271,7 @@ test("the searchable token picker publishes USDC only on Ethereum ERC-20 and kee
   await picker.getByRole("option").filter({ hasText: "Ethereum (ERC-20)" }).click();
   await expect(page.getByRole("button", { name: "Select recipient asset: USDC", exact: true })).toBeVisible();
   await page.getByTestId("otc-publish-offer").click();
-  await expect(page.getByTestId("otc-public-offer")).toContainText("USDC");
+  await expect(page.getByTestId("otc-public-offer").getByRole("img", { name: "USDC" })).toHaveCount(2);
   expect(f.calls.find(call => call.path === "/offers" && call.method === "POST")?.body).toEqual({
     direction: "sell", stablecoin: "USDC", ever_amount: "10.000000001", usdt_amount: "1.000001", usdt_address: eth, stablecoin_network: "ethereum",
   });
@@ -760,26 +760,47 @@ test("a saved publication populates the book and chart even if the following pub
   await expect(page.locator(".chartColumn .marketChart")).toHaveAttribute("data-points", "1");
 });
 
-test("order book currency icons fit inside their price, amount and total headers", async ({ page, isMobile }) => {
+test("order rows show the owner's avatar, address and the three currencies beside the values", async ({ page, isMobile }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await setup(page);
-  const headers = page.locator(".bookColumn .obHead");
-  for (const width of isMobile ? [390, 320, 520, 521] : [1500, 1530, 1280]) {
-    await page.setViewportSize({ width, height: 900 });
-    await expect(headers).toHaveCount(isMobile ? 1 : 2);
-    const icons = headers.locator("img");
-    await expect(icons).toHaveCount(isMobile ? 5 : 10);
+  const initialOffers: PublicOffer[] = ["open", "cancelled"].map((state, i) => ({
+    id: `bid-${i}`, state, seller_ever: ever, seller_avatar: "/icons/assets/ever.svg",
+    created_at: "2026-12-26T15:38:00Z", expires_at: "2099-01-01T00:00:00Z",
+    terms: { direction: "buy", stablecoin: "USDC", ever_amount: "10000", usdt_amount: "2050", usdt_address: eth },
+  }));
+  await setup(page, { signedIn: true, initialOffers });
+  const book = page.locator(".bookColumn");
+  const row = book.locator(".obRow, tr[data-kind=offer]");
+  const headers = book.locator(".obHead, thead");
+  for (const tab of [isMobile ? "buy" : "trades", "orders", "history"]) {
+    await page.locator(`#otc-${tab}-tab`).click();
+    await expect(row).toHaveCount(1);
+    await expect(headers.locator("img, small")).toHaveCount(0);
+    await expect(row.getByText("You", { exact: true })).toHaveCount(0);
+    await expect(row.locator(".obAvatar")).toHaveAttribute("src", initialOffers[0].seller_avatar!);
+    await expect(row.locator("code")).toHaveAttribute("title", ever);
+    await expect(row.locator(".orderValue")).toHaveText(["0.205", "10,000", "2,050"]);
+    const icons = row.locator(".orderValue img");
+    expect(await icons.evaluateAll(nodes => nodes.map(node => node.getAttribute("alt")))).toEqual(["USDC", "EVER", "USDC"]);
     await icons.evaluateAll(async images => {
       await document.fonts.ready;
       await Promise.all(images.map(image => (image as HTMLImageElement).decode()));
     });
-    await expect.poll(() => icons.evaluateAll(images => images.flatMap(image => {
-      const icon = image.getBoundingClientRect();
-      const cell = image.closest("small")!.getBoundingClientRect();
-      const fits = icon.width >= 12 && icon.height >= 12 && icon.left >= cell.left && icon.right <= cell.right
-        && icon.top >= cell.top && icon.bottom <= cell.bottom;
-      return fits ? [] : [image.getAttribute("src")];
-    })), { message: `Clipped icons at ${width}px` }).toEqual([]);
+    for (const width of isMobile ? [390, 320, 520, 521] : [1500, 1530, 1280]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect.poll(() => row.evaluate(node => {
+        const bounds = node.getBoundingClientRect();
+        return bounds.left >= 0 && bounds.right <= window.innerWidth &&
+          [...node.querySelectorAll(".orderValue img, code, button")].every(element => {
+            const rect = element.getBoundingClientRect();
+            return rect.width >= 12 && rect.left >= bounds.left && rect.right <= bounds.right;
+          });
+      }), { message: `Clipped ${tab} row at ${width}px` }).toBe(true);
+    }
+    if (tab === "orders" || tab === "history") {
+      await row.getByRole("button", { name: /Details/ }).click();
+      await expect(page.getByRole("dialog", { name: "Offer details" })).toBeVisible();
+      await page.keyboard.press("Escape");
+    }
   }
 });
 
@@ -1093,6 +1114,10 @@ test("My orders opens the buyer's funded mirror without a live deal or another t
   await page.locator("#otc-orders-tab").click();
   await expect(page.getByTestId("otc-active-deal-row")).toContainText("Settling");
   await expect(page.getByTestId("otc-active-deal-row")).toHaveAttribute("data-direction", "buy");
+  const active = page.getByTestId("otc-active-deal-row");
+  await expect(active.locator("code")).toHaveAttribute("title", ever);
+  await expect(active.getByRole("img", { name: "USDT" })).toHaveCount(2);
+  await expect(active.getByRole("img", { name: "EVER" })).toHaveCount(1);
   await page.getByTestId("otc-open-active-deal").click();
   await expect(page.getByTestId("otc-funding")).toContainText("Matched");
   await expect(page.getByTestId("otc-p2p-modal")).toBeHidden();

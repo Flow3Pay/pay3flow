@@ -89,9 +89,12 @@ supported directions. The existing book shows public advertisements
 alongside desk Proposals. With public offers enabled, its labels are Orderbook and
 My orders. History shows the owner’s closed records. There is one terminal and one form.
 
-The order book shows both USDT and USDC under Price and Total, and EVER
-under Amount. At viewport widths up to 520px the owner and action button
-sit below the values so the currency icons and symbols stay visible.
+In [Orderbook, My orders and History](screenshots/otc-orders/), each row
+shows the wallet avatar and shortened address when available. The full
+address is available on hover. Price and Total use the order’s USDT or
+USDC icon next to the value, and Amount uses EVER. A dashed border marks
+your own offers in the book. In narrow panels the identity and action
+move below the three values.
 
 The author verifies their EVER wallet. Its address sends EVER for a sale and
 receives EVER for a buy offer. The selected network's stablecoin address receives
