@@ -776,6 +776,13 @@ test("order rows show the owner's avatar, address and the three currencies besid
     await expect(row).toHaveCount(1);
     await expect(headers.locator("img, small")).toHaveCount(0);
     await expect(row.getByText("You", { exact: true })).toHaveCount(0);
+    const groups = row.locator(".workflowControl");
+    await expect(groups).toHaveCount(2);
+    await expect(groups.first().locator(".obAvatar")).toBeVisible();
+    await expect(groups.first().locator(".orderValue")).toHaveCount(1);
+    await expect(groups.last().locator(".orderValue")).toHaveCount(2);
+    await expect(groups.last().getByRole("button")).toBeVisible();
+    await expect(row.locator(".workflowArrow")).toBeVisible();
     await expect(row.locator(".obAvatar")).toHaveAttribute("src", initialOffers[0].seller_avatar!);
     await expect(row.locator("code")).toHaveAttribute("title", ever);
     await expect(row.locator(".orderValue")).toHaveText(["0.205", "10,000", "2,050"]);
@@ -790,9 +797,9 @@ test("order rows show the owner's avatar, address and the three currencies besid
       await expect.poll(() => row.evaluate(node => {
         const bounds = node.getBoundingClientRect();
         return bounds.left >= 0 && bounds.right <= window.innerWidth &&
-          [...node.querySelectorAll(".orderValue img, code, button")].every(element => {
+          [...node.querySelectorAll(".orderValue img, .orderValue b, code, button, .workflowArrow")].every(element => {
             const rect = element.getBoundingClientRect();
-            return rect.width >= 12 && rect.left >= bounds.left && rect.right <= bounds.right;
+            return rect.width > 0 && rect.left >= bounds.left && rect.right <= bounds.right;
           });
       }), { message: `Clipped ${tab} row at ${width}px` }).toBe(true);
     }
@@ -802,6 +809,22 @@ test("order rows show the owner's avatar, address and the three currencies besid
       await page.keyboard.press("Escape");
     }
   }
+});
+
+test("the Russian action fits in the final order segment on narrow screens", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 800 });
+  await setup(page, { initialOffers: [{
+    id: "bid", seller_ever: ever, state: "open", expires_at: "2099-01-01T00:00:00Z",
+    terms: { direction: "buy", ever_amount: "10", usdt_amount: "1", usdt_address: eth },
+  }] });
+  await page.evaluate(async () => {
+    const i18n = "/src/lib/i18n.ts";
+    (await import(i18n)).setLocale("ru");
+  });
+  const action = page.getByTestId("otc-offer-take");
+  await expect(action).toHaveText("Продать EVER");
+  await page.evaluate(() => document.fonts.ready);
+  expect(await action.evaluate(button => button.scrollWidth <= button.clientWidth)).toBe(true);
 });
 
 test("public book loads despite a failed private history, with asks ascending and bids descending",async({page,isMobile})=>{

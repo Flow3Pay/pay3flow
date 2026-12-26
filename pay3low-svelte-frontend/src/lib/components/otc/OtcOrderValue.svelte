@@ -20,16 +20,16 @@
 </script>
 
 <span class="orderValue" title={`${value} ${token}`}>
-  <img src={assetIcon(token)} alt={token} width="16" height="16" />
+  <img src={assetIcon(token)} alt={token} width="18" height="18" />
   <b data-testid={price ? "otc-book-price" : undefined}>{display}</b>
 </span>
 
 <style>
   .orderValue { display:flex; align-items:center; justify-content:center; min-width:0; gap:5px; }
   img { flex:none; border-radius:50%; object-fit:contain; }
-  b { min-width:0; font-weight:500; text-align:center; white-space:normal; overflow-wrap:anywhere; }
-  @container (max-width:400px) {
+  b { min-width:0; font-weight:800; text-align:center; white-space:normal; overflow-wrap:anywhere; }
+  @container (max-width:560px) {
     .orderValue { gap:3px; }
-    img { width:14px; height:14px; }
+    img { width:16px; height:16px; }
   }
 </style>

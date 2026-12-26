@@ -7,12 +7,13 @@
 </script>
 
 <span class="identity">
-  <img class="obAvatar" src={avatar || identiconDataUri(address)} alt="" width="20" height="20" />
+  <img class="obAvatar" src={avatar || identiconDataUri(address)} alt="" width="18" height="18" />
   <code title={address}>{p2pShortAddress(address)}</code>
 </span>
 
 <style>
-  .identity { display:inline-flex; align-items:center; min-width:0; max-width:100%; gap:7px; }
+  .identity { display:inline-flex; align-self:stretch; align-items:center; min-width:0; max-width:100%; gap:6px; }
   .obAvatar { flex:none; border-radius:5px; object-fit:cover; }
-  code { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font:500 11px var(--font-mono); }
+  code { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font:700 11px var(--font-mono); }
+  :global(.obOwner) code { align-content:center; height:100%; border-left:1px solid var(--edge); padding-left:6px; }
 </style>

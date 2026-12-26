@@ -5,7 +5,7 @@
   import { offerDirection, offerOwner, offerStablecoin, saleRate, type PublicOffer } from "$lib/otc/public-offers";
   import type { P2pDeal } from "$lib/otc/p2p";
   import OtcOrderOwner from "./OtcOrderOwner.svelte";
-  import OtcOrderValue from "./OtcOrderValue.svelte";
+  import OtcOrderRoute from "./OtcOrderRoute.svelte";
   import type { Direction, Trade } from "$lib/otc/service";
   export let trades: Trade[] = [];
   export let offers: PublicOffer[] = [];
@@ -94,32 +94,17 @@
 </script>
 
 {#snippet columns(title: string, count: number)}
-  <thead><tr>
-    <th>{title}</th>
-    {#if count}
-      <th>{say("Price", "Цена")}</th>
-      <th>{say("Amount", "Объём")}</th>
-      <th>{say("Total", "Всего")}</th>
-      <th>{say("Action", "Действие")}</th>
-    {/if}
-  </tr></thead>
+  <thead><tr><th>
+    {#if count}<OtcOrderRoute heading={title} />{:else}{title}{/if}
+  </th></tr></thead>
 {/snippet}
 
-{#snippet values(token: string, price: string, amount: string, total: string)}
-  <td><OtcOrderValue {token} value={price} price /></td>
-  <td><OtcOrderValue token="EVER" value={amount} /></td>
-  <td><OtcOrderValue {token} value={total} /></td>
-{/snippet}
-
-{#snippet orderInfo(address: string | undefined, avatar: string | undefined, side: Direction, state: string, label: string, time: number | null)}
-  <td class="obWhen">
-    {#if address}<OtcOrderOwner {address} {avatar} />{/if}
-    <span class="rowHead">
-      <span class="side {side}">{sideLabel(side)}</span>
-      <span class="status {statusClass(state)}"><i></i>{label}</span>
-    </span>
+{#snippet orderInfo(side: Direction, state: string, label: string, time: number | null)}
+  <span class="rowHead">
+    <span class="side {side}">{sideLabel(side)}</span>
+    <span class="status {statusClass(state)}"><i></i>{label}</span>
     <small>{datePart(time)} · {timePart(time)}</small>
-  </td>
+  </span>
 {/snippet}
 
 {#snippet orderTable(rows: Item[])}
@@ -130,20 +115,24 @@
         <tbody>
           {#each rows as item (item.key)}
             <tr class:selected={item.kind === "trade" && item.id === selectedId} data-kind={item.kind} data-testid="otc-order-row" title={item.kind === "offer" && item.owner ? item.owner : `${datePart(item.time)} ${timePart(item.time)}`} on:click={() => !busy && open(item)}>
-              {@render orderInfo(item.owner, item.offer?.seller_avatar, item.direction, item.state, statusLabel(item.state), item.time)}
-              {@render values(item.stablecoin, item.price, item.amount, item.total)}
-              <td class="obAction">
-                <button type="button" class="openButton" disabled={busy} on:click|stopPropagation={() => open(item)}
-                  aria-label={`${say("Details", "Детали")} · ${sideLabel(item.direction)} ${item.amount} EVER · ${item.id}`}>
-                  {say("Details", "Детали")}
-                </button>
+              <td>
+                <OtcOrderRoute token={item.stablecoin} price={item.price} amount={item.amount} total={item.total}>
+                  <svelte:fragment slot="owner">
+                    {#if item.owner}<OtcOrderOwner address={item.owner} avatar={item.offer?.seller_avatar} />{:else}{sideLabel(item.direction)} EVER{/if}
+                  </svelte:fragment>
+                  <button type="button" disabled={busy} on:click|stopPropagation={() => open(item)}
+                    aria-label={`${say("Details", "Детали")} · ${sideLabel(item.direction)} ${item.amount} EVER · ${item.id}`}>
+                    {say("Details", "Детали")}
+                  </button>
+                </OtcOrderRoute>
+                {@render orderInfo(item.direction, item.state, statusLabel(item.state), item.time)}
               </td>
             </tr>
           {:else}
-            <tr class="emptyRow"><td colspan="5"><strong>{emptyTitle || say("No open orders yet", "Открытых ордеров пока нет")}</strong>{#if emptyHint}<small>{emptyHint}</small>{/if}</td></tr>
+            <tr class="emptyRow"><td><strong>{emptyTitle || say("No open orders yet", "Открытых ордеров пока нет")}</strong>{#if emptyHint}<small>{emptyHint}</small>{/if}</td></tr>
           {/each}
           {#if hasMore}
-            <tr class="moreRow"><td colspan="5"><button type="button" class="moreButton" data-testid="otc-history-load-more" aria-label={say("Show 10 more orders", "Показать ещё 10 ордеров")} on:click={loadMore}><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M18.0699 14.4297L11.9999 20.4997L5.92993 14.4297" stroke="currentColor" stroke-width="1.5" stroke-miterlimit="10" stroke-linecap="round" stroke-linejoin="round" /><path d="M12 3.5V20.33" stroke="currentColor" stroke-width="1.5" stroke-miterlimit="10" stroke-linecap="round" stroke-linejoin="round" /></svg><span>{say("Show 10 more", "Показать ещё 10")}</span></button></td></tr>
+            <tr class="moreRow"><td><button type="button" class="moreButton" data-testid="otc-history-load-more" aria-label={say("Show 10 more orders", "Показать ещё 10 ордеров")} on:click={loadMore}><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M18.0699 14.4297L11.9999 20.4997L5.92993 14.4297" stroke="currentColor" stroke-width="1.5" stroke-miterlimit="10" stroke-linecap="round" stroke-linejoin="round" /><path d="M12 3.5V20.33" stroke="currentColor" stroke-width="1.5" stroke-miterlimit="10" stroke-linecap="round" stroke-linejoin="round" /></svg><span>{say("Show 10 more", "Показать ещё 10")}</span></button></td></tr>
           {/if}
         </tbody>
       </table>
@@ -167,12 +156,18 @@
               {@const sellsEver = deal.role === "owner" ? deal.terms.direction === "sell" : deal.terms.direction === "buy"}
               {@const counterparty = deal.counterparty_ever || (sellsEver ? deal.terms.ever_payee : deal.terms.ever_payer)}
               <tr data-kind="deal" data-testid="otc-active-deal-row" data-direction={side} title={`${say("Counterparty", "Контрагент")} ${counterparty}`} on:click={() => canOpen && onDealSelect(deal)}>
-                {@render orderInfo(counterparty, deal.counterparty_avatar, side, "open", dealStage(deal), Date.parse(deal.created_at))}
-                {@render values(deal.terms.stablecoin || "USDT", saleRate(deal.terms.ever_amount, deal.terms.usdt_amount), deal.terms.ever_amount, deal.terms.usdt_amount)}
-                <td class="obAction"><button type="button" class="openButton" data-testid="otc-open-active-deal" disabled={!canOpen} on:click|stopPropagation={() => canOpen && onDealSelect(deal)}>{say("Open", "Открыть")}</button></td>
+                <td>
+                  <OtcOrderRoute token={deal.terms.stablecoin || "USDT"} price={saleRate(deal.terms.ever_amount, deal.terms.usdt_amount)} amount={deal.terms.ever_amount} total={deal.terms.usdt_amount}>
+                    <OtcOrderOwner slot="owner" address={counterparty} avatar={deal.counterparty_avatar} />
+                    <button type="button" data-testid="otc-open-active-deal" disabled={!canOpen}
+                      aria-label={`${say("Open order", "Открыть ордер")} · ${deal.terms.ever_amount} EVER`}
+                      on:click|stopPropagation={() => canOpen && onDealSelect(deal)}>{say("Open", "Открыть")}</button>
+                  </OtcOrderRoute>
+                  {@render orderInfo(side, "open", dealStage(deal), Date.parse(deal.created_at))}
+                </td>
               </tr>
             {:else}
-              <tr class="emptyRow"><td colspan="5"><strong>{say("No active orders", "Активных ордеров нет")}</strong><small>{say("Accepted offers with a transfer in progress show up here.", "Принятые офферы с идущим переводом появятся здесь.")}</small></td></tr>
+              <tr class="emptyRow"><td><strong>{say("No active orders", "Активных ордеров нет")}</strong><small>{say("Accepted offers with a transfer in progress show up here.", "Принятые офферы с идущим переводом появятся здесь.")}</small></td></tr>
             {/each}
           </tbody>
         </table>
@@ -185,26 +180,17 @@
   .tradeTables { display:grid; grid-template-columns:minmax(0,1fr); gap:20px; padding:0 var(--otc-panel-padding,20px) 16px; }
   .tradeTables.withDeals { grid-template-columns:minmax(0,1.25fr) minmax(0,1fr); }
   .obTable { min-width:0; container-type:inline-size; }
-  table, thead, tbody { display:block; }
-  table { width:100%; font-family:var(--font-mono); font-variant-numeric:tabular-nums; font-size:12px; }
-  tr { display:grid; grid-template-columns:minmax(150px,1.65fr) repeat(3,minmax(0,1fr)) 76px; align-items:center; padding:7px 8px; border:1px solid transparent; text-align:center; }
-  th { color:var(--color-text-soft); font-size:11px; font-weight:500; line-height:1.35; }
-  th:first-child { text-align:left; }
-  tbody tr { margin-top:5px; border-color:var(--color-border); border-radius:8px; background:var(--color-panel-soft); cursor:pointer; }
-  tbody tr:hover, tbody tr:focus-within { background:var(--color-panel); }
-  tbody tr.selected { background:var(--color-accent-soft); }
-  td { min-width:0; padding:0; }
-  tr[data-kind] td:not(.obWhen, .obAction) { padding:6px 4px; border-left:1px solid var(--color-border); }
-  .obWhen { display:flex; flex-wrap:wrap; align-items:center; gap:3px 8px; text-align:left; }
-  .obWhen small { color:var(--color-text-faint); font-size:9px; }
-  .rowHead { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+  table { width:100%; max-width:660px; margin-inline:auto; border-spacing:0 6px; table-layout:fixed; }
+  th, td { padding:0; text-align:left; }
+  th { color:var(--color-text-soft); font-size:11px; font-weight:500; line-height:1.5; }
+  tr[data-kind] td { padding-block:4px; cursor:pointer; border-radius:6px; }
+  tr[data-kind]:hover td, tr[data-kind]:focus-within td { background:var(--color-accent-soft); }
+  tr.selected td { background:var(--otc-buy-soft); }
+  .rowHead { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-top:6px; }
+  .rowHead small { color:var(--color-text-faint); font:10px var(--font-mono); }
   .side { padding:0 5px; border-radius:4px; font-family:var(--font-sans); font-size:9px; font-weight:700; letter-spacing:.04em; text-transform:uppercase; background:var(--color-panel); color:var(--color-text-soft); }
   .side.buy { background:var(--otc-buy-soft); color:var(--color-good-ink); }
   .side.sell { background:var(--otc-sell-soft); color:var(--otc-sell); }
-  .openButton { width:100%; min-height:32px; padding:4px; border:1px solid var(--color-border-strong); border-radius:6px; background:var(--color-paper); color:var(--color-text); font-family:var(--font-sans); font-size:10.5px; font-weight:650; white-space:nowrap; }
-  .openButton:hover:not(:disabled) { border-color:var(--color-accent-strong); background:var(--color-accent-soft); }
-  .openButton:disabled { opacity:.45; cursor:default; }
-  .openButton:focus-visible { outline:var(--focus-ring-width) solid var(--color-focus); outline-offset:2px; }
   .status { display:inline-flex; align-items:center; gap:5px; color:var(--color-text-soft); font-size:10px; }
   .status i { width:5px; height:5px; border-radius:50%; background:var(--color-text-faint); }
   .status.open, .status.filled { color:var(--color-good-ink); }
@@ -212,23 +198,14 @@
   .status.closed { color:var(--color-text-soft); }
   .status.review { color:var(--color-warn); }
   .status.review i { background:var(--color-warn); }
-  .emptyRow, .moreRow { display:block; cursor:default; border-style:dashed; background:transparent; }
-  .emptyRow td { display:block; color:var(--color-text-faint); text-align:left; }
+  .emptyRow td { padding:8px; border:1px dashed var(--color-border); border-radius:8px; color:var(--color-text-faint); }
   .emptyRow strong { display:block; color:var(--color-text-soft); font-size:12px; font-weight:600; }
   .emptyRow small { display:block; margin-top:5px; font-family:var(--font-sans); font-size:11px; line-height:1.5; }
-  .moreRow td { display:block; }
+  .moreRow td { text-align:center; }
   .moreButton { display:inline-flex; align-items:center; gap:6px; padding:6px 14px 6px 10px; border:1px solid var(--color-border-strong); border-radius:8px; background:var(--color-paper); color:var(--color-text); font-family:var(--font-sans); font-size:11px; font-weight:650; white-space:nowrap; }
   .moreButton svg { width:18px; height:18px; flex:0 0 auto; }
   .moreButton:hover { border-color:var(--color-accent-strong); background:var(--color-accent-soft); }
   .moreButton:focus-visible { outline:var(--focus-ring-width) solid var(--color-focus); outline-offset:2px; }
   @media (max-width:1180px) { .tradeTables.withDeals { grid-template-columns:minmax(0,1fr); } }
   @media (max-width:520px) { .tradeTables { padding-inline:12px; } }
-  @container (max-width:460px) {
-    tr { grid-template-columns:repeat(3,minmax(0,1fr)); row-gap:8px; font-size:11px; }
-    th:first-child { grid-column:1 / -1; }
-    th:last-child:not(:first-child) { display:none; }
-    tr[data-kind] td:nth-child(2) { border-left:0; }
-    .obWhen { grid-column:1 / 3; grid-row:2; }
-    .obAction { grid-column:3; grid-row:2; }
-  }
 </style>
