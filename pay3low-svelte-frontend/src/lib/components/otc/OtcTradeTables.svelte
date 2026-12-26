@@ -180,7 +180,7 @@
   .tradeTables { display:grid; grid-template-columns:minmax(0,1fr); gap:20px; padding:0 var(--otc-panel-padding,20px) 16px; }
   .tradeTables.withDeals { grid-template-columns:minmax(0,1.25fr) minmax(0,1fr); }
   .obTable { min-width:0; container-type:inline-size; }
-  table { width:100%; max-width:660px; margin-inline:auto; border-spacing:0 6px; table-layout:fixed; }
+  table { width:100%; border-spacing:0 6px; table-layout:fixed; }
   th, td { padding:0; text-align:left; }
   th { color:var(--color-text-soft); font-size:11px; font-weight:500; line-height:1.5; }
   tr[data-kind] td { padding-block:4px; cursor:pointer; border-radius:6px; }

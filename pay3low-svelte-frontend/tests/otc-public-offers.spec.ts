@@ -783,8 +783,8 @@ test("order rows show the owner's avatar, address and the three currencies besid
     await expect(groups.first().locator(".obAvatar")).toBeVisible();
     await expect(groups.first().locator(".orderValue")).toHaveCount(1);
     await expect(groups.last().locator(".orderValue")).toHaveCount(2);
-    await expect(groups.last().getByRole("button")).toBeVisible();
-    await expect(row.locator(".workflowArrow")).toBeVisible();
+    await expect(row.locator(".workflowArrow")).toHaveCount(0);
+    await expect(row.locator(".action").getByRole("button")).toBeVisible();
     await expect(row.locator(".obAvatar")).toHaveAttribute("src", initialOffers[0].seller_avatar!);
     await expect(row.locator("code")).toHaveAttribute("title", ever);
     await expect(row.locator(".orderValue")).toHaveText(["0.205", "10,000", "2,050"]);
@@ -798,8 +798,14 @@ test("order rows show the owner's avatar, address and the three currencies besid
       await page.setViewportSize({ width, height: 900 });
       await expect.poll(() => row.evaluate(node => {
         const bounds = node.getBoundingClientRect();
+        const owner = node.querySelector(".obOwner")!.getBoundingClientRect();
+        const avatar = node.querySelector(".obAvatar")!.getBoundingClientRect();
+        const button = node.querySelector(".action button")!.getBoundingClientRect();
+        const panel = node.closest(".obTable")!.getBoundingClientRect();
         return bounds.left >= 0 && bounds.right <= window.innerWidth &&
-          [...node.querySelectorAll(".orderValue img, .orderValue b, code, button, .workflowArrow")].every(element => {
+          avatar.left - panel.left <= 12 && Math.abs(avatar.top + avatar.height / 2 - owner.top - owner.height / 2) < 1 &&
+          Math.abs(button.right - panel.right) <= 1 &&
+          [...node.querySelectorAll(".orderValue img, .orderValue b, code, button")].every(element => {
             const rect = element.getBoundingClientRect();
             return rect.width > 0 && rect.left >= bounds.left && rect.right <= bounds.right;
           });
@@ -826,6 +832,9 @@ test("sell prices and actions have sufficient contrast on light order segments",
     const table = side === "buy" ? '[data-side="bids"]' : '[data-side="asks"]';
     const action = page.locator(table).getByTestId("otc-offer-take");
     await expect(action).toHaveText(side === "buy" ? "Sell EVER" : "Buy EVER");
+    await expect(action).toHaveCSS("border-radius", "7px");
+    await expect(action).toHaveCSS("border-top-width", "1px");
+    await expect(action).toHaveCSS("min-height", "32px");
     await action.scrollIntoViewIfNeeded();
     const scan = await new AxeBuilder({ page }).include(`${table} .obRow`).withRules(["color-contrast"]).analyze();
     expect(scan.violations).toEqual([]);

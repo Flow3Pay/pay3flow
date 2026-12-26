@@ -90,12 +90,12 @@ alongside desk Proposals. With public offers enabled, its labels are Orderbook a
 My orders. History shows the owner’s closed records. There is one terminal and one form.
 
 In [Orderbook, My orders and History](screenshots/otc-orders/), each row
-uses two segmented blocks connected by an arrow, as in swap routes.
-The first shows the wallet avatar, shortened address and price. Hover over
-the address to see it in full. The second shows the EVER amount, total
-and action. Price and Total use the order’s USDT or USDC icon next to
-the value. In narrow panels the identity and action move below the three
-values. Select **Details** to inspect your own offer.
+spans the panel. The avatar and shortened address are on the left. Hover
+over the address to see it in full. The price, EVER amount and total use
+segmented cells, followed by a separate action button. Price and Total
+show the order’s USDT or USDC icon next to the value. In narrow panels
+the identity and action move below the three values. Select **Details**
+to inspect your own offer.
 
 The author verifies their EVER wallet. Its address sends EVER for a sale and
 receives EVER for a buy offer. The selected network's stablecoin address receives
