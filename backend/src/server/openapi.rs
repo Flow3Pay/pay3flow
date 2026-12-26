@@ -2438,7 +2438,15 @@ fn response_schema(path: &str, method: &str) -> Value {
                 "type":"object","required":["seller_ever","terms","ever_aml_score","stablecoin_aml_score"],
                 "properties":{
                     "seller_ever":{"type":"string"},
-                    "terms":{"type":"object","properties":{"stablecoin_network":{"type":"string","default":"ethereum"},"usdt_address":{"type":"string"}}},
+                    "owner_ever":{"type":"string","description":"Offer owner's Everscale address for either side of the book."},
+                    "seller_avatar":{"type":"string","description":"Owner's avatar or address identicon as a data URI."},
+                    "terms":{"type":"object","properties":{
+                        "stablecoin":{"type":"string","enum":["USDT","USDC"],"default":"USDT"},
+                        "ever_amount":{"type":"string","description":"Decimal quantity of EVER."},
+                        "usdt_amount":{"type":"string","description":"Decimal total in the selected stablecoin, including for USDC offers."},
+                        "stablecoin_network":{"type":"string","default":"ethereum"},
+                        "usdt_address":{"type":"string"}
+                    }},
                     "ever_aml_score":schema_ref("OtcAmlScore"),"stablecoin_aml_score":schema_ref("OtcAmlScore")
                 }
             }
