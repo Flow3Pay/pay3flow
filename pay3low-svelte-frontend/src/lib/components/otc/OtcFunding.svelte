@@ -10,8 +10,7 @@
   export let onClose: () => void;
   export let onUpdate: (state: string) => void;
 
-  export let signing: OfferFunding | null = null;
-  let order: OfferFunding | null = signing;
+  let order: OfferFunding | null = null;
   let active = false, busy = false, sent = false;
   let error = "", reference = "";
   $: say = (en: string, ru: string) => $locale === "ru" ? ru : en;
@@ -64,7 +63,6 @@
     finally { busy = false; void refresh(); }
   }
   onMount(() => {
-    if (signing) return;
     active = true;
     void refresh();
     const timer = setInterval(() => {
@@ -81,12 +79,12 @@
     {@const token = order.terms.stablecoin ?? "USDT"}
     {@const policy = order.terms.fee_policy}
     {@const pending = order.state === "prepared" && sent}
-    <strong role="status">{signing ? say("Confirm in wallet", "Подтвердите в кошельке") : pending ? say("Checking transfer", "Проверяем перевод") : statuses.get(order.state)}</strong>
+    <strong role="status">{pending ? say("Checking transfer", "Проверяем перевод") : statuses.get(order.state)}</strong>
     <div class="amount">
       <span>{leg.chain}</span>
       <b>{p2pFormatUnits(leg.transfer_amount, selling ? 9 : 6)} {selling ? "EVER" : token}</b>
     </div>
-    <details open={!!signing}>
+    <details>
       <summary>{say("Deposit details", "Детали депозита")}</summary>
       <div class="summary">
         <span>{selling ? say("Sell EVER", "Продать EVER") : say("Buy EVER", "Купить EVER")}</span>
@@ -110,14 +108,14 @@
       <span>{say("Temporary wallet", "Временный кошелёк")}</span>
       <code>{leg.recipient}</code>
     </details>
-    {#if !signing && pending}
+    {#if pending}
       <p>{say("Do not send twice. If the wallet closed, enter the transaction hash to resume tracking.", "Не отправляйте повторно. Если кошелёк закрылся, укажите хеш транзакции для проверки.")}</p>
       <input bind:value={reference} placeholder={say("Transaction hash", "Хеш транзакции")} />
       <button disabled={busy || !reference.trim()} on:click={track}>{say("Track transfer", "Проверить перевод")}</button>
     {:else if ["open", "submitted", "confirming", "taken", "refunding"].includes(order.state)}
       <p>{say("You can close this page. Processing continues in the background.", "Страницу можно закрыть. Обработка продолжится в фоне.")}</p>
     {/if}
-    {#if !signing && !["submitted", "confirming"].includes(order.state)}
+    {#if !["submitted", "confirming"].includes(order.state)}
       <button disabled={busy} on:click={onClose}>{pending ? say("I did not send funds", "Я не отправлял средства") : order.state === "prepared" ? say("Back", "Назад") : say("New order", "Новый ордер")}</button>
     {/if}
   {:else}

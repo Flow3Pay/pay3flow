@@ -26,8 +26,10 @@ network and can change the payment network. Clear the selection to edit the
 amounts or make an independent order. With the required wallets connected
 and verified, **Create order** opens the paying wallet directly. The form
 stays visible. Check the amount and destination in the wallet before
-signing. A separate status area below the form shows the deposit, fees,
-temporary address and settlement progress. Reloading never starts a transfer.
+signing. While the wallet is open the form is disabled and there is no
+second confirmation panel. After the wallet request, the tracker shows
+settlement progress and the deposit amount. Expand **Deposit details** to
+see fees and the temporary address. Reloading never starts a transfer.
 
 1. With an OTC session, send `POST /api/otc/offers/funding` with an
    `Idempotency-Key`. Put the offer fields described below in `offer` and
@@ -87,9 +89,13 @@ supported directions. The existing book shows public advertisements
 alongside desk Proposals. With public offers enabled, its labels are Orderbook and
 My orders. History shows the owner’s closed records. There is one terminal and one form.
 
-The order book shows both USDT and USDC under Price and Total, and EVER
-under Amount. At viewport widths up to 520px the owner and action button
-sit below the values so the currency icons and symbols stay visible.
+In [Orderbook, My orders and History](screenshots/otc-orders/), each row
+forms a single full-width block with an avatar at the left edge and an
+action button at the right. The shortened address, price, EVER amount
+and total are centered in adjacent cells. Hover over the address to
+see it in full. Price and Total show the order’s USDT or USDC icon next
+to the value. In narrow panels the identity and action move below the
+three values. Select **Details** to inspect your own offer.
 
 The author verifies their EVER wallet. Its address sends EVER for a sale and
 receives EVER for a buy offer. The selected network's stablecoin address receives

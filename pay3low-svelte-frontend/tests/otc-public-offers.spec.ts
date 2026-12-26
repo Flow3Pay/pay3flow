@@ -271,7 +271,7 @@ test("the searchable token picker publishes USDC only on Ethereum ERC-20 and kee
   await picker.getByRole("option").filter({ hasText: "Ethereum (ERC-20)" }).click();
   await expect(page.getByRole("button", { name: "Select recipient asset: USDC", exact: true })).toBeVisible();
   await page.getByTestId("otc-publish-offer").click();
-  await expect(page.getByTestId("otc-public-offer")).toContainText("USDC");
+  await expect(page.getByTestId("otc-public-offer").getByRole("img", { name: "USDC" })).toHaveCount(2);
   expect(f.calls.find(call => call.path === "/offers" && call.method === "POST")?.body).toEqual({
     direction: "sell", stablecoin: "USDC", ever_amount: "10.000000001", usdt_amount: "1.000001", usdt_address: eth, stablecoin_network: "ethereum",
   });
@@ -606,6 +606,8 @@ test("publication rejects zero, negative and over-cap amounts, floors extra digi
   await expect(page.getByTestId("otc-publish-offer")).toBeEnabled();
   await page.getByTestId("otc-publish-offer").click();
   await expect(page.getByTestId("otc-public-offer")).toHaveCount(1);
+  // On mobile, publication switches tabs. Measure contrast after the new content fades in.
+  await expect.poll(() => page.locator(".activityViewport > div").evaluate(node => node.getAnimations().length)).toBe(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   expect((await new AxeBuilder({ page }).include(".otcWorkspace").withTags(["wcag2a", "wcag2aa"]).analyze()).violations).toEqual([]);
 });
@@ -760,27 +762,119 @@ test("a saved publication populates the book and chart even if the following pub
   await expect(page.locator(".chartColumn .marketChart")).toHaveAttribute("data-points", "1");
 });
 
-test("order book currency icons fit inside their price, amount and total headers", async ({ page, isMobile }) => {
+test("order rows show the owner's avatar, address and the three currencies beside the values", async ({ page, isMobile }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await setup(page);
-  const headers = page.locator(".bookColumn .obHead");
-  for (const width of isMobile ? [390, 320, 520, 521] : [1500, 1530, 1280]) {
-    await page.setViewportSize({ width, height: 900 });
-    await expect(headers).toHaveCount(isMobile ? 1 : 2);
-    const icons = headers.locator("img");
-    await expect(icons).toHaveCount(isMobile ? 5 : 10);
+  const initialOffers: PublicOffer[] = ["open", "cancelled"].map((state, i) => ({
+    id: `bid-${i}`, state, seller_ever: ever, seller_avatar: "/icons/assets/ever.svg",
+    created_at: "2026-12-26T15:38:00Z", expires_at: "2099-01-01T00:00:00Z",
+    terms: { direction: "buy", stablecoin: "USDC", ever_amount: "10000", usdt_amount: "2050", usdt_address: eth },
+  }));
+  await setup(page, { signedIn: true, initialOffers });
+  const book = page.locator(".bookColumn");
+  const row = book.locator(".obRow, tr[data-kind=offer]");
+  const headers = book.locator(".obHead, thead");
+  for (const tab of [isMobile ? "buy" : "trades", "orders", "history"]) {
+    await page.locator(`#otc-${tab}-tab`).click();
+    await expect(row).toHaveCount(1);
+    await expect(headers.locator("img, small")).toHaveCount(0);
+    await expect(row.getByText("You", { exact: true })).toHaveCount(0);
+    const block = row.locator(".orderRoute");
+    await expect(block).toHaveCount(1);
+    await expect(block.locator(".obAvatar")).toBeVisible();
+    await expect(block.locator(".orderValue")).toHaveCount(3);
+    await expect(row.locator(".workflowArrow")).toHaveCount(0);
+    await expect(row.locator(".action").getByRole("button")).toBeVisible();
+    await expect(row.locator(".obAvatar")).toHaveAttribute("src", initialOffers[0].seller_avatar!);
+    await expect(row.locator("code")).toHaveAttribute("title", ever);
+    await expect(row.locator(".orderValue")).toHaveText(["0.205", "10,000", "2,050"]);
+    const icons = row.locator(".orderValue img");
+    expect(await icons.evaluateAll(nodes => nodes.map(node => node.getAttribute("alt")))).toEqual(["USDC", "EVER", "USDC"]);
     await icons.evaluateAll(async images => {
       await document.fonts.ready;
       await Promise.all(images.map(image => (image as HTMLImageElement).decode()));
     });
-    await expect.poll(() => icons.evaluateAll(images => images.flatMap(image => {
-      const icon = image.getBoundingClientRect();
-      const cell = image.closest("small")!.getBoundingClientRect();
-      const fits = icon.width >= 12 && icon.height >= 12 && icon.left >= cell.left && icon.right <= cell.right
-        && icon.top >= cell.top && icon.bottom <= cell.bottom;
-      return fits ? [] : [image.getAttribute("src")];
-    })), { message: `Clipped icons at ${width}px` }).toEqual([]);
+    for (const width of isMobile ? [390, 320, 520, 521] : [1500, 1530, 1280]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect.poll(() => row.evaluate(node => {
+        const bounds = node.getBoundingClientRect();
+        const owner = node.querySelector(".obOwner")!.getBoundingClientRect();
+        const avatar = node.querySelector(".obAvatar")!.getBoundingClientRect();
+        const action = node.querySelector(".action")!.getBoundingClientRect();
+        const panel = node.closest(".obTable")!.getBoundingClientRect();
+        const route = node.querySelector(".orderRoute")!.getBoundingClientRect();
+        const price = node.querySelector(".price")!.getBoundingClientRect();
+        const amount = node.querySelector(".amount")!.getBoundingClientRect();
+        const total = node.querySelector(".total")!.getBoundingClientRect();
+        const adjoining = owner.top > price.top
+          ? owner.top === price.bottom && owner.right === action.left
+          : owner.right === price.left && total.right === action.left;
+        const centered = [...node.querySelectorAll(".orderValue")].every(value => {
+          const cell = value.parentElement!.getBoundingClientRect();
+          const content = value.getBoundingClientRect();
+          return Math.abs(content.left + content.width / 2 - cell.left - cell.width / 2) < 1;
+        });
+        const contained = [...node.querySelectorAll(".orderValue img, .orderValue b, code, button")].every(element => {
+          const rect = element.getBoundingClientRect();
+          return rect.width > 0 && rect.left >= bounds.left && rect.right <= bounds.right;
+        });
+        return {
+          inViewport: bounds.left >= 0 && bounds.right <= window.innerWidth,
+          avatarLeft: avatar.left - panel.left <= 12,
+          avatarCentered: Math.abs(avatar.top + avatar.height / 2 - owner.top - owner.height / 2) < 1,
+          fullWidth: route.left === panel.left && route.right === panel.right,
+          actionRight: Math.abs(action.right - route.right) < 2, // 1px border plus grid rounding
+          adjacent: adjoining && price.right === amount.left && amount.right === total.left,
+          centered, contained,
+        };
+      }), { message: `Expected one full-width ${tab} row with adjacent cells and centered values at ${width}px` }).toEqual({
+        inViewport: true, fullWidth: true, avatarLeft: true, avatarCentered: true, actionRight: true,
+        adjacent: true, centered: true, contained: true,
+      });
+    }
+    if (tab === "orders" || tab === "history") {
+      await row.getByRole("button", { name: /Details/ }).click();
+      await expect(page.getByRole("dialog", { name: "Offer details" })).toBeVisible();
+      await page.keyboard.press("Escape");
+    }
   }
+});
+
+test("sell prices and actions have sufficient contrast on light order segments", async ({ page, isMobile }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.addInitScript(() => localStorage.setItem("pay3flow-theme", "light"));
+  await setup(page, { initialOffers: (["buy", "sell"] as const).map(direction => ({
+    id: direction, seller_ever: ever, state: "open", expires_at: "2099-01-01T00:00:00Z",
+    terms: { direction, ever_amount: "10", usdt_amount: "1", usdt_address: eth },
+  })) });
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  for (const side of ["buy", "sell"]) {
+    if (isMobile) await page.locator(`#otc-${side}-tab`).click();
+    const table = side === "buy" ? '[data-side="bids"]' : '[data-side="asks"]';
+    const action = page.locator(table).getByTestId("otc-offer-take");
+    await expect(action).toHaveText(side === "buy" ? "Sell EVER" : "Buy EVER");
+    await expect(action).toHaveCSS("border-radius", "7px");
+    await expect(action).toHaveCSS("border-top-width", "1px");
+    await expect(action).toHaveCSS("min-height", "32px");
+    await action.scrollIntoViewIfNeeded();
+    const scan = await new AxeBuilder({ page }).include(`${table} .obRow`).withRules(["color-contrast"]).analyze();
+    expect(scan.violations).toEqual([]);
+  }
+});
+
+test("the Russian action fits in the final order segment on narrow screens", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 800 });
+  await setup(page, { initialOffers: [{
+    id: "bid", seller_ever: ever, state: "open", expires_at: "2099-01-01T00:00:00Z",
+    terms: { direction: "buy", ever_amount: "10", usdt_amount: "1", usdt_address: eth },
+  }] });
+  await page.evaluate(async () => {
+    const i18n = "/src/lib/i18n.ts";
+    (await import(i18n)).setLocale("ru");
+  });
+  const action = page.getByTestId("otc-offer-take");
+  await expect(action).toHaveText("Продать EVER");
+  await page.evaluate(() => document.fonts.ready);
+  expect(await action.evaluate(button => button.scrollWidth <= button.clientWidth)).toBe(true);
 });
 
 test("public book loads despite a failed private history, with asks ascending and bids descending",async({page,isMobile})=>{
@@ -966,7 +1060,8 @@ test("background deposits publish after finality and mirror only the selected as
     }, method), { timeout: 15000 }).toBe(1);
     await expect(button).toBeDisabled();
     await expect(form.getByTestId("otc-offer-ever")).toHaveValue(amount);
-    await expect(target.getByTestId("otc-funding")).toContainText("Confirm in wallet");
+    await expect(target.getByTestId("otc-funding")).toHaveCount(0);
+    await expect(target.getByText("Deposit details", { exact: true })).toHaveCount(0);
     await expect(target.getByTestId("otc-send-deposit")).toHaveCount(0);
     await expect(target.getByText("Review deposit", { exact: true })).toHaveCount(0);
   };
@@ -985,10 +1080,10 @@ test("background deposits publish after finality and mirror only the selected as
   await expect(page.getByTestId("otc-publish-offer")).toHaveText(/Create order/);
   await review(page, "01-sell");
   await openWallet(page, "sendMessage");
-  await expect(page.getByTestId("otc-funding")).toContainText("10000.05 EVER");
   await review(page, "02-ever-deposit");
   await page.evaluate(() => (window as any).approveTransfer());
   await expect(page.getByTestId("otc-funding")).toContainText("Waiting for confirmation", {timeout: 15000});
+  await expect(page.getByTestId("otc-funding")).toContainText("10000.05 EVER");
   expect(first.calls.find(c => c.path.endsWith("/reference"))?.body.reference).toBe("8".repeat(64));
   expect(book).toHaveLength(4);
   await review(page, "03-confirming");
@@ -1021,7 +1116,6 @@ test("background deposits publish after finality and mirror only the selected as
     await expect(second.locator("body")).not.toContainText("Total including fees");
     await review(second, "07-network");
     await openWallet(second, "eth_sendTransaction");
-    await expect(second.getByTestId("otc-funding")).toContainText("10.915 USDT");
     expect(calls.find(c => c.path === "/offers/funding")?.body).toMatchObject({
       target_id: sale.id, offer: {direction:"buy", stablecoin_network:"ethereum", ever_amount:"10000", usdt_amount:"10.5"},
     });
@@ -1031,6 +1125,7 @@ test("background deposits publish after finality and mirror only the selected as
     expect(await second.evaluate(() => (window as any).evmCalls.filter((m: string) => m === "eth_sendTransaction"))).toHaveLength(1);
     await second.reload();
     await expect(second.getByTestId("otc-funding")).toContainText("Waiting for confirmation");
+    await expect(second.getByTestId("otc-funding")).toContainText("10.915 USDT");
     await expect(second.getByTestId("otc-offer-ever")).toHaveValue("10000");
     expect(await second.evaluate(() => (window as any).evmCalls)).not.toContain("eth_sendTransaction");
     await expect(second.getByTestId("otc-send-deposit")).toHaveCount(0);
@@ -1092,6 +1187,10 @@ test("My orders opens the buyer's funded mirror without a live deal or another t
   await page.locator("#otc-orders-tab").click();
   await expect(page.getByTestId("otc-active-deal-row")).toContainText("Settling");
   await expect(page.getByTestId("otc-active-deal-row")).toHaveAttribute("data-direction", "buy");
+  const active = page.getByTestId("otc-active-deal-row");
+  await expect(active.locator("code")).toHaveAttribute("title", ever);
+  await expect(active.getByRole("img", { name: "USDT" })).toHaveCount(2);
+  await expect(active.getByRole("img", { name: "EVER" })).toHaveCount(1);
   await page.getByTestId("otc-open-active-deal").click();
   await expect(page.getByTestId("otc-funding")).toContainText("Matched");
   await expect(page.getByTestId("otc-p2p-modal")).toBeHidden();
