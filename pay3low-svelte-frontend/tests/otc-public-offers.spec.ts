@@ -966,7 +966,8 @@ test("background deposits publish after finality and mirror only the selected as
     }, method), { timeout: 15000 }).toBe(1);
     await expect(button).toBeDisabled();
     await expect(form.getByTestId("otc-offer-ever")).toHaveValue(amount);
-    await expect(target.getByTestId("otc-funding")).toContainText("Confirm in wallet");
+    await expect(target.getByTestId("otc-funding")).toHaveCount(0);
+    await expect(target.getByText("Deposit details", { exact: true })).toHaveCount(0);
     await expect(target.getByTestId("otc-send-deposit")).toHaveCount(0);
     await expect(target.getByText("Review deposit", { exact: true })).toHaveCount(0);
   };
@@ -985,10 +986,10 @@ test("background deposits publish after finality and mirror only the selected as
   await expect(page.getByTestId("otc-publish-offer")).toHaveText(/Create order/);
   await review(page, "01-sell");
   await openWallet(page, "sendMessage");
-  await expect(page.getByTestId("otc-funding")).toContainText("10000.05 EVER");
   await review(page, "02-ever-deposit");
   await page.evaluate(() => (window as any).approveTransfer());
   await expect(page.getByTestId("otc-funding")).toContainText("Waiting for confirmation", {timeout: 15000});
+  await expect(page.getByTestId("otc-funding")).toContainText("10000.05 EVER");
   expect(first.calls.find(c => c.path.endsWith("/reference"))?.body.reference).toBe("8".repeat(64));
   expect(book).toHaveLength(4);
   await review(page, "03-confirming");
@@ -1021,7 +1022,6 @@ test("background deposits publish after finality and mirror only the selected as
     await expect(second.locator("body")).not.toContainText("Total including fees");
     await review(second, "07-network");
     await openWallet(second, "eth_sendTransaction");
-    await expect(second.getByTestId("otc-funding")).toContainText("10.915 USDT");
     expect(calls.find(c => c.path === "/offers/funding")?.body).toMatchObject({
       target_id: sale.id, offer: {direction:"buy", stablecoin_network:"ethereum", ever_amount:"10000", usdt_amount:"10.5"},
     });
@@ -1031,6 +1031,7 @@ test("background deposits publish after finality and mirror only the selected as
     expect(await second.evaluate(() => (window as any).evmCalls.filter((m: string) => m === "eth_sendTransaction"))).toHaveLength(1);
     await second.reload();
     await expect(second.getByTestId("otc-funding")).toContainText("Waiting for confirmation");
+    await expect(second.getByTestId("otc-funding")).toContainText("10.915 USDT");
     await expect(second.getByTestId("otc-offer-ever")).toHaveValue("10000");
     expect(await second.evaluate(() => (window as any).evmCalls)).not.toContain("eth_sendTransaction");
     await expect(second.getByTestId("otc-send-deposit")).toHaveCount(0);

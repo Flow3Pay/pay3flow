@@ -26,8 +26,10 @@ network and can change the payment network. Clear the selection to edit the
 amounts or make an independent order. With the required wallets connected
 and verified, **Create order** opens the paying wallet directly. The form
 stays visible. Check the amount and destination in the wallet before
-signing. A separate status area below the form shows the deposit, fees,
-temporary address and settlement progress. Reloading never starts a transfer.
+signing. While the wallet is open the form is disabled and there is no
+second confirmation panel. After the wallet request, the tracker shows
+settlement progress and the deposit amount. Expand **Deposit details** to
+see fees and the temporary address. Reloading never starts a transfer.
 
 1. With an OTC session, send `POST /api/otc/offers/funding` with an
    `Idempotency-Key`. Put the offer fields described below in `offer` and

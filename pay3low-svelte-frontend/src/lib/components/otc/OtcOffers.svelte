@@ -35,7 +35,6 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
   let swapMinimums: Record<string, { incoming: string; outgoing: string; fee?: { incoming: string; outgoing: string } }> = {};
   // Server-owned product floor: fees must not dominate a small deal.
   let minStablecoinAmount = "30";
-  let signing = null as OfferFunding | null;
   let mirrorId = "", fundingId = "", fundingState = "";
   $: depositPending = !!fundingId && ["", "prepared", "submitted", "confirming"].includes(fundingState);
   $: background = !!config?.background_offers;
@@ -49,7 +48,6 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
   $: if (mounted && (session?.actor || "") !== loadedActor) {
     const previousActor = loadedActor;
     loadedActor = session?.actor || ""; loadedDirection = direction; mine = []; error = "";
-    signing = null;
     fundingId = fundingState = "";
     if (previousActor || !loadedActor) { mirrorId = ""; everAmount = ""; usdtAmount = ""; stablecoin = "USDT"; savedAddress = ""; key = ""; priceInput = ""; priceMode = false; marketPrice = true; }
     try {
@@ -282,7 +280,6 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
         // Only a deliberate Create Order click may open a wallet. A reload,
         // an idempotent replay or a lost provider response only resumes tracking.
         if (order.state === "prepared" && !localStorage.getItem(pending) && !sessionStorage.getItem(reference)) {
-          signing = order;
           try {
             await sendAttempt(owner.token, order.attempt, () => {
               if (!mounted || session?.token !== owner.token || localStorage.getItem(pending)) {
@@ -292,7 +289,6 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
               localStorage.setItem(pending, "1");
             });
           } finally {
-            signing = null;
             if (mounted && session?.token === owner.token && localStorage.getItem(pending)) fundingId = order.id;
           }
         } else {
@@ -409,7 +405,7 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
 </script>
 
 
-<slot {mirror} {signing} {fundingId} {closeFunding} {showFunding} {fundingUpdated} {depositPending} {ticket} {offers} {mine} {history} offerError={error} onCancel={cancel} />
+<slot {mirror} {fundingId} {closeFunding} {showFunding} {fundingUpdated} {depositPending} {ticket} {offers} {mine} {history} offerError={error} onCancel={cancel} />
 
 <style>
   
