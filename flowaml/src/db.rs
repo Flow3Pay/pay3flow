@@ -1,11 +1,26 @@
+use crate::memory::MemoryDb;
 use anyhow::{Context, Result};
 use deadpool_postgres::{
     Config as PoolCfg, ManagerConfig, Pool, PoolConfig, RecyclingMethod, Runtime, Timeouts,
 };
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio_postgres::NoTls;
 
 pub type DbPool = Pool;
+
+#[derive(Clone)]
+pub enum Storage {
+    Postgres(DbPool),
+    Memory(Arc<Mutex<MemoryDb>>),
+}
+
+impl Storage {
+    pub fn is_memory_url(url: &str) -> bool {
+        let url = url.trim();
+        url.is_empty() || url.starts_with("memory://") || url.starts_with("sqlite:")
+    }
+}
 
 const POOL_MAX_SIZE: usize = 16;
 const POOL_TIMEOUTS: Timeouts = Timeouts {

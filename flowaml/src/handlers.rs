@@ -1,6 +1,7 @@
 use crate::{
     config::Config,
-    db::DbPool,
+    db::Storage,
+    memory::{MemCheck, MemEntry, MemRequest, MemoryDb},
     networks::{
         canonical_address, canonical_network, canonicalize_any, is_supported_network, NETWORKS,
     },
@@ -17,13 +18,13 @@ use axum::{
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tokio_postgres::Row;
 use uuid::Uuid;
 
 #[derive(Clone)]
 pub struct AppState {
-    pub pool: DbPool,
+    pub storage: Storage,
     pub cfg: Arc<Config>,
 }
 
@@ -157,7 +158,11 @@ fn constant_time_eq(left: &str, right: &str) -> bool {
 }
 
 async fn health(State(state): State<AppState>) -> Response {
-    match crate::db::ping(&state.pool).await {
+    let result = match &state.storage {
+        Storage::Postgres(pool) => crate::db::ping(pool).await,
+        Storage::Memory(_) => Ok(()),
+    };
+    match result {
         Ok(()) => Json(json!({
             "status": "ok",
             "service": "flowaml",
@@ -215,7 +220,13 @@ async fn check(
         query.refresh.as_deref().map(str::trim),
         Some("1" | "true" | "yes")
     );
-    let client = state.pool.get().await?;
+    if let Storage::Memory(memory) = &state.storage {
+        return memory_check(&state, memory, &network, &address, refresh);
+    }
+    let Storage::Postgres(pool) = &state.storage else {
+        unreachable!()
+    };
+    let client = pool.get().await?;
 
     if !refresh {
         if let Some(row) = client
@@ -335,6 +346,141 @@ async fn record_request(
     Ok(())
 }
 
+fn check_response_from_parts(
+    network: &str,
+    address: &str,
+    score: i64,
+    rating: String,
+    risk_score: i64,
+    findings: Vec<Finding>,
+    breakdown: Breakdown,
+    checked_at: DateTime<Utc>,
+    expires_at: DateTime<Utc>,
+    cached: bool,
+) -> CheckResponse {
+    CheckResponse {
+        network: network.to_string(),
+        address: address.to_string(),
+        score,
+        rating,
+        risk_score,
+        risk: risk_score,
+        level: level_for_risk(risk_score).to_string(),
+        status: "completed".into(),
+        findings,
+        breakdown,
+        checked_at,
+        expires_at,
+        cached,
+        version: SCORE_VERSION.into(),
+    }
+}
+
+fn push_memory_request(db: &mut MemoryDb, response: &CheckResponse, now: DateTime<Utc>) {
+    db.requests.push(MemRequest {
+        id: Uuid::new_v4(),
+        network: response.network.clone(),
+        address: response.address.clone(),
+        score: Some(response.score),
+        risk_score: Some(response.risk_score),
+        rating: Some(response.rating.clone()),
+        cached: response.cached,
+        findings_count: response.findings.len() as i64,
+        requested_at: now,
+    });
+}
+
+fn memory_check(
+    state: &AppState,
+    memory: &Arc<Mutex<MemoryDb>>,
+    network: &str,
+    address: &str,
+    refresh: bool,
+) -> Result<Json<CheckResponse>, ApiError> {
+    let now = Utc::now();
+    if !refresh {
+        let mut db = memory.lock().expect("memory lock");
+        if let Some(cached) = db.checks.get(&(network.to_string(), address.to_string())) {
+            if cached.expires_at > now {
+                let response = check_response_from_parts(
+                    network,
+                    address,
+                    cached.score,
+                    cached.rating.clone(),
+                    cached.risk_score,
+                    cached.findings.clone(),
+                    cached.breakdown.clone(),
+                    cached.checked_at,
+                    cached.expires_at,
+                    true,
+                );
+                push_memory_request(&mut db, &response, now);
+                return Ok(Json(response));
+            }
+        }
+    }
+    let entries: Vec<Entry> = {
+        let db = memory.lock().expect("memory lock");
+        let mut entries: Vec<&MemEntry> = db
+            .entries
+            .iter()
+            .filter(|entry| {
+                entry.active
+                    && entry.address == address
+                    && (entry.network == network || entry.network == "any")
+            })
+            .collect();
+        entries.sort_by(|a, b| {
+            b.risk_weight
+                .cmp(&a.risk_weight)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        entries
+            .into_iter()
+            .map(|entry| Entry {
+                kind: entry.kind.clone(),
+                category: entry.category.clone(),
+                label: entry.label.clone(),
+                source: entry.source.clone(),
+                reference: entry.reference.clone(),
+                risk_weight: entry.risk_weight,
+                metadata: entry.metadata.clone(),
+            })
+            .collect()
+    };
+    let (risk_score, score, rating, findings, breakdown) = evaluate(network, address, &entries);
+    let expires_at = now + Duration::seconds(state.cfg.cache_ttl_secs);
+    let response = check_response_from_parts(
+        network,
+        address,
+        score,
+        rating.to_string(),
+        risk_score,
+        findings.clone(),
+        breakdown.clone(),
+        now,
+        expires_at,
+        false,
+    );
+    {
+        let mut db = memory.lock().expect("memory lock");
+        db.checks.insert(
+            (network.to_string(), address.to_string()),
+            MemCheck {
+                score,
+                rating: rating.to_string(),
+                risk_score,
+                findings,
+                breakdown,
+                checked_at: now,
+                expires_at,
+            },
+        );
+        push_memory_request(&mut db, &response, now);
+    }
+    Ok(Json(response))
+}
+
 fn entry_from_row(row: &Row) -> Entry {
     Entry {
         kind: row.get(0),
@@ -380,6 +526,23 @@ impl EntryResponse {
             metadata: row.get("metadata"),
             created_at: row.get("created_at"),
             updated_at: row.get("updated_at"),
+        }
+    }
+    fn from_mem(entry: &MemEntry) -> Self {
+        Self {
+            id: entry.id,
+            network: entry.network.clone(),
+            address: entry.address.clone(),
+            kind: entry.kind.clone(),
+            category: entry.category.clone(),
+            label: entry.label.clone(),
+            source: entry.source.clone(),
+            reference: entry.reference.clone(),
+            risk_weight: entry.risk_weight,
+            active: entry.active,
+            metadata: entry.metadata.clone(),
+            created_at: entry.created_at,
+            updated_at: entry.updated_at,
         }
     }
 }
@@ -456,7 +619,39 @@ async fn list_entries_inner(
         }
     };
     let limit = params.limit.unwrap_or(100).clamp(1, 500);
-    let client = state.pool.get().await?;
+    if let Storage::Memory(memory) = &state.storage {
+        let db = memory.lock().expect("memory lock");
+        let mut entries: Vec<&MemEntry> = db
+            .entries
+            .iter()
+            .filter(|entry| {
+                kind.as_deref().is_none_or(|kind| entry.kind == kind)
+                    && network
+                        .as_deref()
+                        .is_none_or(|network| entry.network == network)
+                    && address
+                        .as_deref()
+                        .is_none_or(|address| entry.address == address)
+                    && params.active.is_none_or(|active| entry.active == active)
+            })
+            .collect();
+        entries.sort_by(|a, b| {
+            b.created_at
+                .cmp(&a.created_at)
+                .then_with(|| b.id.cmp(&a.id))
+        });
+        entries.truncate(limit as usize);
+        return Ok(Json(
+            entries
+                .iter()
+                .map(|entry| EntryResponse::from_mem(entry))
+                .collect(),
+        ));
+    }
+    let Storage::Postgres(pool) = &state.storage else {
+        unreachable!()
+    };
+    let client = pool.get().await?;
     let rows = client
         .query(
             "SELECT * FROM aml_entries \
@@ -633,7 +828,47 @@ async fn insert_entry(
     if !metadata.is_object() {
         return Err(ApiError::bad("metadata must be a JSON object"));
     }
-    let client = state.pool.get().await?;
+    if let Storage::Memory(memory) = &state.storage {
+        let now = Utc::now();
+        let mut db = memory.lock().expect("memory lock");
+        if let Some(existing) = db.entries.iter_mut().find(|entry| {
+            entry.network == network
+                && entry.address == address
+                && entry.kind == kind
+                && entry.category == category
+                && entry.label == label
+        }) {
+            existing.source = source;
+            existing.reference = reference;
+            existing.risk_weight = risk_weight;
+            existing.metadata = metadata;
+            existing.active = true;
+            existing.updated_at = now;
+            return Ok(Json(EntryResponse::from_mem(existing)));
+        }
+        db.next_entry_id += 1;
+        let entry = MemEntry {
+            id: db.next_entry_id,
+            network,
+            address,
+            kind,
+            category,
+            label,
+            source,
+            reference,
+            risk_weight,
+            active: true,
+            metadata,
+            created_at: now,
+            updated_at: now,
+        };
+        db.entries.push(entry.clone());
+        return Ok(Json(EntryResponse::from_mem(&entry)));
+    }
+    let Storage::Postgres(pool) = &state.storage else {
+        unreachable!()
+    };
+    let client = pool.get().await?;
     let row = client
         .query_one(
             "INSERT INTO aml_entries(network,address,kind,category,label,source,reference,risk_weight,metadata) \
@@ -692,7 +927,19 @@ async fn delete_entry(
     State(state): State<AppState>,
     Path(id): Path<i64>,
 ) -> Result<Json<Value>, ApiError> {
-    let client = state.pool.get().await?;
+    if let Storage::Memory(memory) = &state.storage {
+        let mut db = memory.lock().expect("memory lock");
+        let before = db.entries.len();
+        db.entries.retain(|entry| entry.id != id);
+        if db.entries.len() == before {
+            return Err(ApiError::not_found());
+        }
+        return Ok(Json(json!({ "deleted": true, "id": id })));
+    }
+    let Storage::Postgres(pool) = &state.storage else {
+        unreachable!()
+    };
+    let client = pool.get().await?;
     let deleted = client
         .execute("DELETE FROM aml_entries WHERE id=$1", &[&id])
         .await?;
@@ -779,7 +1026,43 @@ async fn list_requests(
         }
     };
     let limit = params.limit.unwrap_or(100).clamp(1, 500);
-    let client = state.pool.get().await?;
+    if let Storage::Memory(memory) = &state.storage {
+        let db = memory.lock().expect("memory lock");
+        let mut requests: Vec<&MemRequest> = db
+            .requests
+            .iter()
+            .filter(|request| {
+                network
+                    .as_deref()
+                    .is_none_or(|network| request.network == network)
+                    && address
+                        .as_deref()
+                        .is_none_or(|address| request.address == address)
+            })
+            .collect();
+        requests.sort_by(|a, b| b.requested_at.cmp(&a.requested_at));
+        requests.truncate(limit as usize);
+        return Ok(Json(
+            requests
+                .iter()
+                .map(|request| RequestResponse {
+                    id: request.id,
+                    network: request.network.clone(),
+                    address: request.address.clone(),
+                    score: request.score,
+                    risk_score: request.risk_score,
+                    rating: request.rating.clone(),
+                    cached: request.cached,
+                    findings_count: request.findings_count,
+                    requested_at: request.requested_at,
+                })
+                .collect(),
+        ));
+    }
+    let Storage::Postgres(pool) = &state.storage else {
+        unreachable!()
+    };
+    let client = pool.get().await?;
     let rows = client
         .query(
             "SELECT id,network,address,score,risk_score,rating,cached,findings_count,requested_at \

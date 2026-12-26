@@ -11,12 +11,17 @@ pub struct Config {
 
 impl Config {
     pub fn from_env() -> Result<Self> {
+        // Without a PostgreSQL URL FlowAML keeps entries and cached checks in
+        // process memory, which is enough for a local one-off wallet check.
         let database_url = std::env::var("FLOWAML_DATABASE_URL")
             .or_else(|_| std::env::var("DATABASE_URL"))
-            .context("FLOWAML_DATABASE_URL or DATABASE_URL must be set")?;
-        if database_url.trim().is_empty() {
-            anyhow::bail!("FLOWAML_DATABASE_URL is empty");
-        }
+            .unwrap_or_else(|_| "memory://".to_string());
+        let database_url = database_url.trim().to_string();
+        let database_url = if database_url.is_empty() {
+            "memory://".to_string()
+        } else {
+            database_url
+        };
         let bind_raw =
             std::env::var("FLOWAML_BIND").unwrap_or_else(|_| "127.0.0.1:8787".to_string());
         let bind: SocketAddr = bind_raw

@@ -1,6 +1,11 @@
 use anyhow::{Context, Result};
-use flowaml::{config::Config, db, router, AppState};
-use std::sync::Arc;
+use flowaml::{
+    config::Config,
+    db::{self, Storage},
+    memory::MemoryDb,
+    router, AppState,
+};
+use std::sync::{Arc, Mutex};
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
@@ -12,12 +17,18 @@ async fn main() -> Result<()> {
         .init();
 
     let cfg = Config::from_env()?;
-    let pool = db::build_pool(&cfg.database_url)?;
-    db::ping(&pool).await?;
-    db::apply_schema(&pool).await?;
+    let storage = if Storage::is_memory_url(&cfg.database_url) {
+        tracing::warn!("flowaml.storage.memory");
+        Storage::Memory(Arc::new(Mutex::new(MemoryDb::default())))
+    } else {
+        let pool = db::build_pool(&cfg.database_url)?;
+        db::ping(&pool).await?;
+        db::apply_schema(&pool).await?;
+        Storage::Postgres(pool)
+    };
     let bind = cfg.bind;
     let state = AppState {
-        pool,
+        storage,
         cfg: Arc::new(cfg),
     };
     let app = router(state);
