@@ -111,7 +111,7 @@
   let dragStartY = 0;
   let dragDistance = 0;
   $: count = $venueWalletMenu?.count ?? Object.keys($wallets).length;
-  $: { $avatarRevision; avatarTarget = resolveAvatarTarget(anonymousUserId); }
+  $: { $avatarRevision; $wallets; avatarTarget = resolveAvatarTarget(anonymousUserId); }
   $: avatar = avatarTarget?.avatar ?? "";
   $: terms = query.normalize("NFKC").toLowerCase().trim().split(/\s+/).filter(Boolean);
   $: requestedChoices = $walletConnectionRequest

@@ -9,6 +9,13 @@ const generations = new Map<WalletFamily, number>();
 const STORAGE_KEY = "pay3flow.wallet-families";
 const CONNECT_TIMEOUT_MS = 90_000;
 let restoration: Promise<void> | null = null;
+let loginRestoration = Promise.resolve();
+
+// Restoring a wallet login must not wait for unrelated networks or their SDKs.
+export function restoreLoginWallets(): Promise<void> {
+  void restoreWallets();
+  return loginRestoration;
+}
 
 // Every wallet family has its own handshake, and a wallet whose extension
 // backend is unreachable never answers. Cap the wait so the dialog reports an
@@ -91,14 +98,18 @@ export function restoreWallets(): Promise<void> {
     let families: unknown;
     try { families = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "[]"); } catch { return; }
     if (!Array.isArray(families)) return;
-    await Promise.all(families.filter((family): family is WalletFamily => ["evm", "near", "tron", "everscale", "solana", "sui", "aptos", "ton"].includes(family)).map(async family => {
-      const generation = generations.get(family) ?? 0;
-      generations.set(family, generation);
-      try {
-        const wallet = await restoreWallet(family);
-        if (wallet && generations.get(family) === generation) await retain(wallet, generation);
-      } catch { /* Missing or locked wallets can be connected explicitly later. */ }
-    }));
+    const jobs = families.filter((family): family is WalletFamily => ["evm", "near", "tron", "everscale", "solana", "sui", "aptos", "ton"].includes(family)).map(family => ({ family, ready: restoreFamily(family) }));
+    loginRestoration = Promise.all(jobs.filter(job => job.family === "evm" || job.family === "everscale").map(job => job.ready)).then(() => {});
+    await Promise.all(jobs.map(job => job.ready));
   })();
   return restoration;
+}
+
+async function restoreFamily(family: WalletFamily) {
+  const generation = generations.get(family) ?? 0;
+  generations.set(family, generation);
+  try {
+    const wallet = await withConnectTimeout(restoreWallet(family));
+    if (wallet && generations.get(family) === generation) await retain(wallet, generation);
+  } catch { /* Missing or locked wallets can be connected explicitly later. */ }
 }

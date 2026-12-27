@@ -9,7 +9,7 @@ import { writable } from "svelte/store";
 import { identiconDataUri } from "$lib/otc/identicon";
 import { setAvatar, type Session, type VerifiedWallet } from "$lib/otc/service";
 
-import { OTC_SESSION_KEY, readOtcSession } from "$lib/otc/session";
+import { OTC_SESSION_KEY, hasSessionWallet, readOtcSession } from "$lib/otc/session";
 export { readOtcSession };
 const HISTORY_PREFIX = "pay3flow.avatar.history.v1:";
 const MAX_VARIANTS = 20;
@@ -126,7 +126,7 @@ export function loadCurrentAvatar(identity: string): string {
 export function resolveAvatarTarget(anonymousId: string): AvatarTarget {
   const session = readOtcSession();
   const wallet = primaryOtcWallet(session);
-  if (session && wallet) {
+  if (session && wallet && hasSessionWallet(session)) {
     const fallback = identiconDataUri(wallet.address);
     return {
       identity: wallet.address,

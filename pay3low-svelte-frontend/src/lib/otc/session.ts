@@ -1,6 +1,6 @@
 import { get } from "svelte/store";
 import { sameWalletAddress } from "$lib/wallet-amount";
-import { restoreWallets, wallets } from "$lib/wallet-session";
+import { restoreLoginWallets, wallets } from "$lib/wallet-session";
 import { request, type Session } from "./service";
 
 export const OTC_SESSION_KEY = "pay3flow.otc.session.v1";
@@ -10,6 +10,8 @@ export function readOtcSession(): Session | null {
   try {
     const parsed = JSON.parse(sessionStorage.getItem(OTC_SESSION_KEY) || "null");
     if (typeof parsed?.token !== "string" || !parsed.token || !Array.isArray(parsed.wallets)) return null;
+    if ([...parsed.wallets, ...(parsed.signing_wallet ? [parsed.signing_wallet] : [])]
+        .some(wallet => typeof wallet?.address !== "string" || typeof wallet.chain !== "string")) return null;
     return parsed;
   } catch {
     return null;
@@ -37,7 +39,7 @@ export function revokeSession(token: string) {
 export function watchSessionWallets() {
   let stopped = false;
   let unsubscribe: (() => void) | undefined;
-  void restoreWallets().then(() => {
+  void restoreLoginWallets().then(() => {
     if (stopped) return;
     unsubscribe = wallets.subscribe(() => {
       const saved = readOtcSession();
