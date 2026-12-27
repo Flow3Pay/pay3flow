@@ -59,10 +59,22 @@ address before confirming, especially if other people could see the link.
 
 ### Connecting a wallet by QR
 
-Choose a network in the OTC wallet menu, then **QR code**. The connector
-opens its DApp pairing screen. Scan in the wallet app and approve the
-connection there. On mobile the SDK can offer to open the app on the same
-device. Check the site and network in the wallet before approving.
+Choose a network in the wallet menu, then **QR code**. Pay3Flow displays a
+QR with the network logo and a live DApp request. Scan it with a compatible
+wallet, check the site and network, then approve the connection in the app.
+The code contains a WalletConnect URI (`wc:`), a TON Connect request
+(`tc:`) or a HERE Wallet request ID in a HERE app link. Keep it private.
+Going back, closing the picker or waiting 90 seconds cancels the attempt.
+
+On the same phone choose **Mobile wallet apps** and tap an app to open the
+same request. Return to the original tab after approving. The operating
+system handles app links. The list indicates compatibility and cannot tell
+which apps are installed.
+
+**Open Pay3Flow in a wallet app** is a separate option that opens this
+page in a wallet browser. For example, on a phone without an injected
+provider, select Ethereum for MetaMask or Solana for Phantom. This works
+without a Reown project ID. Connect from the wallet browser there.
 
 | Network | QR provider | Required frontend configuration |
 | --- | --- | --- |

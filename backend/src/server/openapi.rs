@@ -1646,7 +1646,7 @@ const OPERATIONS: &[Operation] = &[
         "/api/otc/wallet/qr",
         "post",
         "Suggest a public payout address from a phone",
-        "For payout suggestions only. Start returns separate reader and writer keys for five minutes. Send accepts one address on the original network. Read returns null until submitted. This neither sets the payout address nor pairs a wallet. DApp connectors establish signing sessions independently. Ownership requires a signed challenge.",
+        "For payout suggestions only. Start returns separate reader and writer keys for five minutes. Send accepts one address on the original network. Read returns null until submitted. This neither sets the payout address nor pairs a wallet. The Pay3Flow picker sends DApp requests directly to wallets by QR or app link. Never send pairing URIs to this endpoint. Ownership requires a signed challenge.",
         "OTC",
         true,
         false,

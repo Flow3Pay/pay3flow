@@ -209,8 +209,10 @@ compatible connection open a searchable connector step with a back action:
 Solana and Sui list their injected adapters, and EVM lists injected providers
 next to WalletConnect. The optional frontend `PUBLIC_REOWN_PROJECT_ID` enables
 WalletConnect on EVM and Solana mainnet. Without a project ID the picker
-still lists installed extensions. Solana uses the WalletConnect Solana adapter
-for transaction and message signing. Solflare uses the local App-Icon.svg
+still lists injected providers and mobile wallet browser links. For Solana,
+the regular WalletConnect option uses the Solana adapter. Pay3Flow's own QR
+uses WalletConnect Sign Client to request mainnet message and transaction
+signing in a separate session. Solflare uses the local App-Icon.svg
 from https://www.solflare.com/wp-content/uploads/2024/11/App-Icon.svg.
 
 The EVM picker remembers the selected connector across reloads. When an
@@ -225,7 +227,9 @@ The OTC [QR connection method](otc-service.md#connecting-a-wallet-by-qr)
 uses the configured DApp connectors independently of `qr_funding`, which
 enables temporary deposits and payout address sharing. Configure the public
 site origin in the Reown project and serve the TON Connect manifest at a
-URL reachable by the phone.
+URL reachable by the phone. The Pay3Flow picker renders the live request
+and passes it to the selected app on mobile. Keep pairing URIs out of
+application logs and the payout address API.
 
 TON offers Trust Wallet directly when its TON Connect bridge is injected.
 NEAR Wallet Selector also lists an injected provider at `trustwallet.near`
