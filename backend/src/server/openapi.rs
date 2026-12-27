@@ -366,6 +366,7 @@ fn components() -> Value {
             "properties":{
                 "id":{"type":"string","format":"uuid","description":"Private deposit ID, also the offer ID once confirmed."},
                 "terms":{"type":"object","description":"Fixed amounts, network and booked fee policy."},
+                "destination_pending":{"type":"boolean","description":"A payout address is required before publication or matching."},
                 "target_id":{"type":"string","format":"uuid","nullable":true},
                 "trade_id":{"type":"string","format":"uuid","nullable":true},
                 "expires_at":{"type":"string","format":"date-time"},
@@ -375,7 +376,10 @@ fn components() -> Value {
                     "kind":{"type":"string","enum":["payment","payout"]},
                     "state":{"type":"string"},
                     "reference":{"type":"string","nullable":true},
-                    "instructions":{"type":"object","description":"Send leg.transfer_amount in atomic units to leg.recipient using call. Submit the transaction reference to submit_path relative to /api/otc."}
+                    "instructions":{"type":"object","description":"Send the exact leg.transfer_amount in atomic units to leg.recipient. For a connected wallet use call and post the reference to submit_path relative to /api/otc.",
+                        "properties":{"qr_deposit":{"type":"boolean","description":"External transfer. Encode only leg.recipient. TON and NEAR require the sender address and transaction reference."},
+                        "leg":{"type":"object","properties":{"chain":{"type":"string"},"sender":{"type":"string"},"recipient":{"type":"string"},"transfer_amount":{"type":"string"}}}}
+                    }
                 }}
             }
         }),
@@ -387,6 +391,7 @@ fn components() -> Value {
             "additionalProperties": true,
             "properties": {
                 "background_offers": {"type":"boolean","description":"Public P2P orders require a finalized deposit."},
+                "qr_funding": {"type":"boolean","description":"Single-use order deposits and address entry are available without a wallet login."},
                 "funding_available": {"type":"boolean","description":"The P2P service and temporary wallets are enabled."},
                 "funding_networks": {"type":"array","items":{"type":"string"}},
                 "wallet_proof_chains": {
@@ -1410,7 +1415,7 @@ const OPERATIONS: &[Operation] = &[
         "/api/otc/offers/funding",
         "post",
         "Prepare a background order",
-        "Reserve a single-use wallet and return the exact deposit including fees. Select a specific opposite offer with target_id. Final deposits match automatically or enter the order book. If the selected offer disappears, the worker refunds the deposit.",
+        "Reserve a single-use wallet and return the exact deposit including fees. Select a specific opposite offer with target_id. After finality and payout address validation, orders match automatically or enter the order book. If the selected offer disappears, the worker refunds the deposit.",
         "OTC",
         true,
         true,
@@ -1421,8 +1426,17 @@ const OPERATIONS: &[Operation] = &[
         "Check an order deposit",
         "Only the funding session owner can retrieve the deposit, settlement or refund status.",
         "OTC",
-        true,
         false,
+        true,
+    ),
+    (
+        "/api/otc/offers/funding/{id}/address",
+        "post",
+        "Set a missing order address",
+        "The funding owner may bind a payout address or a TON or NEAR external sender once. Repeating the same address is safe. The address goes to FlowAML and does not prove wallet ownership.",
+        "OTC",
+        true,
+        true,
     ),
     (
         "/api/otc/p2p/attempts/{id}/reference",
@@ -1558,6 +1572,15 @@ const OPERATIONS: &[Operation] = &[
         "OTC",
         true,
         true,
+    ),
+    (
+        "/api/otc/session/guest",
+        "post",
+        "Create a guest order session",
+        "Returns a private bearer token for managing background orders without a login wallet. Cannot verify wallets or change custody preferences.",
+        "OTC",
+        false,
+        false,
     ),
     (
         "/api/otc/session",
@@ -2280,9 +2303,18 @@ fn array_schema(name: &str) -> Value {
 }
 
 fn request_schema(path: &str, method: &str) -> Value {
+    if path == "/api/otc/offers/funding/{id}/address" && method == "post" {
+        return json!({"type":"object","additionalProperties":false,"required":["network","address"],"properties":{
+            "network":{"type":"string","description":"everscale or the order's stablecoin network."},
+            "address":{"type":"string","description":"A single raw wallet address."}
+        }});
+    }
     if path == "/api/otc/offers/funding" && method == "post" {
         return json!({"type":"object","required":["offer"],"properties":{
             "target_id":{"type":"string","format":"uuid","nullable":true,"description":"Match only this order, without substitution."},
+            "qr":{"type":"object","required":["deposit"],"additionalProperties":false,
+                "description":"Order-only addresses. Use empty ever_address or offer.usdt_address for a pending payout or an external sender. Omit qr to require the existing verified wallet flow.",
+                "properties":{"deposit":{"type":"boolean","description":"External deposit without WalletConnect. False means the connected wallet pays."},"ever_address":{"type":"string"}}},
             "offer":request_schema("/api/otc/offers", method)
         }});
     }
@@ -2402,9 +2434,9 @@ fn response_schema(path: &str, method: &str) -> Value {
         ("/api/b2b/projects", "post") => schema_ref("B2BProject"),
         ("/api/b2b/projects/{project_id}/tokens", "get") => array_schema("B2BToken"),
         ("/api/b2b/projects/{project_id}/tokens", "post") => schema_ref("B2BTokenCreated"),
-        ("/api/otc/offers/funding", "post") | ("/api/otc/offers/funding/{id}", "get") => {
-            schema_ref("OtcOfferFunding")
-        }
+        ("/api/otc/offers/funding", "post")
+        | ("/api/otc/offers/funding/{id}", "get")
+        | ("/api/otc/offers/funding/{id}/address", "post") => schema_ref("OtcOfferFunding"),
         ("/api/otc/offers/{id}/accept", "post") => schema_ref("OtcP2pDeal"),
         ("/api/otc/p2p/trades", "get") => {
             json!({"type":"object","properties":{"deals":array_schema("OtcP2pDeal")}})
@@ -2427,8 +2459,8 @@ fn response_schema(path: &str, method: &str) -> Value {
             "type":"object", "required":["network","address","aml_score"],
             "properties":{"network":{"type":"string"},"address":{"type":"string"},"aml_score":schema_ref("OtcAmlScore")}
         }),
-        ("/api/otc/session", "get") => json!({
-            "type":"object","properties":{"wallets":{"type":"array","items":{
+        ("/api/otc/session", "get") | ("/api/otc/session/guest", "post") => json!({
+            "type":"object","properties":{"guest":{"type":"boolean","default":false},"token":{"type":"string"},"actor":{"type":"string"},"expires_at":{"type":"string","format":"date-time"},"wallets":{"type":"array","items":{
                 "type":"object","required":["chain","address","aml_score"],
                 "properties":{"chain":{"type":"string"},"address":{"type":"string"},"aml_score":schema_ref("OtcAmlScore")}
             }}}
@@ -2876,7 +2908,12 @@ mod tests {
             .iter()
             .any(|p| p["name"] == "Idempotency-Key" && p["required"] == true));
         let get = &doc["paths"]["/api/otc/offers/funding/{id}"]["get"];
-        for op in [post, get] {
+        assert_eq!(props["qr"]["properties"]["deposit"]["type"], "boolean");
+        let address = &doc["paths"]["/api/otc/offers/funding/{id}/address"]["post"];
+        assert!(doc["paths"]["/api/otc/session/guest"]["post"]["security"].is_null());
+        assert!(get["requestBody"].is_null());
+        for op in [post, get, address] {
+            assert!(op["security"].is_array());
             assert_eq!(
                 op["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
                 "#/components/schemas/OtcOfferFunding"

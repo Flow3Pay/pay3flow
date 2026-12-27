@@ -31,6 +31,58 @@ second confirmation panel. After the wallet request, the tracker shows
 settlement progress and the deposit amount. Expand **Deposit details** to
 see fees and the temporary address. Reloading never starts a transfer.
 
+### Deposits and payouts by QR
+
+When `qr_funding` is true, **Create order** also works without a wallet login.
+The browser sends from a connected paying wallet as usual. Otherwise it shows
+the exact amount including fees or reserve, the network and a QR code containing
+only the single-use address. **Copy** copies the whole address. Use your own
+wallet for a single transfer. Refunds return to the observed sender, which can
+be a pooled address for withdrawals from custodial exchanges. Send EVER with
+bounce disabled. External payments have no WalletConnect supplement.
+
+| Connected wallets | Sell EVER | Buy EVER |
+| --- | --- | --- |
+| Neither | Deposit QR, then stablecoin address | Deposit QR, then EVER address |
+| EVER | Wallet transfer, then stablecoin address | Stablecoin deposit QR |
+| Stablecoin | EVER deposit QR | Wallet transfer, then EVER address |
+| Both | Wallet transfer | Wallet transfer |
+
+The payout prompt accepts a raw address typed, pasted or decoded on the device
+from a camera frame or image. The user must review and confirm it. The wallet
+menu also offers **QR** on an unconnected network. This sets a payout address
+for the page and displays its network-only code. A connected wallet takes
+precedence. These addresses grant no signing or account privileges.
+The local wallet icons are from [Meteor](https://meteorwallet.app/logo512.png)
+and [Tonkeeper](https://cdn.prod.website-files.com/614c99cf4f23700c8aa3752a/67894a5b18626943c462eaef_Tonkeeper.png).
+
+1. If there is no session, `POST /api/otc/session/guest` returns a new bearer
+   token scoped to an independent random actor. Keep the tab open to manage
+   guest orders. The browser keeps the token in session storage. Reloading
+   restores the private order without sending funds again.
+2. Include `qr` alongside `offer` and `target_id` in the funding request.
+   Use `qr.deposit=true` for an external deposit and `false` for a wallet
+   payment with a missing destination. Set `qr.ever_address` and
+   `offer.usdt_address` to the corresponding known addresses or empty strings
+   for missing legs. A connected payer must be specified. An external transfer
+   always uses `payment_walletconnect=false`.
+3. For TON and NEAR, save the sender via
+   `POST /api/otc/offers/funding/{id}/address` with `network` and `address`
+   and submit the transaction reference to the attempt's `submit_path`.
+   On Everscale, EVM and Solana, observers locate the transfer at the reserved
+   address and bind the sender only after validating chain evidence.
+4. If `destination_pending` is true, post the payout address to the same
+   address endpoint. Only the owner can fill a missing address. Retrying
+   the same value while pending is safe. Replacements are rejected.
+   Both addresses enter the existing advisory FlowAML checks. The public
+   order and its AML scores have the usual format.
+5. Confirming a transfer in the UI only advances the form. Chain finality
+   and a complete destination are required for publication and matching.
+   A confirmed deposit without a destination stays private and is refunded
+   on expiry.
+
+### Funding with verified wallets
+
 1. With an OTC session, send `POST /api/otc/offers/funding` with an
    `Idempotency-Key`. Put the offer fields described below in `offer` and
    supply `target_id` only for an explicitly selected order. A verified EVER
