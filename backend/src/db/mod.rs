@@ -131,6 +131,10 @@ pub async fn apply_schema(pool: &DbPool) -> Result<()> {
         .await
         .context("apply OTC offer funding migration")?;
     client
+        .batch_execute(include_str!("../../migrations/otc_temp_pool.sql"))
+        .await
+        .context("apply OTC wallet activation queue migration")?;
+    client
         .batch_execute(include_str!("../../migrations/otc_p2p_unique_evidence.sql"))
         .await
         .context("protect OTC evidence against duplicate settlement")?;

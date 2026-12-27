@@ -156,7 +156,12 @@ fn core(evidence: &Evidence) -> Value {
 }
 
 impl Service {
-    async fn solana_read(&self, endpoint: &str, method: &str, params: Value) -> Result<Value> {
+    pub(crate) async fn solana_read(
+        &self,
+        endpoint: &str,
+        method: &str,
+        params: Value,
+    ) -> Result<Value> {
         let body: Value = self
             .http
             .post(endpoint)

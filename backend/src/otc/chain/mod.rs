@@ -412,6 +412,9 @@ impl Service {
         )?;
         let priority = self.evm_max_priority_fee(net).await?;
         let cap = fee_cap(self.evm_base_fee(net).await?, priority)?;
+        if balance <= 21_000u128.saturating_mul(cap) {
+            return Ok(None);
+        }
         let gas = self.evm_estimate_gas(net, &from, treasury, &[], 1).await?;
         let value = balance.saturating_sub(gas.saturating_mul(cap));
         if value == 0 {
