@@ -280,7 +280,7 @@ fn components() -> Value {
             "JsonResponse": { "type": "object", "additionalProperties": true },
             "OtcAmlScore": {
                 "type":"integer", "minimum":0, "maximum":10, "default":0,
-                "description":"0 awaiting assessment, 1–3 Danger, 4–7 Mistrust, 8–10 Safe. Higher scores indicate lower risk. Informational only."
+                "description":"0 awaiting assessment, 1–3 Danger, 4–7 Mistrust, 8–10 Safe. Higher scores indicate lower estimated risk. AML data is indicative and may be inaccurate."
             },
             "OtcWalletCustodyPreference": {
                 "type": "object",
@@ -395,6 +395,11 @@ fn components() -> Value {
                 "qr_funding": {"type":"boolean","description":"Single-use order deposits and address entry are available without a wallet login."},
                 "funding_available": {"type":"boolean","description":"The P2P service and temporary wallets are enabled."},
                 "funding_networks": {"type":"array","items":{"type":"string"}},
+                "wallet_login_available": {"type":"boolean"},
+                "wallet_login_chains": {
+                    "type":"array","items":{"type":"string"},
+                    "description":"When sign-in is available, a fresh proof from any one linked wallet on these networks restores the account."
+                },
                 "wallet_proof_chains": {
                     "type": "array",
                     "items": { "type": "string" },
@@ -633,7 +638,7 @@ fn otc_wallet_proof_schemas() -> Vec<(String, Value)> {
                 "required": ["id", "message", "expires_at"],
                 "properties": {
                     "id": { "type": "string", "format": "uuid" },
-                    "message": { "type": "string", "description": "Origin- and account-bound, one-use challenge. Signing authorizes no transfer." },
+                    "message": { "type": "string", "description": "One-use challenge bound to the origin, chain and wallet. A linking challenge also names the account. Signing authorizes no transfer." },
                     "expires_at": { "type": "string", "format": "date-time" },
                     "everscale_data": { "type": "string", "description": "Base64-encoded challenge for the EVER Wallet signing method." },
                     "withSignatureId": { "type": "boolean" },
@@ -1425,7 +1430,7 @@ const OPERATIONS: &[Operation] = &[
         "/api/otc/offers/funding/{id}",
         "get",
         "Check an order deposit",
-        "Only the funding session owner can retrieve the deposit, settlement or refund status.",
+        "The funding owner can read deposit, settlement and refund status. For a verified guest deposit the account linked to its sending wallet can also read this order.",
         "OTC",
         false,
         true,
@@ -1470,10 +1475,10 @@ const OPERATIONS: &[Operation] = &[
         "/api/otc/offers/{id}/cancel",
         "post",
         "Cancel an open order",
-        "The owner can cancel an unmatched offer. For a funded order this queues a refund to its payer.",
+        "The owner or the account linked to a verified guest deposit sender can cancel that open order once. Refunds always go to the original payer.",
         "OTC",
         true,
-        false,
+        true,
     ),
     (
         "/api/otc/offers",
@@ -1488,7 +1493,7 @@ const OPERATIONS: &[Operation] = &[
         "/api/otc/offers/mine",
         "get",
         "List the current account's offers",
-        "Includes the same advisory wallet scores as the public order book.",
+        "Lists open and historical offers owned by this account, including individual guest orders recovered by the verified deposit sender on the same network. Payout addresses confer no access.",
         "OTC",
         false,
         true,
@@ -1593,6 +1598,24 @@ const OPERATIONS: &[Operation] = &[
         true,
     ),
     (
+        "/api/otc/session/challenge",
+        "post",
+        "Request an OTC wallet sign-in challenge",
+        "Choose a network from wallet_login_chains. This one-use challenge expires in five minutes.",
+        "OTC",
+        true,
+        false,
+    ),
+    (
+        "/api/otc/session/proof",
+        "post",
+        "Sign in to OTC with one wallet",
+        "A valid proof restores the account linked to this network and address or creates one for a new wallet. Use /wallet/proof within that session to link additional wallets.",
+        "OTC",
+        true,
+        false,
+    ),
+    (
         "/api/otc/session/guest",
         "post",
         "Create a guest order session",
@@ -1600,6 +1623,15 @@ const OPERATIONS: &[Operation] = &[
         "OTC",
         false,
         false,
+    ),
+    (
+        "/api/otc/session/revoke",
+        "post",
+        "Sign out of OTC",
+        "Revoke the current bearer token, including a guest token. Existing orders and verified wallet bindings are retained.",
+        "OTC",
+        false,
+        true,
     ),
     (
         "/api/otc/session",
@@ -2401,10 +2433,14 @@ fn request_schema(path: &str, method: &str) -> Value {
         return json!({"type":"object","additionalProperties":false,"required":["asset_id","address"],
             "properties":{"asset_id":{"type":"string"},"address":{"type":"string","maxLength":256}}});
     }
-    if path == "/api/otc/wallet/challenge" && method == "post" {
+    if matches!(
+        path,
+        "/api/otc/wallet/challenge" | "/api/otc/session/challenge"
+    ) && method == "post"
+    {
         return schema_ref("OtcWalletChallengeRequest");
     }
-    if path == "/api/otc/wallet/proof" && method == "post" {
+    if matches!(path, "/api/otc/wallet/proof" | "/api/otc/session/proof") && method == "post" {
         return schema_ref("OtcWalletProofRequest");
     }
     if path == "/api/otc/wallet/qr" && method == "post" {
@@ -2506,7 +2542,9 @@ fn response_schema(path: &str, method: &str) -> Value {
             }
         }),
         ("/api/otc/config", "get") => schema_ref("OtcConfig"),
-        ("/api/otc/wallet/challenge", "post") => schema_ref("OtcWalletChallenge"),
+        ("/api/otc/wallet/challenge" | "/api/otc/session/challenge", "post") => {
+            schema_ref("OtcWalletChallenge")
+        }
         ("/api/otc/wallet/proof", "post") => schema_ref("OtcWalletProof"),
         ("/api/otc/wallet/qr", "post") => json!({"oneOf":[
             {"type":"object","required":["reader","writer"],"properties":{"reader":{"type":"string","format":"uuid"},"writer":{"type":"string","format":"uuid"}}},
@@ -2517,10 +2555,17 @@ fn response_schema(path: &str, method: &str) -> Value {
             "type":"object", "required":["network","address","aml_score"],
             "properties":{"network":{"type":"string"},"address":{"type":"string"},"aml_score":schema_ref("OtcAmlScore")}
         }),
-        ("/api/otc/session", "get") | ("/api/otc/session/guest", "post") => json!({
-            "type":"object","properties":{"guest":{"type":"boolean","default":false},"token":{"type":"string"},"actor":{"type":"string"},"expires_at":{"type":"string","format":"date-time"},"wallets":{"type":"array","items":{
+        ("/api/otc/session/revoke", "post") => json!({
+            "type":"object","required":["revoked"],"properties":{"revoked":{"type":"boolean"}}
+        }),
+        ("/api/otc/session", "get")
+        | ("/api/otc/session/guest" | "/api/otc/session/proof", "post") => json!({
+            "type":"object","properties":{"guest":{"type":"boolean","default":false},"token":{"type":"string"},"actor":{"type":"string"},"expires_at":{"type":"string","format":"date-time"},
+            "login_wallets":{"type":"array","description":"Permanent login identities. Only wallets with a current proof are included in wallets for transfers.","items":{"type":"object","required":["chain","address"],"properties":{"chain":{"type":"string"},"address":{"type":"string"}}}},
+            "signing_wallet":{"type":["object","null"],"properties":{"chain":{"type":"string"},"address":{"type":"string"}}},
+            "wallets":{"type":"array","items":{
                 "type":"object","required":["chain","address","aml_score"],
-                "properties":{"chain":{"type":"string"},"address":{"type":"string"},"aml_score":schema_ref("OtcAmlScore")}
+                "properties":{"chain":{"type":"string"},"address":{"type":"string"},"avatar":{"type":"string"},"aml_score":schema_ref("OtcAmlScore")}
             }}}
         }),
         ("/api/otc/offers" | "/api/otc/offers/mine", "get") => json!({
@@ -2897,6 +2942,11 @@ mod tests {
         let document = api_document(true);
         let challenge = &document["paths"]["/api/otc/wallet/challenge"]["post"];
         let proof = &document["paths"]["/api/otc/wallet/proof"]["post"];
+        for (path, linked) in [("challenge", challenge), ("proof", proof)] {
+            let login = &document["paths"][format!("/api/otc/session/{path}")]["post"];
+            assert!(login["security"].is_null());
+            assert_eq!(login["requestBody"], linked["requestBody"]);
+        }
         let path = &document["paths"]["/api/otc/wallet/custody"];
         let get = &path["get"];
         let put = &path["put"];

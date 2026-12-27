@@ -9,7 +9,8 @@ import { writable } from "svelte/store";
 import { identiconDataUri } from "$lib/otc/identicon";
 import { setAvatar, type Session, type VerifiedWallet } from "$lib/otc/service";
 
-export const OTC_SESSION_KEY = "pay3flow.otc.session.v1";
+import { OTC_SESSION_KEY, hasSessionWallet, readOtcSession } from "$lib/otc/session";
+export { readOtcSession };
 const HISTORY_PREFIX = "pay3flow.avatar.history.v1:";
 const MAX_VARIANTS = 20;
 
@@ -66,19 +67,6 @@ export const AVATAR_PALETTES: AvatarPalette[] = [
   { id: "gray", color: "#77837a", en: "Gray", ru: "Серый", hy: "Մոխրագույն" },
   { id: "brown", color: "#9a6a45", en: "Brown", ru: "Коричневый", hy: "Շագանակագույն" },
 ];
-
-export function readOtcSession(): Session | null {
-  if (typeof window === "undefined") return null;
-  try {
-    const raw = sessionStorage.getItem(OTC_SESSION_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<Session>;
-    if (typeof parsed?.token !== "string" || !parsed.token || !Array.isArray(parsed.wallets)) return null;
-    return parsed as Session;
-  } catch {
-    return null;
-  }
-}
 
 export function primaryOtcWallet(session = readOtcSession()): VerifiedWallet | null {
   if (!session?.wallets?.length) return null;
@@ -138,12 +126,12 @@ export function loadCurrentAvatar(identity: string): string {
 export function resolveAvatarTarget(anonymousId: string): AvatarTarget {
   const session = readOtcSession();
   const wallet = primaryOtcWallet(session);
-  if (session && wallet) {
+  if (session && wallet && hasSessionWallet(session)) {
     const fallback = identiconDataUri(wallet.address);
     return {
       identity: wallet.address,
       fallback,
-      avatar: loadCurrentAvatar(wallet.address) || wallet.avatar || fallback,
+      avatar: wallet.avatar || loadCurrentAvatar(wallet.address) || fallback,
       token: session.token,
       verified: true,
       wallet,
@@ -191,7 +179,7 @@ export async function syncAvatarSelection(token: string, avatar: string): Promis
   if (!token) return false;
   const result = await setAvatar(token, avatar);
   const session = readOtcSession();
-  if (session) {
+  if (session?.token === token) {
     try {
       session.wallets = session.wallets.map(wallet => ({ ...wallet, avatar }));
       sessionStorage.setItem(OTC_SESSION_KEY, JSON.stringify(session));

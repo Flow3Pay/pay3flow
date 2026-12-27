@@ -71,10 +71,22 @@ pub(crate) fn identicon_svg(address: &str) -> String {
     )
 }
 
-/// Persist the avatar for a proven wallet. Re-proving refreshes the public key
-/// but never changes the image because the image is keyed by the address.
+/// A wallet linked after the user visited the studio should inherit their
+/// chosen picture. Historical accounts can have a mix of defaults and edits.
+pub(super) fn custom_avatar(
+    avatars: &std::collections::HashMap<(String, String), String>,
+) -> Option<&String> {
+    avatars
+        .iter()
+        .filter(|((_, address), avatar)| **avatar != identicon(address))
+        .min_by_key(|(key, _)| *key)
+        .map(|(_, avatar)| avatar)
+}
+
+/// Re-proving refreshes the public key without resetting an existing image.
 pub(crate) async fn record(
     client: &impl GenericClient,
+    actor: &str,
     chain: &str,
     address: &str,
     public_key: Option<&str>,
@@ -86,7 +98,10 @@ pub(crate) async fn record(
             .unwrap_or(key.trim())
             .to_ascii_lowercase()
     });
-    let avatar = identicon(address);
+    let avatars = repo::avatar::actor_avatars(client, actor).await?;
+    let avatar = custom_avatar(&avatars)
+        .cloned()
+        .unwrap_or_else(|| identicon(address));
     repo::avatar::record_avatar(client, chain, address, &public_key, &avatar).await?;
     Ok(())
 }

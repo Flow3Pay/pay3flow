@@ -49,11 +49,11 @@ interface Instructions {
   } | null;
   slippage_bps?: number;
 }
-export interface Config { qr_funding?: boolean; background_offers?: boolean; funding_available?: boolean; funding_networks?: string[]; public_offers_available?: boolean; public_offer_directions?: Direction[]; everscale_multisig_available?: boolean; p2p_available?: boolean; ethereum_chain_id?: number; usdt_contract?: string; usdc_contract?: string; usdt_network?: string; p2p_ethereum_chain_id?: number; p2p_usdt_contract?: string; p2p_usdc_contract?: string; p2p_usdt_network?: string; p2p_fee?: { rate?: string; payer?: string; currency?: string; connection_fee_units?: string; connection_fee?: string }; escrow?: import("./escrow").EscrowPolicy | null; enabled: boolean; wallet_login_available?: boolean; wallet_login_chains?: ("ethereum" | "everscale")[]; wallet_proof_chains?: string[]; wallet_custody_chains?: string[]; wallet_verification_days?: number; available: boolean; demo: boolean; desk: string; desk_name: string; ever_resource: string; usdt_resource: string; counterparty_risk: string; support_owner: string }
-export type LoginChain = "ethereum" | "everscale";
+export interface Config { qr_funding?: boolean; background_offers?: boolean; funding_available?: boolean; funding_networks?: string[]; public_offers_available?: boolean; public_offer_directions?: Direction[]; everscale_multisig_available?: boolean; p2p_available?: boolean; ethereum_chain_id?: number; usdt_contract?: string; usdc_contract?: string; usdt_network?: string; p2p_ethereum_chain_id?: number; p2p_usdt_contract?: string; p2p_usdc_contract?: string; p2p_usdt_network?: string; p2p_fee?: { rate?: string; payer?: string; currency?: string; connection_fee_units?: string; connection_fee?: string }; escrow?: import("./escrow").EscrowPolicy | null; enabled: boolean; wallet_login_available?: boolean; wallet_login_chains?: string[]; wallet_proof_chains?: string[]; wallet_custody_chains?: string[]; wallet_verification_days?: number; available: boolean; demo: boolean; desk: string; desk_name: string; ever_resource: string; usdt_resource: string; counterparty_risk: string; support_owner: string }
+export interface LoginWallet { chain: string; address: string }
 export interface VerifiedWallet { aml_score?: number; chain: string; address: string; verified_at: string; avatar?: string }
 export interface WalletCustodyPreference { network: string; address: string; custodial: boolean; created_at: string | null; updated_at: string | null }
-export interface Session { guest?: boolean; token: string; actor: string; desk: boolean; expires_at: string; signing_wallet: { chain: LoginChain; address: string } | null; wallets: VerifiedWallet[] }
+export interface Session { guest?: boolean; token: string; actor: string; desk: boolean; expires_at: string; signing_wallet: LoginWallet | null; login_wallets?: LoginWallet[]; wallets: VerifiedWallet[] }
 let evmNetwork = evmNetworkFor(1);
 let p2pNetwork = evmNetworkFor(1);
 export function otcEvmNetwork() { return evmNetwork; }
@@ -288,7 +288,7 @@ export async function walletProof(wallet: Awaited<ReturnType<typeof connectWalle
   } else throw new Error("Unsupported wallet.");
   return { challenge_id: challenge.id, signature, public_key, proof };
 }
-export async function signInWallet(chain: LoginChain, progress: (message: string) => void = () => {}, connectorId?: string) {
+export async function signInWallet(chain: string, progress: (message: string) => void = () => {}, connectorId?: string) {
   progress("Connecting wallet…");
   const wallet = await connectWallet(walletNetwork(chain), connectorId);
   const challenge = await request<WalletChallenge>("/session/challenge", "", { chain, address: wallet.address });
@@ -297,7 +297,7 @@ export async function signInWallet(chain: LoginChain, progress: (message: string
   progress("Signing in…");
   return request<Session>("/session/proof", "", proof);
 }
-export async function bindWallet(token: string, chain: LoginChain, progress: (message: string) => void = () => {}) {
+export async function bindWallet(token: string, chain: string, progress: (message: string) => void = () => {}) {
   progress("Connecting wallet…");
   const wallet = await connectWallet(walletNetwork(chain));
   const challenge = await request<WalletChallenge>("/wallet/challenge", token, { chain, address: wallet.address });

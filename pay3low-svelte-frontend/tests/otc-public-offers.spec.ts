@@ -15,8 +15,8 @@ async function setup(page: Page, options: { funding?: FundingFixture; signedIn?:
   const funding = options.funding;
   const account = funding?.buyer ? "buyer" : "seller";
   const owner = funding?.buyer ? `0:${"f".repeat(64)}` : ever;
-  const session = { token: `${account}-token`, actor: `https://relay.example/actors/${account}`, desk: false, expires_at: "2099-01-01T00:00:00Z", signing_wallet: { chain: "everscale", address: owner }, wallets: [{ chain: "everscale", address: owner, verified_at: new Date().toISOString() }] };
-  if (options.verifiedEthereum) session.wallets.push({chain:"ethereum",address:eth,verified_at:new Date().toISOString()});
+  const session = { token: `${account}-token`, actor: `https://relay.example/actors/${account}`, desk: false, expires_at: "2099-01-01T00:00:00Z", signing_wallet: { chain: "everscale", address: owner }, wallets: [{ chain: "everscale", address: owner, avatar: "/icons/assets/ever.svg", verified_at: new Date().toISOString() }] };
+  if (options.verifiedEthereum) session.wallets.push({chain:"ethereum",address:eth,avatar:"/icons/assets/ever.svg",verified_at:new Date().toISOString()});
   const guest = { ...session, token: "guest-token", actor: "guest:fixture", guest: true, signing_wallet: null, wallets: [] };
   const calls: { path: string; method: string; body: any; key: string | undefined }[] = [];
   const offers = funding?.book ?? [...(options.initialOffers ?? [])];
@@ -33,6 +33,7 @@ async function setup(page: Page, options: { funding?: FundingFixture; signedIn?:
     if (signedIn && !sessionStorage.getItem("public-offer-fixture-initialized")) {
       sessionStorage.setItem("pay3flow.otc.session.v1", JSON.stringify(session));
       sessionStorage.setItem("public-offer-fixture-initialized", "1");
+      localStorage.setItem("pay3flow.wallet-families", '["everscale"]');
     }
     const browser = window as any;
     if (funded) localStorage.setItem("pay3flow.evm-connector", "pay3flow-injected");
@@ -44,6 +45,7 @@ async function setup(page: Page, options: { funding?: FundingFixture; signedIn?:
         if (funded && method === "eth_sendTransaction") await browser.walletConfirmation;
         if (funded && method === "eth_sendTransaction") return "0x" + "9".repeat(64);
         if (["eth_accounts", "eth_requestAccounts"].includes(method)) return [address];
+        if (method === "personal_sign") return "0x" + "a".repeat(130);
         if (method === "eth_chainId") return "0x1";
         if (method === "wallet_requestPermissions") return [{ parentCapability: "eth_accounts" }];
         throw new Error(`Unexpected Ethereum action ${method}`);
@@ -62,7 +64,8 @@ async function setup(page: Page, options: { funding?: FundingFixture; signedIn?:
         }
       });
     }
-    let permissions: any = {};
+    let permissions: any = JSON.parse(localStorage.getItem("pay3flow.wallet-families") || "[]").includes("everscale")
+      ? { accountInteraction: { address: ever, publicKey: "a".repeat(64) } } : {};
     browser.__ever = {
       request: async ({ method }: { method: string }) => {
         browser.everCalls.push(method);
@@ -104,7 +107,13 @@ async function setup(page: Page, options: { funding?: FundingFixture; signedIn?:
     }
     else if (path === "/config") response = { qr_funding: funding?.qr, funding_networks: funding?.qr ? ["ethereum", "solana", "near", "ton"] : undefined, background_offers: !!funding, funding_available: !!funding, enabled: false, available: false, public_offers_available: true, public_offer_directions: ["buy","sell"], p2p_available: !!options.deals, p2p_fee: { connection_fee_units: "500000" }, wallet_login_available: true, wallet_login_chains: ["everscale", "ethereum"], demo: false, desk: "", desk_name: "", ever_resource: "", usdt_resource: "" };
     else if (path === "/wallet/aml") response = { ...body, aml_score: 9 };
-    else if (path === "/session/challenge") response = { id: "challenge", message: "Sign in only; no transfer", everscale_data: btoa("sign-in") };
+    else if (path === "/session/challenge") {
+      if (body.chain === "ethereum") {
+        session.signing_wallet = {chain: body.chain, address: body.address};
+        session.wallets = [{ ...session.signing_wallet, avatar:"/icons/assets/ever.svg", verified_at: new Date().toISOString() }];
+      }
+      response = { id: "challenge", message: "Sign in only; no transfer", everscale_data: btoa("sign-in") };
+    }
     else if (path === "/p2p/assets") response = { assets: [], destination_assets: options.destinationAssets || [], buy_destination_assets: options.destinationAssets || [], min_stablecoin_amount: options.minStablecoinAmount ?? "0.000001" };
     else if (path === "/session/guest" || (path === "/session" && req.headers().authorization === "Bearer guest-token")) response = guest;
     else if (path === "/session/proof" || path === "/session") response = session;
@@ -1215,6 +1224,25 @@ test("My orders opens the buyer's funded mirror without a live deal or another t
   await expect(page.getByTestId("otc-send-deposit")).toHaveCount(0);
 });
 
+test("TON and Everscale AML badges use distinct native addresses and individual scores", async ({ page, isMobile }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await setup(page, { initialOffers: [{
+    id: "ton-bid", seller_ever: ever, state: "open", expires_at: "2099-01-01T00:00:00Z",
+    terms: { direction: "buy", ever_amount: "10", usdt_amount: "1", stablecoin_network: "ton",
+      usdt_address: "0:b83d6c42b9c83e8ec0c80fa8c7aef6841502f4098f4ddcdab88e92d20576a7a2" },
+    ever_aml_score: 4, stablecoin_aml_score: 9,
+  }] });
+  const badges = page.getByTestId("otc-public-offer").locator(".aml");
+  await expect(badges.first()).toHaveAccessibleName(new RegExp(`Everscale · ${ever} · AML 4/10`));
+  const ton = badges.nth(1);
+  await ton.scrollIntoViewIfNeeded();
+  if (isMobile) await ton.tap();
+  else await ton.hover();
+  const tooltip = page.getByRole("tooltip");
+  await expect(tooltip).toContainText("TON · UQC4PWxCucg-jsDID6jHrvaEFQL0CY9N3Nq4jpLSBXanotqc · AML 9/10");
+  await expect(tooltip).toContainText("AML data is indicative and may be inaccurate.");
+});
+
 test("AML shows two wallet assessments without blocking the order or connection", async ({ page, isMobile }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await setup(page, { initialOffers: [{
@@ -1239,6 +1267,7 @@ test("AML shows two wallet assessments without blocking the order or connection"
     await expect(tooltip).toContainText(name);
     await expect(tooltip).toContainText(score);
     await expect(tooltip).toContainText("Higher scores indicate a safer wallet.");
+    await expect(tooltip).toContainText("AML data is indicative and may be inaccurate.");
     await expect(tooltip.locator("img")).toHaveAttribute("src", "/icons/assets/" + icon);
   }
   if (isMobile) {
@@ -1452,6 +1481,10 @@ for (const buy of [false, true]) {
       await qrAmounts(page);
       await page.getByTestId("otc-publish-offer").click();
       const dialog = page.getByTestId("otc-qr");
+      if (connected === "stable") {
+        await expect.poll(() => calls.filter(call => call.path === "/session/proof")).toHaveLength(1);
+        expect(calls.some(call => call.path === "/session/guest")).toBe(false);
+      }
       const direct = connected === "both" || connected === (buy ? "stable" : "ever");
       if (direct) {
         await expect.poll(() => calls.filter(call => call.path.endsWith("/reference")).length).toBe(1);
@@ -1604,12 +1637,15 @@ test("scanning the displayed QR on a phone fills the payout field and still requ
 
 test("QR deposit does not try to reconnect previously verified wallets", async ({ page }) => {
   await setup(page, { funding: { qr: true, book: [] }, signedIn: true, verifiedEthereum: true });
-  await setConnectedWallet(page, "evm", "");
+  // Keep the account connected through Ethereum while the EVER provider is absent.
+  await setConnectedWallet(page, "evm", eth);
+  await setConnectedWallet(page, "everscale", "");
   await qrAmounts(page);
   await page.getByTestId("otc-publish-offer").click();
   await expect(page.getByTestId("address-qr")).toBeVisible();
   await page.getByText("I’ve sent the transfer").click();
-  await expect(page.getByTestId("otc-qr").getByRole("textbox")).toBeVisible();
+  await expect(page.getByTestId("otc-qr")).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).everCalls)).not.toContain("requestPermissions");
 });
 
 for (const network of ["ton", "near"]) {
@@ -1640,3 +1676,132 @@ for (const network of ["ton", "near"]) {
       .toEqual([{ network, address }, { reference }]);
   });
 }
+
+test("My orders mirrors the public book sides with only my offers and keeps cancellation history", async ({ page, isMobile }) => {
+  if (!isMobile) await page.setViewportSize({width: 1800, height: 920});
+  const book: PublicOffer[] = (["sell", "buy", "sell"] as const).map((direction, i) => ({
+    id: ["ask", "bid", "foreign"][i], seller_ever: i === 2 ? "0:" + "f".repeat(64) : ever,
+    state: "open", created_at: "2026-12-26T15:38:00Z", expires_at: "2099-01-01T00:00:00Z",
+    terms: { direction, stablecoin: "USDT", ever_amount: "10000", usdt_amount: String(15-i), usdt_address: eth },
+  }));
+  await setup(page, { signedIn: true, funding: { book, qr: true } });
+  await page.locator("#otc-orders-tab").click();
+  await expect(page.getByTestId("otc-order-row")).toHaveCount(2);
+  const sides = page.locator(".tradeTables section");
+  await expect(sides.first()).toHaveAccessibleName("Buy EVER");
+  await expect(sides.last()).toHaveAccessibleName("Sell EVER");
+  await expect(sides.last().getByRole("button", {name:/Buy .*bid/})).toBeVisible();
+  await sides.first().getByRole("button", {name:/Sell .*ask/}).click();
+  await page.getByRole("button", {name:"Cancel offer", exact:true}).click();
+  await expect(page.getByTestId("otc-order-row")).toHaveCount(1);
+  await page.reload();
+  await page.locator("#otc-history-tab").click();
+  await expect(page.getByTestId("otc-order-row")).toContainText("Cancelled");
+});
+
+const restoredOffer: PublicOffer = {
+  id: "saved-ask", seller_ever: ever, state: "open", expires_at: "2099-01-01T00:00:00Z",
+  terms: { direction: "sell", ever_amount: "10000", usdt_amount: "15", usdt_address: eth },
+};
+
+for (const reason of ["disconnect", "account change", "cleared storage"] as const) {
+  test(`private orders and the server avatar follow the wallet after ${reason}`, async ({ page }) => {
+    await page.addInitScript(address => {
+      localStorage.setItem("pay3flow.avatar.history.v1:" + address, JSON.stringify({
+        index: 0, variants: [{ avatar: "data:image/svg+xml,stale", seed: "old", color: null, created_at: 1 }],
+      }));
+    }, ever);
+    const { calls } = await setup(page, { signedIn: true, initialOffers: [structuredClone(restoredOffer)] });
+    const picker = page.locator("#wallet-connections");
+    const toggle = page.locator(".walletMenu .walletToggle");
+    const row = page.getByTestId("otc-order-row");
+    const avatar = page.locator(".walletMenu .walletAvatar");
+    await page.locator("#otc-orders-tab").click();
+    await expect(row).toHaveCount(1);
+    await expect(avatar).toHaveAttribute("src", "/icons/assets/ever.svg");
+    if (reason === "disconnect") {
+      await toggle.click();
+      await picker.getByRole("button", { name: "Disconnect Everscale wallet" }).click();
+    } else if (reason === "account change") {
+      await setConnectedWallet(page, "everscale", "0:" + "f".repeat(64));
+    } else {
+      await page.evaluate(() => localStorage.clear());
+      const prior = calls.filter(c => c.path === "/offers/mine").length;
+      await page.reload();
+      await page.locator("#otc-orders-tab").click();
+      await expect(page.getByTestId("otc-workspace")).toHaveAttribute("data-state", "connected");
+      expect(calls.filter(c => c.path === "/offers/mine")).toHaveLength(prior);
+    }
+    await expect.poll(() => calls.filter(c => c.path === "/session/revoke")).toHaveLength(1);
+    await expect(row).toHaveCount(0);
+    await expect(avatar).not.toHaveAttribute("src", "/icons/assets/ever.svg");
+    expect(await page.evaluate(() => sessionStorage.getItem("pay3flow.otc.session.v1"))).toBeNull();
+    if (!await picker.isVisible()) await toggle.click();
+    await picker.getByRole("button", {name:"Connect Everscale wallet", exact:true}).click();
+    await expect(avatar).toHaveAttribute("src", "/icons/assets/ever.svg");
+    await picker.locator(".closeButton").click();
+    await expect(row).toHaveCount(1);
+    expect(calls.filter(c => c.path === "/session/proof")).toHaveLength(1);
+    await row.getByRole("button").click();
+    await page.getByRole("button", {name:"Cancel offer", exact:true}).click();
+    await expect(row).toHaveCount(0);
+    expect(calls.filter(c => c.path.endsWith("/cancel"))).toHaveLength(1);
+  });
+}
+
+test("a restored QR guest can explicitly sign out without any provider", async ({ page }) => {
+  await page.addInitScript(() => sessionStorage.setItem("pay3flow.otc.session.v1", JSON.stringify({
+    token:"guest-token", actor:"guest:fixture", guest:true, signing_wallet:null, wallets:[],
+  })));
+  const {calls} = await setup(page, {funding:{qr:true, book:[structuredClone(restoredOffer)]}});
+  await page.locator("#otc-orders-tab").click();
+  await expect(page.getByTestId("otc-order-row")).toHaveCount(1);
+  await page.getByRole("button", {name:"Manage session"}).click();
+  const picker = page.locator("#wallet-connections");
+  await expect(picker.getByText(/Guest session/)).toBeVisible();
+  await picker.getByRole("button", {name:"Sign out of OTC"}).click();
+  await expect(page.getByTestId("otc-order-row")).toHaveCount(0);
+  await expect.poll(() => calls.filter(c => c.path === "/session/revoke")).toHaveLength(1);
+  expect(await page.evaluate(() => sessionStorage.getItem("pay3flow.otc.session.v1"))).toBeNull();
+});
+
+test("clearing tab storage ends the active session even if a wallet is still connected", async ({ page }) => {
+  const { calls } = await setup(page, { signedIn: true, initialOffers: [structuredClone(restoredOffer)] });
+  await page.locator("#otc-orders-tab").click();
+  await expect(page.getByTestId("otc-order-row")).toHaveCount(1);
+  await page.evaluate(() => {
+    sessionStorage.clear();
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(page.getByTestId("otc-order-row")).toHaveCount(0);
+  await expect.poll(() => calls.filter(c => c.path === "/session/revoke")).toHaveLength(1);
+  await expect(page.getByRole("button", { name: "Sign in with your wallet" })).toHaveCount(0);
+  await page.locator(".walletMenu .walletToggle").click();
+  await expect(page.locator("#wallet-connections")).toBeVisible();
+});
+
+test("a temporary outage during restore retries the saved login without creating a guest", async ({ page }) => {
+  const { calls } = await setup(page, { signedIn: true, initialOffers: [structuredClone(restoredOffer)] });
+  await page.locator("#otc-orders-tab").click();
+  await expect(page.getByTestId("otc-order-row")).toHaveCount(1);
+  await page.route("**/api/otc/session", route => route.fulfill({status:503, json:{error:"Offline"}}), {times:1});
+  await page.reload();
+  await page.locator("#otc-orders-tab").click();
+  await expect(page.getByTestId("otc-error")).toContainText("Offline");
+  await expect(page.getByTestId("otc-order-row")).toHaveCount(1, {timeout:10000});
+  await expect(page.getByTestId("otc-error")).toHaveCount(0);
+  expect(calls.some(c => ["/session/guest", "/session/proof", "/session/revoke"].includes(c.path))).toBe(false);
+});
+
+test("orders can be viewed and cancelled while new publication is paused", async ({ page }) => {
+  await setup(page, { signedIn: true, initialOffers: [structuredClone(restoredOffer)] });
+  await page.route("**/api/otc/config", route => route.fulfill({json:{
+    public_offers_available:false, wallet_login_available:true, enabled:false, available:false,
+  }}));
+  await page.reload();
+  await page.locator("#otc-orders-tab").click();
+  await page.getByTestId("otc-order-row").getByRole("button").click();
+  await page.getByRole("button", {name:"Cancel offer", exact:true}).click();
+  await page.locator("#otc-history-tab").click();
+  await expect(page.getByTestId("otc-order-row")).toContainText("Cancelled");
+});

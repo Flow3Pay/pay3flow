@@ -8,6 +8,7 @@
   import { assetIcon } from "$lib/icons";
   import { sameWalletAddress } from "$lib/wallet-amount";
   import { wallets, connectWallet, disconnectFamily, restoreWallets } from "$lib/wallet-session";
+  import { watchSessionWallets } from "$lib/otc/session";
   import { avatarRevision, resolveAvatarTarget, type AvatarTarget } from "$lib/avatar-profile";
   import { getAnonymousUserId } from "$lib/anonymous-user";
   import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, preferredWalletConnector, restoreWallet, usesAppKitEvm, WALLETCONNECT_EVM_CONNECTOR_ID, walletFamily, type WalletFamily } from "$lib/wallet-execution";
@@ -18,6 +19,7 @@
   import { networkLabel } from "$lib/otc/network";
   import PickerOptionCard from "./PickerOptionCard.svelte";
   import AvatarStudio from "./AvatarStudio.svelte";
+  import { displayWalletAddress } from "$lib/wallet-address";
   import WalletAml from "./WalletAml.svelte";
   import { amlBand } from "$lib/otc/aml";
   import Toggle from "./Toggle.svelte";
@@ -110,7 +112,7 @@
   let dragStartY = 0;
   let dragDistance = 0;
   $: count = $venueWalletMenu?.count ?? Object.keys($wallets).length;
-  $: if (anonymousUserId) { $avatarRevision; avatarTarget = resolveAvatarTarget(anonymousUserId); }
+  $: { $avatarRevision; $wallets; avatarTarget = resolveAvatarTarget(anonymousUserId); }
   $: avatar = avatarTarget?.avatar ?? "";
   $: terms = query.normalize("NFKC").toLowerCase().trim().split(/\s+/).filter(Boolean);
   $: requestedChoices = $walletConnectionRequest
@@ -136,7 +138,7 @@
   $: copy = (key: string, params: Record<string, string | number> = {}) => t(key, params, $locale);
   onMount(() => {
     anonymousUserId = getAnonymousUserId() ?? "";
-    const refreshAvatar = () => { if (anonymousUserId) avatarTarget = resolveAvatarTarget(anonymousUserId); };
+    const refreshAvatar = () => { avatarTarget = resolveAvatarTarget(anonymousUserId); };
     const refreshStoredAvatar = (event: StorageEvent) => {
       if (!event.key || event.key.startsWith("pay3flow.avatar.history.v1:") || event.key === "pay3flow.otc.session.v1") refreshAvatar();
     };
@@ -146,6 +148,7 @@
       && (navigator.maxTouchPoints > 0 || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent));
     if (mobile) appLinks = mobileWalletLinks(window.location.href);
     void restoreWallets();
+    const stopSessionWatch = watchSessionWallets();
     const resetWalletDialog = () => {
       if (get(walletDialogMode) === null) return;
       busy = null; providerHandoff = false;
@@ -163,6 +166,7 @@
       media.removeEventListener("change", updateMotion);
       window.removeEventListener("pagehide", resetWalletDialog);
       document.removeEventListener("visibilitychange", resetOnReturn);
+      stopSessionWatch();
       window.removeEventListener("pay3flow:otc-session", refreshAvatar);
       window.removeEventListener("storage", refreshStoredAvatar);
       if (get(walletConnectionRequest)) closeWalletDialog();
@@ -176,11 +180,11 @@
 
   function closeAvatarStudio() {
     avatarStudioOpen = false;
-    if (anonymousUserId) avatarTarget = resolveAvatarTarget(anonymousUserId);
+    avatarTarget = resolveAvatarTarget(anonymousUserId);
   }
 
   function handleAvatarSaved() {
-    if (anonymousUserId) avatarTarget = resolveAvatarTarget(anonymousUserId);
+    avatarTarget = resolveAvatarTarget(anonymousUserId);
   }
 
   function portal(node: HTMLDivElement) {
@@ -201,9 +205,6 @@
     (dialog.querySelector<HTMLElement>(`[data-network="${target}"] .optionCard[tabindex="0"], [data-network="${target}"] .cardAction`) ?? searchInput)?.focus();
   }
   function clearSearch() { query = ""; searchInput?.focus(); }
-  function loginChain(network: string): "ethereum" | "everscale" | null {
-    return network === "ethereum" || network === "everscale" ? network : null;
-  }
   function walletChainId(network: string) {
     return account && network === "ethereum" ? otcEvmNetwork().chainId : chainIdForNetwork(network);
   }
@@ -339,9 +340,8 @@
   }
 
   function canVerifyWallet(context: typeof account, network: string) {
-    const login = loginChain(network);
     if (!context) return false;
-    const canSignIn = !!login && context.chains.includes(login);
+    const canSignIn = context.chains.includes(network);
     return context.session ? context.proofChains.includes(network) || canSignIn : context.enabled && canSignIn;
   }
 
@@ -437,7 +437,6 @@
       || (family === "evm" && (connectorId === WALLETCONNECT_EVM_CONNECTOR_ID || (!connectorId && usesAppKitEvm())));
     try {
       if (context && canVerifyWallet(context, network)) {
-        const login = loginChain(network);
         const proof = provenAddress(context, network);
         const current = $wallets[family];
         if (context.session && proof && (!current || sameWalletAddress(family, proof, current.address))) {
@@ -445,7 +444,7 @@
           // A different returned address stays unverified until explicitly proven.
           await connectWallet(network === "ethereum" ? walletNetwork(network) : network, connectorId);
         } else if (context.session) await context.onVerify(network, connectorId);
-        else if (login) await context.onConnect(login, connectorId);
+        else await context.onConnect(network, connectorId);
       } else {
         const target = requested && network === "ethereum" ? walletNetwork(network, otcP2pNetwork()) : network;
         const wallet = await connectWallet(target, connectorId);
@@ -529,7 +528,7 @@
           {/if}
           <label class="walletSearch"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="1.7" /><path d="m20 20-4-4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" /></svg><input type="search" bind:this={searchInput} bind:value={query} disabled={working} placeholder={connectorStep ? copy("Search wallets") : copy("Search networks or currencies")} aria-label={copy("Search wallets")} aria-controls="wallet-search-results" autocomplete="off" spellcheck="false" on:input={() => error = ""} /></label>
           {#if query}<button class="clearSearch" type="button" disabled={working} aria-label={copy("Clear wallet search")} on:click={clearSearch}>×</button>{/if}
-          {#if account?.session && !connectorStep && !evmStep}
+          {#if (account?.session || account?.guest) && !connectorStep && !evmStep}
             <button type="button" class="cardAction" disabled={account.disconnectDisabled || !!account.progress || Boolean(busy)}
               aria-label={copy("Sign out of OTC")} on:click={account.onDisconnect}>{@render disconnectIcon()}</button>
           {/if}
@@ -571,7 +570,7 @@
                 {@const address = wallet?.address}
                 {@const network = choice.network || activeEvmChoice?.network || ""}
                 {@const mobileAddress = !address && account?.qrNetworks?.includes(network) ? $qrAddresses[network] : ""}
-                {@const shownAddress = address || mobileAddress}
+                {@const shownAddress = displayWalletAddress(network, address || mobileAddress || "")}
                 {@const proof = provenAddress(account, network)}
                 {@const verified = !!(address && proof && sameWalletAddress(choice.family, proof, address))}
                 {@const active = !!wallet && (choice.family !== "evm" || !choice.network || activeEvmChoice?.network === choice.network)}
@@ -655,6 +654,11 @@
                 {/each}
               </div>
             </section>
+          {/if}
+          {#if account?.guest}
+            <p class="walletStatus" role="status">{account.guestDepositPending
+              ? ($locale === "ru" ? "Гостевая сессия. Завершите пополнение перед входом в аккаунт." : "Guest session. Finish your deposit before signing in.")
+              : ($locale === "ru" ? "Гостевая сессия. Войдите с кошельком отправителя, чтобы восстановить свои ордера." : "Guest session. Sign in with your deposit wallet to recover your orders.")}</p>
           {/if}
           {#if error || account?.error}<p role="alert">{error || account?.error}</p>{/if}
           {#if account?.progress}<p class="walletStatus" role="status">{copy(account.progress)}</p>{/if}

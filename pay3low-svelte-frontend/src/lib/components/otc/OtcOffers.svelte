@@ -13,7 +13,7 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
   import { saleRate, offerDecimal, offerTotal, offerEver, offerUnits, offerFloored, balanceUnits, offerShortfall, marketUsdtPerEver, marketUsdPerEver, walletNetworkBalance, MAX_OFFER_EVER_UNITS, MAX_OFFER_USDT_UNITS, type OfferFunding, type PublicOffer as Offer, type OfferHistoryPoint, type SaleTicketState, type Stablecoin } from "$lib/otc/public-offers";
   import { balanceInputValue, resolveWalletToken } from "$lib/token-catalog";
   import { readExtraTokenBalance } from "$lib/wallet-multichain";
-  export let startGuestOrder: () => Promise<void>;
+  export let startOrderSession: () => Promise<void>;
   export let config: Config | null;
   export let onDirection: (side: Direction) => void;
   export let onVerifyPayer: () => void;
@@ -38,10 +38,12 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
   // Server-owned product floor: fees must not dominate a small deal.
   let minStablecoinAmount = "30";
   let mirrorId = "", fundingId = "", fundingState = "";
+  export let depositPending = false;
   $: depositPending = !!fundingId && ["", "prepared", "submitted", "confirming"].includes(fundingState);
   $: background = !!config?.background_offers;
   $: qrFunding = background && !!config?.qr_funding;
   $: fundingKey = session ? `pay3flow.otc.funding.v1:${session.actor}` : "";
+  let refreshError = "";
   let mounted = false, generation = 0, loadedActor = "";
   let marketAbort: AbortController | null = null;
   let balances: WalletBalance[] = [], balanceGeneration = 0;
@@ -50,7 +52,7 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
   $: draftKey = session ? `pay3flow.otc.sell-draft.v1:${session.actor}` : "";
   $: if (mounted && (session?.actor || "") !== loadedActor) {
     const previousActor = loadedActor;
-    loadedActor = session?.actor || ""; loadedDirection = direction; mine = []; error = "";
+    loadedActor = session?.actor || ""; loadedDirection = direction; mine = []; refreshError = error = "";
     fundingId = fundingState = "";
     if (previousActor || !loadedActor) { mirrorId = ""; everAmount = ""; usdtAmount = ""; stablecoin = "USDT"; savedAddress = ""; key = ""; priceInput = ""; priceMode = false; marketPrice = true; }
     try {
@@ -231,19 +233,22 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
     else void publish();
   }
   async function refresh() {
-    if (!enabled) return;
+    // Private history and cancellation remain available during a publication pause.
+    if (!enabled && !session) return;
     const owner = session, revision = ++generation;
     try {
       const [publicOffers, privateOffers, publicationHistory] = await Promise.allSettled([
-        request<Offer[]>("/offers"), owner ? request<Offer[]>("/offers/mine", owner.token) : Promise.resolve([]),
-        request<OfferHistoryPoint[]>("/offers/history"),
+        enabled ? request<Offer[]>("/offers") : Promise.resolve([]),
+        owner ? request<Offer[]>("/offers/mine", owner.token) : Promise.resolve([]),
+        enabled ? request<OfferHistoryPoint[]>("/offers/history") : Promise.resolve([]),
       ]);
       if (!mounted || revision !== generation) return;
       if (publicOffers.status === "fulfilled") offers = publicOffers.value;
-      if (privateOffers.status === "fulfilled" && session?.token === owner?.token) mine = privateOffers.value;
+      if (privateOffers.status === "fulfilled" && session?.token === owner?.token && Array.isArray(privateOffers.value)) mine = privateOffers.value;
       if (publicationHistory.status === "fulfilled") history = publicationHistory.value;
       const failed = [publicOffers, privateOffers, publicationHistory].find(result => result.status === "rejected");
-      if (failed?.status === "rejected") error = failed.reason instanceof Error ? failed.reason.message : "Request failed";
+      refreshError = failed?.status === "rejected"
+        ? (failed.reason instanceof Error ? failed.reason.message : "Request failed") : "";
     } catch (e) {
       if (mounted && revision === generation) { error = e instanceof Error ? e.message : "Request failed"; }
     }
@@ -266,7 +271,7 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
     if (!enabled || !valid) return;
     if (!session) {
       posting = true;
-      try { await startGuestOrder(); }
+      try { await startOrderSession(); }
       catch (reason) { error = reason instanceof Error ? reason.message : "Request failed"; return; }
       finally { posting = false; }
     }
@@ -385,7 +390,7 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
         minStablecoinAmount = result.min_stablecoin_amount || "30";
       })
       .catch(() => { stablecoinAssets = []; });
-    const timer = setInterval(() => { if (enabled && !posting && !busy) void refresh(); }, 5000);
+    const timer = setInterval(() => { if ((enabled || session) && !posting && !busy) void refresh(); }, 5000);
     const controller = new AbortController();
     marketAbort = controller;
     void refreshMarket(controller.signal);
@@ -415,7 +420,7 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
   }
   $: ticket = {
     background, qrFunding, mirrorId, clearMirror, verifyPayer, direction, stablecoin, price, priceRounded, roundingAsset, amountFloored, shortfall, fundedBalance, blockingReason, belowMinimum, everAmount, usdtAmount, walletReady, stablecoinNetwork, swapMinimum, swapFee, swapOptions, supportedStablecoinAssets: stablecoinAssets.filter(asset => !background || !config?.funding_networks || config.funding_networks.includes(asset.network)).map(({ symbol, network }) => ({ symbol, network })), seller, askingRate, valid,
-    marketPrice, marketRate, marketUsdRate, usdtApprox, everApprox, error,
+    marketPrice, marketRate, marketUsdRate, usdtApprox, everApprox, error: error || refreshError,
     onPrice: changePrice,
     onEver: changeEver,
     onUsdt: changeUsdt,
@@ -427,7 +432,7 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
 </script>
 
 
-<slot {mirror} {fundingId} {closeFunding} {showFunding} {fundingUpdated} {depositPending} {ticket} {offers} {mine} {history} offerError={error} onCancel={cancel} />
+<slot {mirror} {fundingId} {closeFunding} {showFunding} {fundingUpdated} {depositPending} {ticket} {offers} {mine} {history} offerError={error || refreshError} onCancel={cancel} />
 
 <style>
   

@@ -3,10 +3,9 @@ use super::{
     config::PROFILE,
     error::{invalid, Error, Result},
     repo,
-    wallet::{address, ChallengeRequest, ProofRequest},
+    wallet::{proof_wallet, ChallengeRequest, ProofRequest},
     Service,
 };
-use base64::{engine::general_purpose::STANDARD, Engine};
 use chrono::{Duration, Utc};
 use deadpool_postgres::GenericClient;
 use serde_json::{json, Value};
@@ -56,47 +55,30 @@ pub(crate) async fn attach_wallet(
 
 impl Service {
     pub(crate) fn wallet_login_available(&self) -> bool {
-        !self.cfg.relay_origin.trim().is_empty()
-            && ["ethereum", "everscale"]
-                .iter()
-                .any(|chain| self.wallet_login_chain_available(chain))
-    }
-    pub(crate) fn wallet_login_chain_available(&self, chain: &str) -> bool {
-        match chain {
-            "ethereum" => self.cfg.ethereum_rpc.len() >= 2,
-            "everscale" => {
-                super::everwallet::approved(&self.cfg.everwallet_code_hashes)
-                    || (self.cfg.everscale_graphql.len() >= 2
-                        && !self.cfg.everwallet_code_hashes.is_empty())
-            }
-            _ => false,
-        }
+        !self.cfg.relay_origin.trim().is_empty() && !self.wallet_proof_chains().is_empty()
     }
     pub(crate) async fn login_challenge(&self, request: ChallengeRequest) -> Result<Value> {
-        if !self.wallet_login_available() || !self.wallet_login_chain_available(&request.chain) {
+        if !self.wallet_login_available() || !self.wallet_proof_chain_available(&request.chain) {
             return Err(invalid(
                 "Wallet sign-in is not configured. Contact support.",
             ));
         }
-        let address = address(&request.chain, &request.address)?;
+        let (chain, address) = proof_wallet(&request.chain, &request.address)?;
         let id = Uuid::new_v4();
         let expires = Utc::now() + Duration::minutes(5);
-        let message = format!("Pay3Flow OTC sign-in\nOrigin: {}\nChain: {}\nAddress: {address}\nNonce: {id}\nExpires: {expires}\nSign in to your OTC account. This authorizes no transfer.", self.cfg.origin, request.chain);
+        let message = format!("Pay3Flow OTC sign-in\nOrigin: {}\nChain: {chain}\nAddress: {address}\nNonce: {id}\nExpires: {expires}\nSign in to your OTC account. This authorizes no transfer.", self.cfg.origin);
         let mut client = self.pool.get().await?;
         let tx = client.transaction().await?;
-        lock_wallet(&tx, &request.chain, &address).await?;
-        let count = repo::login::recent_challenges(&tx, &request.chain, &address).await?;
+        lock_wallet(&tx, &chain, &address).await?;
+        let count = repo::login::recent_challenges(&tx, &chain, &address).await?;
         if count >= 10 {
             return Err(invalid(
                 "Too many sign-in requests. Try again in five minutes.",
             ));
         }
-        repo::login::insert_login_challenge(&tx, &id, &request.chain, &address, &message, &expires)
-            .await?;
+        repo::login::insert_login_challenge(&tx, &id, &chain, &address, &message, &expires).await?;
         tx.commit().await?;
-        Ok(
-            json!({"id":id,"message":message,"expires_at":expires,"everscale_data":STANDARD.encode(message.as_bytes()),"withSignatureId":false}),
-        )
+        self.wallet_challenge_response(id, &message, expires)
     }
 
     pub(crate) async fn login_prove(&self, request: ProofRequest) -> Result<Value> {
@@ -167,8 +149,9 @@ impl Service {
         )
         .await?;
         repo::login::verify_wallet(&tx, &actor, &chain, &address).await?;
-        super::avatar::record(&tx, &chain, &address, request.public_key.as_deref()).await?;
+        super::avatar::record(&tx, &actor, &chain, &address, request.public_key.as_deref()).await?;
         tx.commit().await?;
+        tracing::debug!(%chain, "otc.session.wallet_signed_in");
         drop(client);
         self.session_info(&token).await
     }
@@ -298,7 +281,14 @@ impl Service {
                 "expires_at":expires_at,"signing_wallet":null,"wallets":[]}),
             );
         }
+        // Login identities outlive the time-limited proof needed to transfer funds.
+        let linked = repo::avatar::actor_wallets(&client, &actor).await?;
+        let login_wallets: Vec<_> = linked
+            .iter()
+            .map(|(chain, address)| json!({"chain":chain,"address":address}))
+            .collect();
         let avatars = repo::avatar::actor_avatars(&client, &actor).await?;
+        let profile = super::avatar::custom_avatar(&avatars);
         let verified =
             repo::login::verified_wallets(&client, &actor, super::repo::WALLET_VERIFICATION_DAYS)
                 .await?;
@@ -315,8 +305,8 @@ impl Service {
                     .and_then(|key| scores.get(&key))
                     .copied()
                     .unwrap_or_default();
-                let avatar = avatars
-                    .get(&(chain.clone(), address.clone()))
+                let avatar = profile
+                    .or_else(|| avatars.get(&(chain.clone(), address.clone())))
                     .cloned()
                     .unwrap_or_else(|| super::avatar::identicon(&address));
                 json!({
@@ -329,7 +319,7 @@ impl Service {
             .zip(login_address)
             .map(|(chain, address)| json!({"chain":chain,"address":address}));
         Ok(
-            json!({"token":token,"actor":actor,"desk":actor==self.cfg.desk_actor,"expires_at":expires_at,"signing_wallet":signing_wallet,"wallets":wallets}),
+            json!({"token":token,"actor":actor,"desk":actor==self.cfg.desk_actor,"expires_at":expires_at,"signing_wallet":signing_wallet,"login_wallets":login_wallets,"wallets":wallets}),
         )
     }
 }
@@ -337,6 +327,7 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::{engine::general_purpose::STANDARD, Engine};
     use ed25519_dalek::{Signer, SigningKey as EverKey};
     use everscale_types::{boc::Boc, cell::CellBuilder};
     use k256::ecdsa::SigningKey;
@@ -539,8 +530,8 @@ mod tests {
         cfg.everscale_graphql.clear();
         cfg.everwallet_code_hashes = vec![super::super::everwallet::CODE_HASH.into()];
         assert!(f.service.wallet_login_available());
-        assert!(f.service.wallet_login_chain_available("everscale"));
-        assert!(!f.service.wallet_login_chain_available("ethereum"));
+        assert!(f.service.wallet_proof_chain_available("everscale"));
+        assert!(!f.service.wallet_proof_chain_available("ethereum"));
         let c = challenge(&f.service, "everscale", &address).await;
         let mut bad = ever_proof(&c, &f.ever_key);
         bad.signature = STANDARD.encode([0; 64]);
@@ -583,8 +574,99 @@ mod tests {
             .is_err());
         let cfg = Arc::make_mut(&mut f.service.cfg);
         cfg.everwallet_code_hashes.clear();
+        assert!(!f.service.wallet_proof_chain_available("everscale"));
+        assert!(f.service.wallet_proof_chain_available("ton"));
+        assert!(f.service.wallet_login_available());
+        Arc::make_mut(&mut f.service.cfg).relay_origin.clear();
         assert!(!f.service.wallet_login_available());
         f.task.abort();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires OTC_TEST_DATABASE_URL"]
+    async fn ton_first_then_ever_restores_the_same_profile_with_either_wallet() {
+        use super::super::wallet::{hex, origin_host, ton_sign_data_digest, WalletProofData};
+        let f = fixture().await;
+        let key = EverKey::from_bytes(&[33; 32]);
+        let public = key.verifying_key().to_bytes();
+        let friendly = super::super::temp_wallet::ton::address(&public).unwrap();
+        let (_, address) = proof_wallet("ton", &friendly).unwrap();
+        let ton_proof = |c: &Value| {
+            let domain = origin_host(&f.service.cfg.origin).unwrap();
+            let timestamp = Utc::now().timestamp() as u64;
+            let payload = c["message"].as_str().unwrap();
+            let digest = ton_sign_data_digest(&address, &domain, timestamp, payload).unwrap();
+            ProofRequest {
+                challenge_id: c["id"].as_str().unwrap().parse().unwrap(),
+                signature: STANDARD.encode(key.sign(&digest).to_bytes()),
+                public_key: Some(hex(&public)),
+                proof: Some(WalletProofData::Ton {
+                    address: friendly.clone(),
+                    network: c["ton_network"].as_str().unwrap().to_owned(),
+                    timestamp,
+                    domain,
+                    payload: payload.into(),
+                }),
+            }
+        };
+        let c = challenge(&f.service, "ton", &friendly).await;
+        let session = f.service.login_prove(ton_proof(&c)).await.unwrap();
+        assert_eq!(session["signing_wallet"]["address"], address);
+        assert!(matches!(
+            f.service.login_prove(ton_proof(&c)).await,
+            Err(Error::Unauthorized)
+        ));
+        let (id, actor) = f
+            .service
+            .session(session["token"].as_str().unwrap())
+            .await
+            .unwrap();
+        let custom = super::super::avatar::identicon("studio");
+        f.service.set_avatar(&actor, &custom).await.unwrap();
+        let binding = f
+            .service
+            .challenge(
+                id,
+                &actor,
+                ChallengeRequest {
+                    chain: "everscale".into(),
+                    address: f.ever_address.clone(),
+                },
+            )
+            .await
+            .unwrap();
+        f.service
+            .prove(id, &actor, ever_proof(&binding, &f.ever_key))
+            .await
+            .unwrap();
+        let db = f.service.pool.get().await.unwrap();
+        repo::login::revoke_session(&db, &id).await.unwrap();
+        db.execute(
+            "UPDATE otc_wallets SET verified_at=now()-interval '30 days' WHERE actor=$1",
+            &[&actor],
+        )
+        .await
+        .unwrap();
+        drop(db);
+        let c = challenge(&f.service, "everscale", &f.ever_address).await;
+        let ever = f
+            .service
+            .login_prove(ever_proof(&c, &f.ever_key))
+            .await
+            .unwrap();
+        assert_eq!(ever["actor"], actor);
+        assert_eq!(ever["login_wallets"].as_array().unwrap().len(), 2);
+        assert_eq!(ever["wallets"].as_array().unwrap().len(), 1);
+        assert_eq!(ever["wallets"][0]["avatar"], custom);
+        let c = challenge(&f.service, "ton", &address).await;
+        let ton = f.service.login_prove(ton_proof(&c)).await.unwrap();
+        assert_eq!(ton["actor"], actor);
+        assert!(ton["wallets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|w| w["avatar"] == custom));
+        super::super::tests::cleanup(f.service, f.task).await;
     }
 
     #[tokio::test]

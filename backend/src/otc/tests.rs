@@ -3902,6 +3902,65 @@ fn qr_request(buy: bool) -> super::funding::FundingRequest {
 
 #[tokio::test]
 #[ignore = "requires OTC_TEST_DATABASE_URL"]
+async fn only_the_proven_deposit_sender_recovers_a_guests_published_order() {
+    let (mut service, task, sender, receiver) = p2p_fixture().await;
+    Arc::make_mut(&mut service.cfg).temp_wallets = true;
+    let db = service.pool.get().await.unwrap();
+    let ever = format!("0:{}", "b".repeat(64));
+    let stable = format!("0x{}", "d".repeat(40));
+    let guest = "guest:lost-tab";
+    let mut request = qr_request(false);
+    request.offer.usdt_address = stable.clone();
+    let order = service.fund_offer(guest, "sale", request).await.unwrap();
+    let (attempt, id, mut proof) = deposit_proof(&order);
+    proof.leg.sender = ever.clone();
+    super::login::attach_wallet(&db, &receiver, "ethereum", &stable)
+        .await
+        .unwrap();
+    service
+        .credit_funding(attempt, id, &proof, Some(&"a".repeat(64)))
+        .await
+        .unwrap();
+    // A payout address and an unrelated account cannot recover a guest order.
+    for actor in [&receiver, &sender] {
+        assert_eq!(service.public_offers(Some(actor)).await.unwrap(), json!([]));
+        assert!(super::repo::funding::view(&db, actor, id).await.is_err());
+        assert!(service.cancel_public_offer(actor, id).await.is_err());
+    }
+    super::login::attach_wallet(&db, &sender, "everscale", &ever)
+        .await
+        .unwrap();
+    let mut other = qr_request(false);
+    other.offer.usdt_address = stable;
+    let other = service.fund_offer(guest, "other", other).await.unwrap();
+    let (attempt, other_id, mut proof) = deposit_proof(&other);
+    proof.leg.sender = format!("0:{}", "c".repeat(64));
+    service
+        .credit_funding(attempt, other_id, &proof, Some(&"b".repeat(64)))
+        .await
+        .unwrap();
+    let mine = service.public_offers(Some(&sender)).await.unwrap();
+    assert_eq!(mine.as_array().unwrap().len(), 1);
+    assert_eq!(mine[0]["id"], order["id"]);
+    assert!(service
+        .cancel_public_offer(&sender, other_id)
+        .await
+        .is_err());
+    service.cancel_public_offer(&sender, id).await.unwrap();
+    assert!(service.cancel_public_offer(guest, id).await.is_err());
+    assert_eq!(
+        super::repo::funding::view(&db, &sender, id).await.unwrap()["state"],
+        "refunding"
+    );
+    assert_eq!(
+        service.public_offers(Some(&sender)).await.unwrap()[0]["state"],
+        "cancelled"
+    );
+    task.abort();
+}
+
+#[tokio::test]
+#[ignore = "requires OTC_TEST_DATABASE_URL"]
 async fn qr_deposit_requires_finality_an_immutable_destination_and_both_aml_scores() {
     use super::funding::FundingAddress;
     let (mut service, task, owner, _) = p2p_fixture().await;
@@ -4031,6 +4090,15 @@ async fn qr_deposit_requires_finality_an_immutable_destination_and_both_aml_scor
     assert_eq!(trade["usdt_payee"], stable);
     assert_eq!(trade["usdt_payer"], payment.leg.sender);
     assert_eq!(trade["ever_payer"], ever);
+    // The matched bid is recoverable through the stablecoin sender only.
+    super::login::attach_wallet(&db, &owner, "ethereum", &payment.leg.sender)
+        .await
+        .unwrap();
+    let recovered = service.public_offers(Some(&owner)).await.unwrap();
+    assert_eq!(recovered.as_array().unwrap().len(), 1);
+    assert_eq!(recovered[0]["id"], order["id"]);
+    assert_eq!(recovered[0]["state"], "taken");
+    assert!(service.cancel_public_offer(&owner, id).await.is_err());
     task.abort();
 }
 
