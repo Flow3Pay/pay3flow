@@ -1,4 +1,5 @@
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page, type Route } from "@playwright/test";
+import { Base64, hexToByteArray, SessionCrypto, type ConnectEvent } from "@tonconnect/protocol";
 import bs58 from "bs58";
 import AxeBuilder from "@axe-core/playwright";
 import type { PublicOffer } from "../src/lib/otc/public-offers";
@@ -1565,7 +1566,7 @@ test("the empty payout opens the QR scanner immediately and waits for address co
 
 test("TON QR starts a TON Connect DApp request with this site's manifest", async ({ page, isMobile }) => {
   // Use the real SDK with its bundled registry and no live bridge.
-  await page.route("https://**", route => route.abort());
+  await page.route(/^https:\/\//, route => route.abort());
   const { calls } = await setup(page, { funding: { qr: true, book: [] } });
   await page.locator('[aria-controls="wallet-connections"]').click();
   const picker = page.locator("#wallet-connections");
@@ -1594,54 +1595,70 @@ test("TON QR starts a TON Connect DApp request with this site's manifest", async
   expect(calls.some(c => c.path === "/wallet/qr" || c.path === "/wallet/aml")).toBe(false);
 });
 
-test("TON QR waits for approval, allows retry after cancellation and disconnects the session", async ({ page }) => {
-  await page.route(/\/(?:@tonconnect_ui\.js|@tonconnect\/ui\/lib\/index\.mjs)(?:\?|$)/, route => route.fulfill({
-    contentType: "application/javascript",
-    body: `
-      export class TonConnectUI {
-        setConnectionNetwork(chain) { this.chain = chain; }
-        onStatusChange(callback, fail) { this.auth = callback; this.fail = fail; return () => { this.auth = null; }; }
-        connector = {
-          getWallets: async () => [{ bridgeUrl: "https://bridge.example" }],
-          connect: (bridges, { signal }) => {
-            if (!bridges.length || signal.aborted) throw new Error("No active bridge");
-            window.finishPairing = approve => {
-              delete window.finishPairing;
-              if (!approve) return this.fail(new Error("Declined"));
-              this.connected = true;
-              this.account = { chain: this.chain, address: "0:" + "7".repeat(64) };
-              this.auth({ account: this.account });
-            };
-            return "tc://?v=2&id=test";
-          }
-        };
-        async disconnect() { window.disconnected = true; }
-      }
-    `,
-  }));
+test("TON QR pairs through the scanned session after a declined attempt and disconnects the wallet", async ({ page }) => {
+  // Keep the real SDK and EventSource. Deliver wallet events to the bridge
+  // subscription matching the session ID scanned from Pay3Flow's QR.
+  const subscriptions = new Map<string, Route>();
+  const headers = { "access-control-allow-origin": "*" };
+  await page.route(/^https:\/\//, route => {
+    const req = route.request();
+    const params = new URL(req.url()).searchParams;
+    const id = params.get("client_id");
+    if (req.resourceType() === "eventsource" && id && !subscriptions.has(id)) {
+      if (process.env.DEBUG_TON_QR) console.debug("TON bridge subscribed", subscriptions.size + 1);
+      subscriptions.set(id, route);
+      return;
+    }
+    if (params.get("topic") === "disconnect") return route.fulfill({ headers, json: {} });
+    return route.abort();
+  });
   const { calls } = await setup(page, { funding: { qr: true, book: [] } });
   await page.locator('[aria-controls="wallet-connections"]').click();
   const picker = page.locator("#wallet-connections");
   await picker.getByRole("button", { name: "Connect TON wallet" }).click();
   const qr = picker.getByRole("button", { name: "Connect with QR code" });
+  const wallet = new SessionCrypto();
+  const address = "0:" + "7".repeat(64);
+  let session = "";
   for (const approve of [false, true]) {
     await qr.click();
-    await page.waitForFunction(() => !!(window as any).finishPairing);
-    await expect(picker.getByTestId("wallet-pairing")).toBeVisible();
+    const uri = new URL(await decodeQr(page, picker.getByTestId("wallet-pairing").getByTestId("address-qr")));
+    const id = uri.searchParams.get("id")!;
+    expect(id).toMatch(/^[a-f0-9]{64}$/);
+    expect(id).not.toBe(session);
+    session = id;
+    await expect.poll(() => subscriptions.has(id)).toBe(true);
     expect(calls.some(c => c.path === "/wallet/aml")).toBe(false);
-    await page.evaluate(ok => (window as any).finishPairing(ok), approve);
-    if (!approve) await expect(qr).toBeVisible();
+    const event: ConnectEvent = approve ? {
+      event: "connect", id: 2, payload: {
+        device: { platform: "android", appName: "tonkeeper", appVersion: "1", maxProtocolVersion: 2, features: [{ name: "SendTransaction", maxMessages: 4 }] },
+        items: [{ name: "ton_addr", address, network: "-239", publicKey: "33".repeat(32), walletStateInit: "" }],
+      },
+    } : { event: "connect_error", id: 1, payload: { code: 300, message: "Declined" } };
+    const message = Base64.encode(wallet.encrypt(JSON.stringify(event), hexToByteArray(id)));
+    await subscriptions.get(id)!.fulfill({
+      headers, contentType: "text/event-stream",
+      body: `id: ${event.id}\ndata: ${JSON.stringify({ from: wallet.sessionId, message })}\n\n`,
+    });
+    if (!approve) await expect(qr).toBeEnabled();
   }
-  await expect.poll(() => calls.find(c => c.path === "/wallet/aml")?.body).toMatchObject({ network: "ton", address: "0:" + "7".repeat(64) });
+  await expect.poll(() => calls.find(c => c.path === "/wallet/aml")?.body).toMatchObject({ network: "ton", address });
+  const sent = page.waitForRequest(req => req.method() === "POST" && new URL(req.url()).searchParams.get("topic") === "disconnect");
   await picker.getByRole("button", { name: "Disconnect TON wallet" }).click();
-  await expect.poll(() => page.evaluate(() => (window as any).disconnected)).toBe(true);
+  const disconnect = await sent;
+  const params = new URL(disconnect.url()).searchParams;
+  expect(params.get("client_id")).toBe(session);
+  expect(params.get("to")).toBe(wallet.sessionId);
+  const request = wallet.decrypt(Base64.decode(disconnect.postData()!).toUint8Array(), hexToByteArray(session));
+  expect(JSON.parse(request)).toMatchObject({ method: "disconnect", params: [] });
+  await expect(picker.getByRole("button", { name: "Connect TON wallet" })).toBeVisible();
   expect(calls.some(c => c.path === "/wallet/qr")).toBe(false);
 });
 
 test("NEAR QR encodes HERE's authentication request for this host without adding a key", async ({ page, isMobile }) => {
   let id = "";
   let request: { type: string; network: string; recipient: string } | undefined;
-  await page.route("https://**", route => route.abort());
+  await page.route(/^https:\/\//, route => route.abort());
   await page.route("https://h4n.app/**", route => {
     if (route.request().method() === "POST") {
       id = new URL(route.request().url()).pathname.split("/")[1];
