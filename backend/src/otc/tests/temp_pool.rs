@@ -71,6 +71,55 @@ async fn pool_fills_gradually_and_concurrent_orders_skip_locked_addresses() {
     cleanup(service, task).await;
 }
 
+#[tokio::test]
+#[ignore = "requires OTC_TEST_DATABASE_URL"]
+async fn token_specific_fees_cannot_block_another_mint_or_output_wallet() {
+    use crate::otc::repo::temp_pool::next_chain;
+    let (service, task, _, _) = p2p_fixture().await;
+    let db = service.pool.get().await.unwrap();
+    let networks = ["solana".to_owned()];
+    db.batch_execute(
+        "INSERT INTO otc_temp_wallets(id,role,chain,address,derivation_index,salt,key_ciphertext,pool_state,pool_token)
+         SELECT gen_random_uuid(),'usd','solana',n::text,0,repeat('s',16)::bytea,repeat('c',16)::bytea,'leased','USDT'
+         FROM generate_series(1,15) n",
+    )
+    .await
+    .unwrap();
+    assert_eq!(next_chain(&db, &networks).await.unwrap(), None);
+    db.batch_execute(
+        "UPDATE otc_temp_wallets SET pool_state='ready',pool_dust=500000
+         WHERE chain='solana' AND pool_state='leased'",
+    )
+    .await
+    .unwrap();
+    for (mint, input) in [("USDC", true), ("USDT", false)] {
+        assert!(wallets::lock_pool_slot(&db, "solana", mint, input)
+            .await
+            .unwrap()
+            .is_none());
+    }
+    assert_eq!(
+        next_chain(&db, &networks).await.unwrap().as_deref(),
+        Some("solana")
+    );
+    db.batch_execute(
+        "INSERT INTO otc_temp_wallets(id,role,chain,address,derivation_index,salt,key_ciphertext,pool_state)
+         VALUES(gen_random_uuid(),'usd','solana','fresh',0,repeat('s',16)::bytea,repeat('c',16)::bytea,'ready')",
+    )
+    .await
+    .unwrap();
+    assert_eq!(next_chain(&db, &networks).await.unwrap(), None);
+    for (mint, input) in [("USDC", true), ("USDT", false)] {
+        let slot = wallets::lock_pool_slot(&db, "solana", mint, input)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(slot.address, "fresh");
+    }
+    drop(db);
+    cleanup(service, task).await;
+}
+
 #[derive(Default)]
 struct Ton {
     treasury: String,

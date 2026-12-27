@@ -23,6 +23,8 @@ pub(crate) struct Job {
 /// Prefer the least recently serviced network. Keep ten live slots, replacing
 /// closed keys immediately. At five free slots allow a bounded extra reserve
 /// so abandoned requests cannot trigger unlimited treasury withdrawals.
+/// Fees pin an idle wallet to one input token. If all idle wallets are
+/// pinned, prepare one neutral slot for another token or a custodial payout.
 pub(crate) async fn next_chain(
     db: &(impl GenericClient + Sync),
     chains: &[String],
@@ -39,7 +41,8 @@ pub(crate) async fn next_chain(
         LEFT JOIN otc_temp_wallets w ON w.chain=n.chain AND w.pool_state IS NOT NULL AND w.pool_state<>'closed'
         GROUP BY n.chain)
         SELECT chain FROM capacity WHERE preparing>0 OR retiring OR leased+ready<10
-            OR (leased+ready<15 AND (ready<=5 OR (leased>=5 AND ready<10) OR fresh=0))
+            OR (leased+ready<15 AND (ready<=5 OR (leased>=5 AND ready<10)))
+            OR (fresh=0 AND leased<15)
         ORDER BY polled NULLS FIRST,chain LIMIT 1", &[&chains]).await?.map(|r|r.get(0)))
 }
 

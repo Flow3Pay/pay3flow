@@ -313,8 +313,11 @@ WHERE trade_id = '<trade-uuid>' AND state = 'stalled'
 With `OTC_TEMP_WALLETS=1`, the settlement worker processes one queue item
 per tick across configured networks, under the settlement lock. The target is
 ten wallets per network. At five available wallets it begins filling a reserve,
-bounded to fifteen ready and leased wallets together. Keep enough native funds
-for the whole queue plus the acceptance minimum in §7.1.
+normally up to fifteen ready and leased wallets together. If all idle wallets
+hold fees, the worker prepares one unrestricted wallet even at that limit.
+This keeps other tokens and custodial payouts available. With fifteen or more
+leases it pauses new wallet creation. Keep enough native funds for the whole
+queue plus the acceptance minimum in §7.1.
 
 | Network | Before reservation | Native recovery after closure |
 | --- | --- | --- |
