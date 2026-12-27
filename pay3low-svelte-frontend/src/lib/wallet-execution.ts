@@ -497,10 +497,15 @@ export async function connectEvm(network: string, connectorId?: string): Promise
     const { modal, config } = await appKit();
     await waitForEvmAddress(modal, walletConnect);
     const { getAccount } = await import("@wagmi/core");
-    if (getAccount(config as Parameters<typeof getAccount>[0]).chainId !== chainId) {
-      await switchEvmChain(config, chainId);
-    }
-    const active = getAccount(config as Parameters<typeof getAccount>[0]);
+    const currentAccount = () => {
+      const account = getAccount(config as Parameters<typeof getAccount>[0]);
+      if (walletConnect && account.connector?.type !== "walletConnect") {
+        throw new Error("WalletConnect did not return a relay session");
+      }
+      return account;
+    };
+    if (currentAccount().chainId !== chainId) await switchEvmChain(config, chainId);
+    const active = currentAccount();
     if (!active.address || active.chainId !== chainId) throw new Error("Wallet did not switch to the selected network");
     const relay = active.connector?.type === "walletConnect";
     rememberEvmConnector(relay ? WALLETCONNECT_EVM_CONNECTOR_ID : "appkit");
@@ -550,10 +555,15 @@ async function nearSelector() {
   return nearApp;
 }
 
-export async function connectNear(): Promise<NearConnection> {
+export async function connectNear(connectorId?: string): Promise<NearConnection> {
   const selector = await nearSelector();
   let account = selector.store.getState().accounts.find((item) => item.active);
-  if (!account) {
+  if (connectorId === "here-wallet") {
+    const here = await selector.wallet<import("@near-wallet-selector/core").InjectedWallet>(connectorId);
+    await here.signIn({ contractId: "intents.near" });
+    const state = selector.store.getState();
+    account = state.selectedWalletId === connectorId ? state.accounts.find(item => item.active) : undefined;
+  } else if (!account) {
     const { setupModal } = await import("@near-wallet-selector/modal-ui");
     const modal = setupModal(selector, { contractId: "intents.near" });
     account = await new Promise((resolve, reject) => {
@@ -587,7 +597,7 @@ export async function connectForNetwork(network: string, connectorId?: string): 
     const web = await ensureTronMainnet(provider);
     return { family: "tron", address: web.defaultAddress.base58, chainId: TRON_CHAIN_ID, provider };
   }
-  if (family === "near") return connectNear();
+  if (family === "near") return connectNear(connectorId);
   if (family === "everscale") return connectEverscale();
   if (family === "evm") return connectEvm(network, connectorId);
   if (isExtraNetwork(network)) return connectExtraWallet(network, connectorId);

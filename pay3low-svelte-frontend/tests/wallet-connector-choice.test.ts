@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { selectWalletConnector, walletConnectorId } from "../src/lib/wallet-connector-choice.ts";
+import { qrWalletConnector, selectWalletConnector, walletConnectorId } from "../src/lib/wallet-connector-choice.ts";
 
 test("wallet connector selection auto-selects only an unambiguous choice", () => {
   const only = [{ id: "meteor:0", name: "Meteor" }];
@@ -22,4 +22,20 @@ test("connector ids are stable from wallet identity rather than display locale",
   assert.equal(walletConnectorId("Trust Wallet", 0), "trust-wallet:0");
   assert.equal(walletConnectorId("Wallet!", 2), "wallet-:2");
   assert.equal(walletConnectorId("   ", 0), "wallet:0");
+});
+
+test("QR pairing requires a signing adapter for the selected family", () => {
+  const relay = { id: "walletconnect", name: "WalletConnect" };
+  const ton = { id: "tonconnect", name: "TON Connect" };
+  const injected = { id: "injected", name: "Browser wallet" };
+  for (const family of ["evm", "solana"]) {
+    assert.equal(qrWalletConnector(family, [injected]), undefined);
+    assert.equal(qrWalletConnector(family, [injected, relay]), relay);
+  }
+  assert.equal(qrWalletConnector("ton", [ton], "  "), undefined);
+  assert.equal(qrWalletConnector("ton", [ton], "https://example.com/manifest.json"), ton);
+  assert.equal(qrWalletConnector("near", [])?.id, "here-wallet");
+  for (const family of ["everscale", "sui", "aptos", "tron"]) {
+    assert.equal(qrWalletConnector(family, [injected, relay]), undefined);
+  }
 });
