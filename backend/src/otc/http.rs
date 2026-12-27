@@ -180,6 +180,7 @@ async fn revoke(State(state): State<AppState>, headers: HeaderMap) -> Result<Jso
     let (session, _) = state.otc.order_session(bearer(&headers)?).await?;
     let client = state.pool.get().await?;
     repo::login::revoke_session(&client, &session).await?;
+    tracing::debug!("otc.session.revoked");
     Ok(Json(json!({"revoked":true})))
 }
 async fn challenge(

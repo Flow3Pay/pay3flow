@@ -89,6 +89,15 @@ and [Tonkeeper](https://cdn.prod.website-files.com/614c99cf4f23700c8aa3752a/6789
    token scoped to an independent random actor. Keep the tab open to manage
    guest orders. The browser keeps the token in session storage. Reloading
    restores the private order without sending funds again.
+   After losing the tab, sign in to OTC and prove the wallet that sent the
+   deposit on its original network. Once the deposit is verified and the order
+   published, the account linked to that wallet can list it under
+   `GET /api/otc/offers/mine`, read its funding status and cancel it if still
+   open. This also covers deposits made before the upgrade. The recovery view
+   joins the confirmed sender to the permanent wallet binding per order.
+   It grants no access to other orders in that guest session or to pending
+   address entry. Refunds still go to the original sender. A payout address,
+   browser identifier, or wallet connection without proof cannot recover orders.
 2. Include `qr` alongside `offer` and `target_id` in the funding request.
    Use `qr.deposit=true` for an external deposit and `false` for a wallet
    payment with a missing destination. Set `qr.ever_address` and

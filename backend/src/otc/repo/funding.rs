@@ -33,7 +33,9 @@ pub(crate) async fn view(db: &(impl GenericClient + Sync), actor: &str, id: Uuid
         FROM otc_offer_funding f JOIN otc_p2p_attempts a ON a.funding_id=f.id
         LEFT JOIN otc_public_offers o ON o.id=f.id
         LEFT JOIN otc_temp_settlements s ON s.trade_id=a.trade_id
-        WHERE f.actor=$1 AND f.id=$2", &[&actor,&id]).await?
+        WHERE f.id=$2 AND (f.actor=$1 OR EXISTS (
+            SELECT FROM otc_guest_order_access WHERE id=$2 AND actor=$1
+        ))", &[&actor,&id]).await?
         .ok_or(crate::otc::Error::NotFound)?;
     Ok(row.get(0))
 }

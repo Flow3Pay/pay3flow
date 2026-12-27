@@ -26,3 +26,14 @@ CREATE UNIQUE INDEX IF NOT EXISTS otc_one_mirror ON otc_p2p_trades(mirror_offer_
 CREATE INDEX IF NOT EXISTS otc_mirror_lookup ON otc_public_offers(
  (body->>'ever_units'), (body->>'usdt_units'), (body->>'stablecoin'), created_at, id
 ) WHERE state='open';
+
+-- A guest can fund several orders from different wallets. Recover only the
+-- individual finalized deposit, never the guest actor or a payout address.
+CREATE INDEX IF NOT EXISTS otc_guest_deposit_sender ON otc_p2p_attempts
+ (chain, (evidence #>> '{leg,sender}'))
+ WHERE funding_id IS NOT NULL AND state='verified' AND payer_actor LIKE 'guest:%';
+CREATE OR REPLACE VIEW otc_guest_order_access AS
+ SELECT a.funding_id AS id, w.actor
+ FROM otc_p2p_attempts a
+ JOIN otc_login_wallets w ON w.chain=a.chain AND w.address=a.evidence #>> '{leg,sender}'
+ WHERE a.funding_id IS NOT NULL AND a.state='verified' AND a.payer_actor LIKE 'guest:%';

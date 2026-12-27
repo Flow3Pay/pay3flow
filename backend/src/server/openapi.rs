@@ -1425,7 +1425,7 @@ const OPERATIONS: &[Operation] = &[
         "/api/otc/offers/funding/{id}",
         "get",
         "Check an order deposit",
-        "Only the funding session owner can retrieve the deposit, settlement or refund status.",
+        "The funding owner can read deposit, settlement and refund status. For a verified guest deposit the account linked to its sending wallet can also read this order.",
         "OTC",
         false,
         true,
@@ -1470,10 +1470,10 @@ const OPERATIONS: &[Operation] = &[
         "/api/otc/offers/{id}/cancel",
         "post",
         "Cancel an open order",
-        "The owner can cancel an unmatched offer. For a funded order this queues a refund to its payer.",
+        "The owner or the account linked to a verified guest deposit sender can cancel that open order once. Refunds always go to the original payer.",
         "OTC",
         true,
-        false,
+        true,
     ),
     (
         "/api/otc/offers",
@@ -1488,7 +1488,7 @@ const OPERATIONS: &[Operation] = &[
         "/api/otc/offers/mine",
         "get",
         "List the current account's offers",
-        "Includes the same advisory wallet scores as the public order book.",
+        "Lists open and historical offers owned by this account, including individual guest orders recovered by the verified deposit sender on the same network. Payout addresses confer no access.",
         "OTC",
         false,
         true,
@@ -1600,6 +1600,15 @@ const OPERATIONS: &[Operation] = &[
         "OTC",
         false,
         false,
+    ),
+    (
+        "/api/otc/session/revoke",
+        "post",
+        "Sign out of OTC",
+        "Revoke the current bearer token, including a guest token. Existing orders and verified wallet bindings are retained.",
+        "OTC",
+        false,
+        true,
     ),
     (
         "/api/otc/session",
@@ -2517,10 +2526,15 @@ fn response_schema(path: &str, method: &str) -> Value {
             "type":"object", "required":["network","address","aml_score"],
             "properties":{"network":{"type":"string"},"address":{"type":"string"},"aml_score":schema_ref("OtcAmlScore")}
         }),
+        ("/api/otc/session/revoke", "post") => json!({
+            "type":"object","required":["revoked"],"properties":{"revoked":{"type":"boolean"}}
+        }),
         ("/api/otc/session", "get") | ("/api/otc/session/guest", "post") => json!({
-            "type":"object","properties":{"guest":{"type":"boolean","default":false},"token":{"type":"string"},"actor":{"type":"string"},"expires_at":{"type":"string","format":"date-time"},"wallets":{"type":"array","items":{
+            "type":"object","properties":{"guest":{"type":"boolean","default":false},"token":{"type":"string"},"actor":{"type":"string"},"expires_at":{"type":"string","format":"date-time"},
+            "signing_wallet":{"type":["object","null"],"properties":{"chain":{"type":"string"},"address":{"type":"string"}}},
+            "wallets":{"type":"array","items":{
                 "type":"object","required":["chain","address","aml_score"],
-                "properties":{"chain":{"type":"string"},"address":{"type":"string"},"aml_score":schema_ref("OtcAmlScore")}
+                "properties":{"chain":{"type":"string"},"address":{"type":"string"},"avatar":{"type":"string"},"aml_score":schema_ref("OtcAmlScore")}
             }}}
         }),
         ("/api/otc/offers" | "/api/otc/offers/mine", "get") => json!({

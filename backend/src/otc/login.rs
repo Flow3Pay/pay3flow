@@ -169,6 +169,7 @@ impl Service {
         repo::login::verify_wallet(&tx, &actor, &chain, &address).await?;
         super::avatar::record(&tx, &chain, &address, request.public_key.as_deref()).await?;
         tx.commit().await?;
+        tracing::debug!(%chain, "otc.session.wallet_signed_in");
         drop(client);
         self.session_info(&token).await
     }

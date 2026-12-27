@@ -4,14 +4,18 @@ use deadpool_postgres::GenericClient;
 use serde_json::Value;
 use uuid::Uuid;
 
-const OFFERS_BY_ACTOR: &str =
-    "SELECT * FROM otc_public_offers WHERE actor=$1 ORDER BY created_at DESC LIMIT 100";
+const OFFERS_BY_ACTOR: &str = "SELECT * FROM otc_public_offers
+    WHERE actor=$1 OR id IN (SELECT id FROM otc_guest_order_access WHERE actor=$1)
+    ORDER BY created_at DESC";
 const OPEN_OFFERS: &str = "SELECT * FROM otc_public_offers WHERE state='open' AND expires_at>now() AND body->>'ethereum_chain_id'='1' AND COALESCE(body->>'stablecoin','USDT') IN ('USDT','USDC') ORDER BY created_at DESC LIMIT 100";
 const OFFER_HISTORY: &str = "SELECT id, body, created_at FROM (\n                   SELECT id, body, created_at FROM otc_public_offers\n                   ORDER BY created_at DESC LIMIT $1\n                 ) recent ORDER BY created_at ASC";
 const LOCK_ACCOUNT: &str = "SELECT pg_advisory_xact_lock(hashtextextended($1,0))";
 const OFFER_BY_KEY: &str = "SELECT * FROM otc_public_offers WHERE actor=$1 AND idempotency_key=$2";
 const INSERT_OFFER: &str = "INSERT INTO otc_public_offers(id,actor,seller_ever,body,idempotency_key) VALUES($1,$2,$3,$4,$5) RETURNING *";
-const CANCEL_OFFER: &str = "UPDATE otc_public_offers SET state='cancelled' WHERE id=$1 AND actor=$2 AND state='open' RETURNING *";
+const CANCEL_OFFER: &str = "UPDATE otc_public_offers SET state='cancelled'
+    WHERE id=$1 AND state='open' AND (actor=$2 OR EXISTS (
+        SELECT FROM otc_guest_order_access WHERE id=$1 AND actor=$2
+    )) RETURNING *";
 
 /// An offer row: `(id, seller_ever, body, state, created_at, expires_at)`.
 pub(crate) type OfferRow = (Uuid, String, Value, String, DateTime<Utc>, DateTime<Utc>);
