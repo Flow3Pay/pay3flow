@@ -118,6 +118,14 @@ pub(crate) struct SolTransfer {
 
 impl WalletMaterial {
     pub(crate) fn sign_sol_transfer(&self, transfer: &SolTransfer) -> Result<Vec<u8>> {
+        self.sign_sol_return(transfer, None)
+    }
+
+    pub(crate) fn sign_sol_return(
+        &self,
+        transfer: &SolTransfer,
+        close_mint: Option<[u8; 32]>,
+    ) -> Result<Vec<u8>> {
         if self.chain() != super::Chain::Solana {
             return Err(invalid("SOL transfers require a Solana temporary wallet"));
         }
@@ -131,7 +139,22 @@ impl WalletMaterial {
         let to = Pubkey::new_from_array(transfer.to);
         let ix = solana_system_interface::instruction::transfer(&from, &to, transfer.lamports);
         let blockhash = Hash::new_from_array(transfer.recent_blockhash);
-        let message = Message::new_with_blockhash(&[ix], Some(&from), &blockhash);
+        let mut instructions = vec![ix];
+        if let Some(mint) = close_mint {
+            let ata = Pubkey::new_from_array(associated_token_address(&transfer.from, &mint));
+            // SPL rejects a nonempty account, reverting the whole transaction.
+            instructions.push(
+                spl_token_interface::instruction::close_account(
+                    &spl_token_interface::id(),
+                    &ata,
+                    &to,
+                    &from,
+                    &[],
+                )
+                .map_err(|_| invalid("could not close temporary SPL account"))?,
+            );
+        }
+        let message = Message::new_with_blockhash(&instructions, Some(&from), &blockhash);
         let mut transaction = Transaction::new_unsigned(message);
         transaction.sign(&[&keypair], blockhash);
         bincode::serialize(&transaction)

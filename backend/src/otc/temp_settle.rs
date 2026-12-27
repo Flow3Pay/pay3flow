@@ -20,6 +20,8 @@ use crate::route_engine::{
 };
 use serde_json::{json, Value};
 
+mod pool;
+
 const FEE_SWEEP_THRESHOLD_UNITS: u128 = 1_000_000;
 /// An EverWallet `sendTransaction` costs a few thousand nEver. The payer's
 /// `p2p_ever_fee_reserve` is added to the deposit, but the receiving
@@ -194,7 +196,7 @@ impl Service {
                 let reading = self.ton_native_balance(&rpcs, &treasury.address).await;
                 match reading {
                     Ok(balance) => {
-                        let required = TokenChain::Ton.gas_reserve().saturating_mul(2);
+                        let required = pool::TON_TREASURY_MINIMUM;
                         status.insert(
                             chain.to_string(),
                             json!({
@@ -273,6 +275,30 @@ impl Service {
             else {
                 continue;
             };
+            let ready = client.query_one(
+                "SELECT count(*) FROM otc_temp_wallets WHERE chain=$1 AND status='active' AND pool_state='ready'",
+                &[chain],
+            ).await;
+            match ready {
+                Ok(row) => {
+                    let count: i64 = row.get(0);
+                    entry.insert("ready_wallets".into(), json!(count));
+                    if count == 0
+                        && TokenChain::parse(chain).is_some()
+                        && entry.get("ready") == Some(&Value::Bool(true))
+                    {
+                        entry.insert("ready".into(), json!(false));
+                        entry.insert(
+                            "reason".into(),
+                            json!("no verified temporary wallet is available yet"),
+                        );
+                    }
+                }
+                Err(_) => {
+                    entry.insert("ready".into(), json!(false));
+                    entry.insert("reason".into(), json!("temporary wallet pool unavailable"));
+                }
+            }
             let fee_recipient = self.cfg.fee_recipients.get(chain.as_str());
             entry.insert("fee_recipient".into(), json!(fee_recipient));
             entry.insert(
@@ -331,6 +357,9 @@ impl Service {
         }
         if let Err(error) = self.ever_settlement_tick().await {
             tracing::warn!(error=%error, "otc.temp.ever_settlement_failed");
+        }
+        if let Err(error) = self.temp_pool_tick().await {
+            tracing::warn!(%error, "otc.temp.pool_failed");
         }
         lock.rollback().await?;
         Ok(())
@@ -633,9 +662,12 @@ impl Service {
                     return Ok(());
                 }
                 let balance = self.erc20_balance_of(&net, &row.address, &latest).await?;
-                if balance < gross {
+                let fees = repo::temp_pool::dust(&client, &row.wallet_id).await?;
+                if balance < gross
+                    || fees.is_some_and(|dust| balance != gross.saturating_add(dust as u128))
+                {
                     return Err(invalid(
-                        "verified payment is below the booked wallet balance",
+                        "verified payment does not match the booked wallet balance",
                     ));
                 }
                 let material = self.material(row)?;
@@ -751,7 +783,7 @@ impl Service {
                     .await?;
                     return Ok(());
                 }
-                self.recycle(&client, row).await?;
+                repo::temp_pool::close(&client, &row.trade_id, &row.role).await?;
                 self.retire_reserved_roles(&client, &row.trade_id).await?;
                 repo::temp_wallets::set_state(&client, &row.trade_id, "settled", None).await?;
                 repo::p2p::finish_trade(&client, &row.trade_id).await?;
@@ -862,7 +894,11 @@ impl Service {
             let balance = self
                 .intents_source_balance(&row.body, &row.chain, &row.address)
                 .await?;
-            if source_units > balance {
+            if source_units > balance
+                || repo::temp_pool::dust(client, &row.wallet_id)
+                    .await?
+                    .is_some()
+            {
                 tracing::debug!(trade=%row.trade_id, source_units, balance, "otc.temp.intents_over_budget");
                 return Err(Error::IntentsQuoteOverBudget);
             }
@@ -1787,7 +1823,7 @@ impl Service {
             let client = self.pool.get().await?;
             let treasury = self.ensure_treasury(&client, chain).await?;
             let balance = self.ton_native_balance(rpcs, &treasury.address).await?;
-            let required = TokenChain::Ton.gas_reserve().saturating_mul(2); // 1 TON
+            let required = pool::TON_TREASURY_MINIMUM;
             if balance < required {
                 return Err(super::error::Error::Conflict(format!(
                     "the {chain} treasury {} holds {} nanoton but needs {}; fund it before accepting",
@@ -1866,9 +1902,12 @@ impl Service {
                 let balance = self
                     .token_custody_balance(chain, rpcs, &row.address, &token)
                     .await?;
-                if balance < gross {
+                let fees = repo::temp_pool::dust(&client, &row.wallet_id).await?;
+                if balance < gross
+                    || fees.is_some_and(|dust| balance != gross.saturating_add(dust as u128))
+                {
                     return Err(invalid(
-                        "verified payment is below the booked wallet balance",
+                        "verified payment does not match the booked wallet balance",
                     ));
                 }
                 if !self
@@ -2036,7 +2075,7 @@ impl Service {
                         .await?;
                     }
                     Some(true) => {
-                        self.recycle(&client, row).await?;
+                        repo::temp_pool::close(&client, &row.trade_id, &row.role).await?;
                         self.retire_reserved_roles(&client, &row.trade_id).await?;
                         repo::temp_wallets::set_state(&client, &row.trade_id, "settled", None)
                             .await?;
@@ -2074,9 +2113,17 @@ impl Service {
         let balance = self
             .token_custody_balance(chain, rpcs, &row.address, &token)
             .await?;
+        check_remaining_fees(client, row, balance).await?;
         if !fee_sweep_required(balance) {
             self.retire_reserved_roles(client, &row.trade_id).await?;
-            repo::temp_wallets::return_to_pool(client, &row.wallet_id, &row.trade_id).await?;
+            repo::temp_wallets::return_to_pool(
+                client,
+                &row.wallet_id,
+                &row.trade_id,
+                temp_token(&row.body)?,
+                balance as i64,
+            )
+            .await?;
             tracing::info!(trade=%row.trade_id, balance, "otc.temp.token_dust_slot_reused");
             return Ok(());
         }
@@ -2420,6 +2467,10 @@ impl Service {
             return Ok(false);
         }
         let mut required = self.token_native_requirement(chain, rpcs).await?;
+        // Recover pre-queue TON deposits too. A first send deploys V4R2.
+        if chain == TokenChain::Ton && self.ton_seqno(rpcs, &row.address).await? == 0 {
+            required = pool::TON_ACTIVATION;
+        }
         if chain == TokenChain::Near {
             let token = if row.role == "usd_out" {
                 output_token(&row.body)?
@@ -2586,15 +2637,20 @@ impl Service {
                     return Ok(());
                 }
                 let balance = self.refund_balance(row, chain, rpcs).await?;
-                if row.body["offer_refund"] == "usd" {
+                // A reused address may already hold earlier trades' fees.
+                let dust = repo::temp_pool::dust(&client, &row.wallet_id).await?;
+                let balance = balance
+                    .checked_sub(dust.unwrap_or_default() as u128)
+                    .ok_or_else(|| invalid("wallet fee balance is missing"))?;
+                if row.body["offer_refund"] == "usd" || (dust.is_some() && balance > 0) {
                     // A stale balance read cannot discharge an already verified deposit.
                     let gross = amount::integer(
                         row.body["fee_policy"]["gross_units"]
                             .as_str()
                             .ok_or_else(|| invalid("missing refund amount"))?,
                     )?;
-                    if balance < gross {
-                        return Err(invalid("confirmed deposit is not yet available for refund"));
+                    if balance < gross || (dust.is_some() && balance != gross) {
+                        return Err(invalid("confirmed deposit does not match available refund"));
                     }
                 }
                 if balance == 0 {
@@ -2704,8 +2760,21 @@ impl Service {
         row: &repo::temp_wallets::SettlementRow,
         note: &str,
     ) -> Result<()> {
-        self.recycle(client, row).await?;
         self.retire_reserved_roles(client, &row.trade_id).await?;
+        let dust = repo::temp_pool::dust(client, &row.wallet_id)
+            .await?
+            .unwrap_or_default();
+        if dust > 0 {
+            return repo::temp_wallets::return_to_pool(
+                client,
+                &row.wallet_id,
+                &row.trade_id,
+                temp_token(&row.body)?,
+                dust,
+            )
+            .await;
+        }
+        repo::temp_pool::close(client, &row.trade_id, &row.role).await?;
         repo::temp_wallets::set_state(client, &row.trade_id, "refunded", Some(note)).await
     }
 
@@ -3071,7 +3140,7 @@ impl Service {
         client: &deadpool_postgres::Client,
         trade_id: &uuid::Uuid,
     ) -> Result<()> {
-        repo::temp_wallets::delete_role(client, trade_id, "usd_out").await
+        repo::temp_pool::close(client, trade_id, "usd_out").await
     }
 
     /// The net reached the payee: record the fee as collected, sweep the desk's
@@ -3094,9 +3163,17 @@ impl Service {
         let balance = self
             .erc20_balance_of(&net, &row.address, &json!("latest"))
             .await?;
+        check_remaining_fees(client, row, balance).await?;
         if !fee_sweep_required(balance) {
             self.retire_reserved_roles(client, &row.trade_id).await?;
-            repo::temp_wallets::return_to_pool(client, &row.wallet_id, &row.trade_id).await?;
+            repo::temp_wallets::return_to_pool(
+                client,
+                &row.wallet_id,
+                &row.trade_id,
+                temp_token(&row.body)?,
+                balance as i64,
+            )
+            .await?;
             tracing::info!(trade=%row.trade_id, balance, "otc.temp.dust_slot_reused");
             return Ok(());
         }
@@ -3130,32 +3207,41 @@ impl Service {
         }
         Ok(())
     }
+}
 
-    /// `create_based_on`: same seed, next index, fresh salt and ciphertext. The
-    /// child is kept in the reusable pool until a future deal attaches it.
-    async fn recycle(
-        &self,
-        client: &deadpool_postgres::Client,
-        row: &repo::temp_wallets::SettlementRow,
-    ) -> Result<()> {
-        let child = self.material(row)?.derive_next()?;
-        let sealed = temp_wallet::seal(&self.secrets_key, child.seed())?;
-        repo::temp_wallets::insert(
-            client,
-            &uuid::Uuid::new_v4(),
-            None,
-            row.role.as_str(),
-            &row.chain,
-            &child.address()?,
-            child.derivation_index(),
-            &sealed.salt,
-            &sealed.ciphertext,
-            Some(&row.wallet_id),
-            false,
-        )
-        .await?;
-        repo::temp_wallets::set_status(client, &row.wallet_id, "recycled").await
+/// Only the booked remainder and already recorded fees belong to the
+/// platform. A late transfer must never get swept or assigned to a new payer.
+async fn check_remaining_fees(
+    client: &deadpool_postgres::Client,
+    row: &repo::temp_wallets::SettlementRow,
+    balance: u128,
+) -> Result<()> {
+    let Some(dust) = repo::temp_pool::dust(client, &row.wallet_id).await? else {
+        return Ok(());
+    };
+    let policy = &row.body["fee_policy"];
+    let gross = amount::integer(
+        policy["gross_units"]
+            .as_str()
+            .ok_or_else(|| invalid("missing gross amount"))?,
+    )?;
+    let spent = if row.reserve_units.is_some() {
+        0
+    } else {
+        amount::integer(
+            row.source_units
+                .as_deref()
+                .or_else(|| policy["net_units"].as_str())
+                .ok_or_else(|| invalid("missing payout amount"))?,
+        )?
+    };
+    let expected = gross
+        .checked_sub(spent)
+        .and_then(|fee| fee.checked_add(dust as u128));
+    if expected != Some(balance) {
+        return Err(invalid("unreconciled wallet balance after payout"));
     }
+    Ok(())
 }
 
 /// Stablecoin custody chains that have a maintained SDK signer.
@@ -3192,7 +3278,7 @@ impl TokenChain {
             Self::Solana => 3_000_000,
             // Covers implicit-account storage and function-call gas. The
             // recipient's NEP-145 storage minimum is added separately.
-            Self::Near => 3_000_000_000_000_000_000_000,
+            Self::Near => 18_200_000_000_000_000_000_000,
             // Reserve for a TON wallet/jetton transfer (~0.5 TON).
             Self::Ton => 500_000_000,
         }

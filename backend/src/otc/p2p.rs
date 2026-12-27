@@ -569,41 +569,14 @@ impl Service {
             (Some(plan), Some((token, asset_id))) => {
                 let mut wallets = Vec::with_capacity(plan.len());
                 for (role, chain) in plan {
-                    let pooled = if matches!(
-                        role,
-                        super::temp_wallet::Role::Usd | super::temp_wallet::Role::UsdIn
-                    ) {
-                        repo::temp_wallets::lock_pool_slot(&tx, chain.id()).await?
+                    let contract = if role == super::temp_wallet::Role::UsdOut {
+                        &output_contract
                     } else {
-                        None
+                        &token
                     };
-                    let (material, sealed, address, wallet_id) = if let Some(slot) = pooled {
-                        let seed = super::temp_wallet::open(
-                            &self.secrets_key,
-                            &slot.salt,
-                            &slot.key_ciphertext,
-                        )?;
-                        let derivation_index = u32::try_from(slot.derivation_index)
-                            .map_err(|_| invalid("temporary wallet derivation index is invalid"))?;
-                        let material = super::temp_wallet::WalletMaterial::from_seed(
-                            chain,
-                            &seed[..],
-                            derivation_index,
-                            false,
-                        )?;
-                        (material, None, slot.address, Some(slot.id))
-                    } else {
-                        let material = super::temp_wallet::WalletMaterial::generate(chain)?;
-                        let sealed = super::temp_wallet::seal(&self.secrets_key, material.seed())?;
-                        let address = material.address()?;
-                        (material, Some(sealed), address, None)
-                    };
-                    let mut wallet = json!({
-                        "role": role.as_str(),
-                        "chain": chain.id(),
-                        "address": address,
-                        "status": "awaiting_payment",
-                    });
+                    let (wallet_id, mut wallet) = self
+                        .reserve_input(&tx, role.as_str(), chain, contract)
+                        .await?;
                     if matches!(
                         role,
                         super::temp_wallet::Role::Usd | super::temp_wallet::Role::UsdIn
@@ -611,7 +584,7 @@ impl Service {
                         wallet["token"] = json!(token);
                         wallet["asset_id"] = json!(asset_id);
                     }
-                    wallets.push((role, chain, address, sealed, material, wallet, wallet_id));
+                    wallets.push((role, chain, wallet, wallet_id));
                 }
                 let primary = wallets
                     .iter()
@@ -622,10 +595,10 @@ impl Service {
                         )
                     })
                     .ok_or_else(|| invalid("temporary wallet plan has no USD wallet"))?;
-                body["temp_wallet"] = primary.5.clone();
+                body["temp_wallet"] = primary.2.clone();
                 body["temp_wallets"] = json!(wallets
                     .iter()
-                    .map(|entry| entry.5.clone())
+                    .map(|entry| entry.2.clone())
                     .collect::<Vec<_>>());
                 if cross_network {
                     // A catalog match does not guarantee delivery on the destination chain.
@@ -635,7 +608,15 @@ impl Service {
                             .ok_or_else(|| invalid("deal fee terms are malformed"))?,
                     )?;
                     let (_, required) = self
-                        .temp_intents_quote(&body, primary.1.id(), &primary.2, net, true)
+                        .temp_intents_quote(
+                            &body,
+                            primary.1.id(),
+                            primary.2["address"]
+                                .as_str()
+                                .ok_or(Error::RouteUnavailable)?,
+                            net,
+                            true,
+                        )
                         .await?;
                     super::p2p_fee::book_intents_cost(&mut body["fee_policy"], required)?;
                     tracing::debug!(trade=%id, net, required, gross=?body["fee_policy"]["gross_units"], "otc.p2p.intents_deposit_booked");
@@ -648,32 +629,8 @@ impl Service {
         repo::p2p::insert_trade(&tx, &id, &offer_id, &owner, actor, &body, key, &pay_by).await?;
         if let Some(wallets) = temp_wallet {
             let mut primary = None;
-            for (role, chain, address, sealed, material, _, pooled_id) in wallets {
-                let wallet_id = if let Some(wallet_id) = pooled_id {
-                    repo::temp_wallets::attach_pool_slot(&tx, &wallet_id, &id, role.as_str())
-                        .await?;
-                    wallet_id
-                } else {
-                    let wallet_id = Uuid::new_v4();
-                    let sealed = sealed.ok_or_else(|| {
-                        invalid("new temporary wallet is missing encrypted key material")
-                    })?;
-                    repo::temp_wallets::insert(
-                        &tx,
-                        &wallet_id,
-                        Some(&id),
-                        role.as_str(),
-                        chain.id(),
-                        &address,
-                        material.derivation_index(),
-                        &sealed.salt,
-                        &sealed.ciphertext,
-                        None,
-                        false,
-                    )
-                    .await?;
-                    wallet_id
-                };
+            for (role, _, _, wallet_id) in wallets {
+                repo::temp_wallets::attach_pool_slot(&tx, &wallet_id, &id, role.as_str()).await?;
                 if matches!(
                     role,
                     super::temp_wallet::Role::Usd | super::temp_wallet::Role::UsdIn
@@ -2473,7 +2430,7 @@ impl Service {
                     self.credit_p2p(attempt, id, &kind, &evidence).await
                 };
                 if matches!(&credit, Err(Error::Database(error)) if matches!(error.as_db_error()
-                    .and_then(|db| db.constraint()), Some("otc_solana_evidence_once" | "otc_ever_evidence_once")))
+                    .and_then(|db| db.constraint()), Some("otc_solana_evidence_once" | "otc_ever_evidence_once" | "otc_temp_wallet_receipts")))
                 {
                     repo::p2p::reject_consumed_reference(client, &attempt, &reference).await?;
                     tracing::warn!(trade=%id, attempt=%attempt, "otc.p2p.duplicate_chain_evidence");

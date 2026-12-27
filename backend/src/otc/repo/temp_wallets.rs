@@ -14,10 +14,25 @@ const BY_ADDRESS: &str = "SELECT id,trade_id,role,chain,address,derivation_index
 const SET_STATUS: &str = "UPDATE otc_temp_wallets SET status=$2,updated_at=now() WHERE id=$1";
 const RECYCLE: &str =
     "UPDATE otc_temp_wallets SET trade_id=NULL,status='recycled',updated_at=now() WHERE id=$1";
-const RETURN_TO_POOL: &str = "WITH wallet AS (UPDATE otc_temp_wallets SET trade_id=NULL,funding_id=NULL,updated_at=now() WHERE id=$1 AND trade_id=$2 AND status='active' RETURNING id) UPDATE otc_temp_settlements SET state='settled',last_error=NULL,updated_at=now() WHERE trade_id=$2 AND wallet_id IN (SELECT id FROM wallet)";
+const RETURN_TO_POOL: &str = "WITH wallet AS (
+ UPDATE otc_temp_wallets SET trade_id=NULL,funding_id=NULL,role='usd',pool_state='preparing',
+ pool_token=$3,pool_dust=$4,
+ pool_polled_at=NULL,updated_at=now()
+ WHERE id=$1 AND trade_id=$2 AND status='active' AND EXISTS (
+   SELECT 1 FROM otc_temp_settlements WHERE wallet_id=$1 AND trade_id=$2 AND state IN ('payout_confirmed','refund_submitted','refund_claim'))
+ RETURNING id)
+ UPDATE otc_temp_settlements SET state=CASE WHEN state='payout_confirmed' THEN 'settled' ELSE 'refunded' END,
+ last_error=NULL,updated_at=now() WHERE trade_id=$2 AND wallet_id IN (SELECT id FROM wallet)";
 const TREASURY: &str = "SELECT id,chain,address,derivation_index,salt,key_ciphertext,raw FROM otc_temp_wallets WHERE role='treasury' AND trade_id IS NULL AND chain=$1 AND status='active' ORDER BY created_at LIMIT 1";
-const LOCK_POOL_SLOT: &str = "SELECT id,address,derivation_index,salt,key_ciphertext FROM otc_temp_wallets WHERE trade_id IS NULL AND funding_id IS NULL AND chain=$1 AND role IN ('usd','usd_in') AND status='active' ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED";
-const ATTACH_POOL_SLOT: &str = "UPDATE otc_temp_wallets SET trade_id=$2,role=$3,updated_at=now() WHERE id=$1 AND trade_id IS NULL AND status='active'";
+const LOCK_POOL_SLOT: &str =
+    "SELECT id,address,derivation_index,salt,key_ciphertext FROM otc_temp_wallets
+ WHERE trade_id IS NULL AND funding_id IS NULL AND chain=$1 AND role IN ('usd','usd_in')
+   AND status='active' AND pool_state='ready' AND (pool_token IS NULL OR pool_token=$2)
+   AND ($3 OR pool_dust=0)
+ ORDER BY pool_dust DESC,updated_at,id LIMIT 1 FOR UPDATE SKIP LOCKED";
+const ATTACH_POOL_SLOT: &str = "UPDATE otc_temp_wallets SET trade_id=$2,role=$3,updated_at=now()
+ WHERE id=$1 AND trade_id IS NULL AND funding_id IS NULL AND status='active' AND role=$3
+ AND (pool_state='leased' OR role='ever')";
 const DELETE_ROLE: &str = "UPDATE otc_temp_wallets SET status='deleted',updated_at=now() WHERE trade_id=$1 AND role=$2 AND status<>'deleted'";
 const INSERT_SETTLEMENT: &str = "INSERT INTO otc_temp_settlements(trade_id,wallet_id) VALUES($1,$2) ON CONFLICT (trade_id) DO NOTHING";
 const SETTLEMENT_STATE: &str = "SELECT state FROM otc_temp_settlements WHERE trade_id=$1";
@@ -63,7 +78,7 @@ const COMPLETE_GAS: &str = "UPDATE otc_temp_gas SET state='pending',reference=NU
 const NOTE_GAS_ERROR: &str = "UPDATE otc_temp_gas SET attempts=attempts+1,state=CASE WHEN attempts+1>=10 THEN 'failed' ELSE 'pending' END,reference=NULL,signed_transaction=NULL,submitted_at=NULL,last_error=$4,updated_at=now() WHERE trade_id=$1 AND role=$2 AND ((state='claim' AND $3::text IS NULL) OR (state='submitted' AND reference=$3))";
 const NOTE_GAS_BROADCAST_ERROR: &str = "UPDATE otc_temp_gas SET last_error=$4,updated_at=now() WHERE trade_id=$1 AND role=$2 AND state='submitted' AND reference=$3";
 const GAS_FUNDING_STATE: &str = "SELECT state FROM otc_temp_gas WHERE trade_id=$1 AND role=$2";
-const PENDING_TREASURY_SEND: &str = "SELECT EXISTS(SELECT 1 FROM otc_temp_gas g WHERE g.state='submitted' AND (g.chain=$1 OR (g.chain IS NULL AND EXISTS(SELECT 1 FROM otc_temp_wallets w WHERE w.address=g.address AND w.chain=$1)))) OR EXISTS(SELECT 1 FROM otc_temp_gas_topups WHERE chain=$1 AND state='submitted')";
+const PENDING_TREASURY_SEND: &str = "SELECT EXISTS(SELECT 1 FROM otc_temp_gas g WHERE g.state='submitted' AND (g.chain=$1 OR (g.chain IS NULL AND EXISTS(SELECT 1 FROM otc_temp_wallets w WHERE w.address=g.address AND w.chain=$1)))) OR EXISTS(SELECT 1 FROM otc_temp_gas_topups WHERE chain=$1 AND state='submitted') OR EXISTS(SELECT 1 FROM otc_temp_wallets WHERE chain=$1 AND pool_state='funding')";
 // Older envelopes can recover their chain from the wallet that received the gas.
 const GAS_TO_RECONCILE: &str = "
     WITH due AS (
@@ -867,8 +882,12 @@ pub(crate) async fn return_to_pool(
     client: &(impl GenericClient + Sync),
     id: &Uuid,
     trade_id: &Uuid,
+    token: &str,
+    dust: i64,
 ) -> Result<()> {
-    let returned = client.execute(RETURN_TO_POOL, &[id, trade_id]).await?;
+    let returned = client
+        .execute(RETURN_TO_POOL, &[id, trade_id, &token, &dust])
+        .await?;
     if returned != 1 {
         return Err(crate::otc::error::Error::Conflict(
             "temporary wallet could not be safely returned to the pool".into(),
@@ -902,9 +921,11 @@ pub(crate) async fn treasury(
 pub(crate) async fn lock_pool_slot(
     client: &(impl GenericClient + Sync),
     chain: &str,
+    token: &str,
+    input: bool,
 ) -> Result<Option<PooledWallet>> {
     Ok(client
-        .query_opt(LOCK_POOL_SLOT, &[&chain])
+        .query_opt(LOCK_POOL_SLOT, &[&chain, &token, &input])
         .await?
         .map(|row| PooledWallet {
             id: row.get("id"),
@@ -1095,7 +1116,7 @@ mod tests {
         assert!(ATTACH_POOL_SLOT.contains("trade_id IS NULL"));
         assert!(RETURN_TO_POOL.contains("SET trade_id=NULL"));
         assert!(RETURN_TO_POOL.contains("trade_id=$2 AND status='active'"));
-        assert!(RETURN_TO_POOL.contains("SET state='settled'"));
+        assert!(RETURN_TO_POOL.contains("THEN 'settled'"));
     }
 
     #[test]

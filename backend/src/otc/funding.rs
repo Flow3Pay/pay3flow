@@ -47,14 +47,12 @@ pub(super) fn order_address(network: &str, value: &str) -> Result<String> {
 }
 
 impl Service {
-    /// Every handoff gets a fresh address. This is also the replay boundary
-    /// for chain observers that locate a transfer without a wallet response.
-    async fn reserve_input(
+    pub(super) async fn create_wallet(
         &self,
         db: &(impl GenericClient + Sync),
         role: &str,
         chain: Chain,
-    ) -> Result<(Uuid, Value)> {
+    ) -> Result<(Uuid, String)> {
         let material = WalletMaterial::generate(chain)?;
         let address = material.address()?;
         let sealed = temp_wallet::seal(&self.secrets_key, material.seed())?;
@@ -76,6 +74,60 @@ impl Service {
         {
             return Err(Error::Conflict("could not reserve deposit wallet".into()));
         }
+        Ok((id, address))
+    }
+
+    /// Called inside the order transaction. An address cannot be handed out
+    /// between a worker checking its balance and confirming activation.
+    pub(super) async fn reserve_input(
+        &self,
+        db: &(impl GenericClient + Sync),
+        role: &str,
+        chain: Chain,
+        token: &str,
+    ) -> Result<(Uuid, Value)> {
+        let (id, address) = if chain == Chain::Everscale {
+            self.create_wallet(db, role, chain).await?
+        } else {
+            let (id, address) =
+                match repo::temp_wallets::lock_pool_slot(db, chain.id(), token, role != "usd_out")
+                    .await?
+                {
+                    Some(slot) => {
+                        let seed =
+                            temp_wallet::open(&self.secrets_key, &slot.salt, &slot.key_ciphertext)?;
+                        let key = WalletMaterial::from_seed(
+                            chain,
+                            &seed[..],
+                            slot.derivation_index as u32,
+                            false,
+                        )?;
+                        if key.address()? != slot.address {
+                            return Err(invalid(
+                                "temporary wallet key does not match deposit address",
+                            ));
+                        }
+                        (slot.id, slot.address)
+                    }
+                    // EOAs require no activation, even on a cold start.
+                    None if super::config::evm_chain_id(chain.id()).is_some() => {
+                        self.create_wallet(db, role, chain).await?
+                    }
+                    None => {
+                        return Err(Error::Conflict(format!(
+                            "no verified {} wallet available yet; retry the order",
+                            chain.id()
+                        )))
+                    }
+                };
+            if db.execute("UPDATE otc_temp_wallets SET pool_state='leased',role=$2,pool_token=$3,updated_at=now()
+                WHERE id=$1 AND status='active' AND trade_id IS NULL AND funding_id IS NULL
+                  AND (pool_state='ready' OR pool_state IS NULL)", &[&id,&role,&token]).await? != 1 {
+                return Err(Error::Conflict("temporary wallet is unavailable".into()));
+            }
+            tracing::debug!(%id,chain=chain.id(),role,"otc.temp.wallet_leased");
+            (id, address)
+        };
         Ok((
             id,
             json!({"role":role,"chain":chain.id(),"address":address,"status":"awaiting_payment"}),
@@ -190,7 +242,16 @@ impl Service {
         } else {
             (Chain::Everscale, "ever", "payout")
         };
-        let (wallet_id, mut input_wallet) = self.reserve_input(&tx, role, chain).await?;
+        let (wallet_id, mut input_wallet) = self
+            .reserve_input(
+                &tx,
+                role,
+                chain,
+                funding.terms["stablecoin_contract"]
+                    .as_str()
+                    .ok_or(Error::RouteUnavailable)?,
+            )
+            .await?;
         let mut wallet_ids = vec![wallet_id];
         let body = &mut funding.route;
         if buy {
@@ -226,7 +287,14 @@ impl Service {
             if custodial {
                 self.temp_treasury_gas_preflight(output).await?;
                 let (out_id, out) = self
-                    .reserve_input(&tx, "usd_out", Chain::parse(output)?)
+                    .reserve_input(
+                        &tx,
+                        "usd_out",
+                        Chain::parse(output)?,
+                        seller.terms["stablecoin_contract"]
+                            .as_str()
+                            .ok_or(Error::RouteUnavailable)?,
+                    )
                     .await?;
                 wallet_ids.push(out_id);
                 body["temp_wallets"] = json!([input_wallet, out]);

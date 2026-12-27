@@ -27,7 +27,7 @@ pub(crate) async fn view(db: &(impl GenericClient + Sync), actor: &str, id: Uuid
             ELSE f.terms->>'usdt_address'='' END,
         'state',CASE WHEN s.state='refunded' OR (o.state='cancelled' AND s.ever_state='paid') THEN 'refunded'
                      WHEN o.state='cancelled' THEN 'refunding' WHEN o.id IS NOT NULL THEN o.state
-                     WHEN f.expires_at<=now() AND a.state='prepared' THEN 'expired' ELSE a.state END,
+                     WHEN f.expires_at<=now() AND a.state IN ('prepared','failed') THEN 'expired' ELSE a.state END,
         'attempt',jsonb_build_object('id',a.id,'kind',a.kind,'instructions',a.instructions,'state',a.state,'reference',a.reference),
         'trade_id',a.trade_id)
         FROM otc_offer_funding f JOIN otc_p2p_attempts a ON a.funding_id=f.id
@@ -228,8 +228,16 @@ pub(crate) async fn attach(
         )
         .await?;
     let input: Uuid = row.get(0);
-    if db.execute("UPDATE otc_temp_wallets SET trade_id=$2 WHERE funding_id=$1 AND trade_id IS NULL AND status='active'",
-        &[&funding,&trade]).await? == 0 {return Err(invalid("funding wallet is missing"));}
+    let wallets = db
+        .query(
+            "UPDATE otc_temp_wallets SET trade_id=$2 WHERE funding_id=$1
+        AND trade_id IS NULL AND status='active' RETURNING id",
+            &[&funding, &trade],
+        )
+        .await?;
+    if !wallets.iter().any(|row| row.get::<_, Uuid>(0) == input) {
+        return Err(invalid("funding wallet is missing"));
+    }
     Ok(input)
 }
 
@@ -252,6 +260,29 @@ pub(crate) async fn refund(db: &(impl GenericClient + Sync), id: Uuid) -> Result
 }
 
 pub(crate) async fn expire(db: &(impl GenericClient + Sync)) -> Result<()> {
+    // Retire abandoned addresses only after a post-expiry observation. A
+    // submitted reference or even a provisional sighting keeps its lease.
+    db.execute(
+        "WITH due AS (
+        SELECT a.id FROM otc_p2p_attempts a JOIN otc_offer_funding f ON a.funding_id=f.id
+        JOIN otc_temp_wallets w ON w.id=a.temp_wallet_id AND w.funding_id=f.id
+        WHERE a.trade_id IS NULL AND a.state='prepared' AND a.reference IS NULL
+          AND a.deposit_seen_at IS NULL AND a.solana_broadcast_reference IS NULL
+          AND f.expires_at<=now() AND a.last_checked_at>=f.expires_at AND w.pool_state='leased'
+        ORDER BY f.expires_at LIMIT 50 FOR UPDATE OF a SKIP LOCKED
+    ), expired AS (
+        UPDATE otc_p2p_attempts SET state='failed',updated_at=now()
+        WHERE id IN (SELECT id FROM due) RETURNING funding_id
+    ) UPDATE otc_temp_wallets SET
+          status=CASE WHEN pool_dust>0 THEN 'active' ELSE 'recycled' END,
+          pool_state=CASE WHEN pool_dust>0 THEN 'preparing' ELSE 'closing' END,
+          funding_id=CASE WHEN pool_dust=0 THEN funding_id END,
+          pool_polled_at=NULL,updated_at=now()
+        WHERE funding_id IN (SELECT funding_id FROM expired) AND trade_id IS NULL
+          AND status='active' AND pool_state='leased'",
+        &[],
+    )
+    .await?;
     for row in db.query("UPDATE otc_public_offers SET state='cancelled' WHERE id IN (
         SELECT o.id FROM otc_public_offers o JOIN otc_offer_funding f ON f.id=o.id
         WHERE o.state='open' AND o.expires_at<=now() ORDER BY o.expires_at LIMIT 50 FOR UPDATE OF o SKIP LOCKED)

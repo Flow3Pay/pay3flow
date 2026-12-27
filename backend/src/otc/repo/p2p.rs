@@ -56,7 +56,10 @@ const SUBMIT_ATTEMPT: &str = "UPDATE otc_p2p_attempts SET reference=$2,last_poll
     reference_discovered=FALSE,
     solana_sighting_expires_height=CASE WHEN reference=$2 THEN solana_sighting_expires_height ELSE NULL END,
     state=CASE WHEN state IN ('prepared','failed') THEN 'submitted' ELSE state END,updated_at=now()
-    WHERE id=$1 AND (reference IS NOT DISTINCT FROM $3 OR reference=$2)";
+    WHERE id=$1 AND (reference IS NOT DISTINCT FROM $3 OR reference=$2)
+    AND (funding_id IS NULL OR trade_id IS NOT NULL OR EXISTS (
+      SELECT 1 FROM otc_temp_wallets w WHERE w.id=otc_p2p_attempts.temp_wallet_id
+        AND w.funding_id=otc_p2p_attempts.funding_id AND w.status='active'))";
 const ATTEMPT_STATE: &str = "SELECT state FROM otc_p2p_attempts WHERE id=$1";
 const LOCK_TRADE: &str = "SELECT * FROM otc_p2p_trades WHERE id=$1 FOR UPDATE";
 const OPEN_PAYMENT_ATTEMPT: &str = "SELECT id FROM otc_p2p_attempts WHERE trade_id=$1 AND kind='payment' AND state NOT IN ('failed','verified')";

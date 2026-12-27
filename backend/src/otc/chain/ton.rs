@@ -256,7 +256,8 @@ impl Service {
             .await?;
         let Some(account) = body["accounts"]
             .as_array()
-            .and_then(|accounts| accounts.first())
+            .ok_or_else(|| invalid("TON account list missing"))?
+            .first()
         else {
             return Ok(0);
         };
@@ -265,16 +266,17 @@ impl Service {
 
     async fn toncenter_seqno(&self, endpoint: &str, owner: &str) -> Result<u32> {
         let query = json!({"address": owner, "method": "seqno", "stack": []});
-        let body: Value = self
+        let response = self
             .ton_request(endpoint, || {
                 self.http
                     .post(format!("{}/api/v3/runGetMethod", Self::ton_base(endpoint)))
                     .json(&query)
             })
-            .await?
-            .error_for_status()?
-            .json()
             .await?;
+        let body: Value = match response.status() {
+            reqwest::StatusCode::BAD_REQUEST | reqwest::StatusCode::NOT_FOUND => Value::Null,
+            _ => response.error_for_status()?.json().await?,
+        };
         if body["exit_code"].as_i64() != Some(0) {
             let state: Value = self
                 .ton_request(endpoint, || {
@@ -347,7 +349,8 @@ impl Service {
             .await?;
         let Some(wallet) = body["jetton_wallets"]
             .as_array()
-            .and_then(|wallets| wallets.first())
+            .ok_or_else(|| invalid("TON jetton wallets missing"))?
+            .first()
         else {
             return Ok(0);
         };
@@ -671,16 +674,22 @@ impl Service {
         if Self::is_toncenter(endpoint) {
             return self.toncenter_seqno(endpoint, owner).await;
         }
-        if let Some(result) = self
+        let result = self
             .ton_get(
                 endpoint,
                 &format!("/v2/blockchain/accounts/{owner}/methods/seqno"),
             )
-            .await?
-        {
-            if result["success"].as_bool() == Some(true) {
-                return tonapi_seqno(&result);
+            .await;
+        // An undeployed account cannot run get-methods. Only an explicit
+        // account-state read may turn a rejected method into seqno zero.
+        match result {
+            Ok(Some(body)) if body["success"].as_bool() == Some(true) => {
+                return tonapi_seqno(&body)
             }
+            Ok(_) => {}
+            Err(crate::otc::Error::Http(error))
+                if error.status() == Some(reqwest::StatusCode::BAD_REQUEST) => {}
+            Err(error) => return Err(error),
         }
         let state = self
             .ton_get(endpoint, &format!("/v2/accounts/{owner}"))
@@ -749,8 +758,8 @@ impl Service {
                 Ok(Some(body)) => {
                     let entry = body["balances"]
                         .as_array()
-                        .into_iter()
-                        .flatten()
+                        .ok_or_else(|| invalid("TON jetton balances missing"))?
+                        .iter()
                         .find(|balance| {
                             address(&balance["jetton"])
                                 .and_then(canonical_address)
@@ -760,23 +769,9 @@ impl Service {
                     let Some(entry) = entry else {
                         return Ok(0);
                     };
-                    if let Some(balance) = number(&entry["balance"]).ok() {
-                        return Ok(balance);
-                    }
-                    let Some(wallet) = address(&entry["wallet_address"]) else {
-                        return Ok(0);
-                    };
-                    match self
-                        .ton_get(endpoint, &format!("/v2/accounts/{wallet}"))
-                        .await
-                    {
-                        Ok(Some(account)) => {
-                            return number(&account["balance"])
-                                .map_err(|_| invalid("TON jetton wallet balance is malformed"))
-                        }
-                        Ok(None) => return Ok(0),
-                        Err(error) => last = Some(error),
-                    }
+                    // The account endpoint reports native TON, not jetton units.
+                    return number(&entry["balance"])
+                        .map_err(|_| invalid("TON jetton balance is malformed"));
                 }
                 Ok(None) => return Ok(0),
                 Err(error) => last = Some(error),

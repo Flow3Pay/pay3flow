@@ -193,6 +193,26 @@ fn empty_cell() -> Result<Cell> {
 
 impl WalletMaterial {
     pub(crate) fn sign_ton_transfer(&self, transfer: &TonTransfer) -> Result<Vec<u8>> {
+        self.ton_message(transfer, false)
+    }
+
+    /// Carry the remaining balance, paying forwarding fees from the message.
+    /// Only the retirement worker uses this mode, never a jetton transfer.
+    pub(crate) fn sign_ton_return(&self, treasury: &str, seqno: u32, now: u32) -> Result<Vec<u8>> {
+        self.ton_message(
+            &TonTransfer {
+                to: treasury.to_owned(),
+                amount: 1,
+                jetton_wallet: None,
+                seqno,
+                now,
+                comment: None,
+            },
+            true,
+        )
+    }
+
+    fn ton_message(&self, transfer: &TonTransfer, drain: bool) -> Result<Vec<u8>> {
         if self.chain() != super::Chain::Ton {
             return Err(invalid("TON transfers require a TON temporary wallet"));
         }
@@ -241,14 +261,29 @@ impl WalletMaterial {
         let message = message
             .build()
             .map_err(|_| invalid("TON transfer message could not be built"))?;
-        let external = wallet
-            .create_external_msg(
+        let external = if drain {
+            use tonlib_core::wallet::versioned::v4::WalletExtMsgBodyV4;
+            let body = WalletExtMsgBodyV4 {
+                subwallet_id: wallet.wallet_id,
+                valid_until: transfer.now.saturating_add(VALID_FOR),
+                msg_seqno: transfer.seqno,
+                opcode: 0,
+                msgs_modes: vec![128],
+                msgs: vec![message.to_arc()],
+            }
+            .to_cell()
+            .and_then(|body| wallet.sign_external_body(&body))
+            .map_err(|_| invalid("TON return could not be signed"))?;
+            wallet.wrap_signed_body(body, transfer.seqno == 0)
+        } else {
+            wallet.create_external_msg(
                 transfer.now.saturating_add(VALID_FOR),
                 transfer.seqno,
                 transfer.seqno == 0,
                 &[message.to_arc()],
             )
-            .map_err(|_| invalid("TON external message could not be built"))?;
+        }
+        .map_err(|_| invalid("TON external message could not be built"))?;
         wallet.key_pair.secret_key.zeroize();
         BagOfCells::from_root(external)
             .serialize(true)
@@ -292,6 +327,25 @@ mod tests {
         let boc = BagOfCells::parse(&bytes).unwrap();
         assert_eq!(boc.num_roots(), 1);
         assert_eq!(message_hash(&bytes).unwrap().len(), 64);
+    }
+
+    #[test]
+    fn return_sends_entire_remaining_balance_to_treasury() {
+        let material = material();
+        let to = material.derive_next().unwrap().address().unwrap();
+        let bytes = material.sign_ton_return(&to, 3, 1_760_000_000).unwrap();
+        let msg = external_message(&bytes).unwrap();
+        assert!(msg.init.is_none());
+        let mut body = msg.body.value.parser();
+        body.seek(512 + 32 * 3).unwrap();
+        assert_eq!(body.load_u32(8).unwrap(), 0); // simple send
+        assert_eq!(body.load_u32(8).unwrap(), 128); // all remaining TON
+        let transfer = TransferMessage::parse(msg.body.value.reference(0).unwrap()).unwrap();
+        let CommonMsgInfo::InternalMessage(info) = transfer.common_msg_info else {
+            panic!("expected internal transfer")
+        };
+        assert_eq!(info.dest, TonAddress::from_str(&to).unwrap());
+        assert!(!info.bounce);
     }
 
     #[test]

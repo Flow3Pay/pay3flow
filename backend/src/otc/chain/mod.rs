@@ -395,6 +395,53 @@ impl Service {
         material.sign_evm_transfer(&transfer)
     }
 
+    /// Only send to the platform EOA. Bound the value by the maximum
+    /// possible transaction fee; unused EIP-1559 headroom stays as dust.
+    pub(crate) async fn evm_sign_gas_return(
+        &self,
+        material: &WalletMaterial,
+        net: &EvmNet,
+        treasury: &str,
+    ) -> Result<Option<Vec<u8>>> {
+        self.evm_chain_matches(net).await?;
+        let from = material.address()?;
+        let balance = number(
+            &self
+                .evm_agree(net, "eth_getBalance", json!([from, "latest"]))
+                .await?,
+        )?;
+        if balance == 0 {
+            return Ok(None);
+        }
+        let priority = self.evm_max_priority_fee(net).await?;
+        let cap = fee_cap(self.evm_base_fee(net).await?, priority)?;
+        if balance <= 21_000u128.saturating_mul(cap) {
+            return Ok(None);
+        }
+        let gas = self.evm_estimate_gas(net, &from, treasury, &[], 1).await?;
+        let value = balance.saturating_sub(gas.saturating_mul(cap));
+        if value == 0 {
+            return Ok(None);
+        }
+        let transfer = EvmTransfer {
+            chain_id: net.chain_id,
+            nonce: self
+                .evm_pending_nonce(net, &from)
+                .await?
+                .try_into()
+                .map_err(|_| invalid("invalid EVM nonce"))?,
+            gas_limit: gas
+                .try_into()
+                .map_err(|_| invalid("invalid EVM gas limit"))?,
+            max_fee_per_gas: cap,
+            max_priority_fee_per_gas: priority,
+            to: address_bytes(treasury)?,
+            value,
+            calldata: Vec::new(),
+        };
+        material.sign_evm_transfer(&transfer).map(Some)
+    }
+
     /// Publishes one already-signed external message to the Everscale network.
     /// Sending stays separate from signing so a caller persists the message
     /// hash before retrying an ambiguous broadcast.

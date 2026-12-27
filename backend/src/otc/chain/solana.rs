@@ -156,7 +156,12 @@ fn core(evidence: &Evidence) -> Value {
 }
 
 impl Service {
-    async fn solana_read(&self, endpoint: &str, method: &str, params: Value) -> Result<Value> {
+    pub(crate) async fn solana_read(
+        &self,
+        endpoint: &str,
+        method: &str,
+        params: Value,
+    ) -> Result<Value> {
         let body: Value = self
             .http
             .post(endpoint)
@@ -198,11 +203,13 @@ impl Service {
             {
                 Ok(value) => {
                     let mut total = 0u128;
-                    for account in value["value"].as_array().into_iter().flatten() {
+                    let accounts = value["value"].as_array()
+                        .ok_or_else(|| invalid("Solana token accounts missing"))?;
+                    for account in accounts {
                         let amount = &account["account"]["data"]["parsed"]["info"]["tokenAmount"]["amount"];
-                        if let Some(amount) = amount.as_str() {
-                            total = total.saturating_add(amount.parse().unwrap_or(0));
-                        }
+                        total = total.checked_add(amount.as_str().and_then(|n| n.parse().ok())
+                            .ok_or_else(|| invalid("malformed Solana token balance"))?)
+                            .ok_or_else(|| invalid("Solana token balance overflow"))?;
                     }
                     return Ok(total);
                 }
