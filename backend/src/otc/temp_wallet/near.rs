@@ -66,6 +66,38 @@ impl WalletMaterial {
         if transfer.amount_yocto == 0 {
             return Err(invalid("NEAR transfer amount must be positive"));
         }
+        let action = near_api_types::Action::Transfer(TransferAction {
+            deposit: near_api_types::NearToken::from_yoctonear(transfer.amount_yocto),
+        });
+        self.sign_near_action(&transfer.to, transfer.nonce, transfer.block_hash, action)
+    }
+
+    /// Release implicit account storage as well as the spendable balance.
+    pub(crate) fn sign_near_return(
+        &self,
+        treasury: &str,
+        nonce: u64,
+        block_hash: [u8; 32],
+    ) -> Result<(String, Vec<u8>)> {
+        let action =
+            Action::DeleteAccount(near_api_types::transaction::actions::DeleteAccountAction {
+                beneficiary_id: treasury
+                    .parse()
+                    .map_err(|_| invalid("invalid NEAR treasury"))?,
+            });
+        self.sign_near_action(&self.address()?, nonce, block_hash, action)
+    }
+
+    fn sign_near_action(
+        &self,
+        to: &str,
+        nonce: u64,
+        block_hash: [u8; 32],
+        action: Action,
+    ) -> Result<(String, Vec<u8>)> {
+        if self.chain() != super::Chain::Near {
+            return Err(invalid("expected NEAR wallet"));
+        }
         let public = self.public_key()?;
         let public: [u8; 32] = public
             .try_into()
@@ -74,9 +106,6 @@ impl WalletMaterial {
         let secret = near_api_types::crypto::secret_key::SecretKey::ED25519(
             near_api_types::crypto::secret_key::ED25519SecretKey::from_secret_key(*seed),
         );
-        let action = near_api_types::Action::Transfer(TransferAction {
-            deposit: near_api_types::NearToken::from_yoctonear(transfer.amount_yocto),
-        });
         let transaction = near_api_types::transaction::Transaction::V0(
             near_api_types::transaction::TransactionV0 {
                 signer_id: self
@@ -86,12 +115,11 @@ impl WalletMaterial {
                 public_key: near_api_types::PublicKey::ED25519(
                     near_api_types::crypto::public_key::ED25519PublicKey(public),
                 ),
-                nonce: transfer.nonce,
-                receiver_id: transfer
-                    .to
+                nonce,
+                receiver_id: to
                     .parse::<near_api_types::AccountId>()
                     .map_err(|_| invalid("NEAR recipient account is invalid"))?,
-                block_hash: near_api_types::CryptoHash(transfer.block_hash),
+                block_hash: near_api_types::CryptoHash(block_hash),
                 actions: vec![action],
             },
         );
