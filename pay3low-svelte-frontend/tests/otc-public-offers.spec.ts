@@ -116,9 +116,10 @@ async function setup(page: Page, options: { funding?: FundingFixture; signedIn?:
       const buy = body.offer.direction === "buy";
       const id = buy ? "b1d00002-50a6-42c6-8242-efa20da17656" : "a5c00001-50a6-42c6-8242-efa20da17656";
       const attempt = buy ? "payment" : "payout";
-      const recipient = buy ? "0x" + "7".repeat(40) : "0:" + "6".repeat(64);
+      const chain = body.offer.stablecoin_network || "ethereum";
+      const recipient = !buy ? "0:" + "6".repeat(64) : chain === "near" ? "temp.near" : chain === "ton" ? "0:" + "7".repeat(64) : "0x" + "7".repeat(40);
       const leg = buy
-        ? { chain: "ethereum", amount: "10915000", transfer_amount: "10915000", sender: eth, recipient }
+        ? { chain, amount: "10915000", transfer_amount: "10915000", sender: eth, recipient }
         : { chain: "everscale", amount: "10000000000000", transfer_amount: "10000050000000", sender: owner, recipient };
       const call = buy
         ? { family: "evm", chain_id: 1, nonce: "0x1", to: "0x" + "2".repeat(40), data: "0x1234" }
@@ -128,7 +129,9 @@ async function setup(page: Page, options: { funding?: FundingFixture; signedIn?:
         terms: { ...body.offer, background: true, fee_policy: { precision: 6, net_units: "10500000", fee_units: "315000", route_cost_units: "100000" } },
         attempt: { id: attempt, kind: attempt, state: "prepared", instructions: { qr_deposit: body.qr?.deposit, leg, call, submit_path: `/p2p/attempts/${attempt}/reference` } } };
     } else if (funding && path === `/offers/funding/${funding.order?.id}/address`) {
-      funding.order.destination_pending = false;
+      const leg = funding.order.attempt.instructions.leg;
+      if (body.network === leg.chain) leg.sender = body.address;
+      else funding.order.destination_pending = false;
       response = funding.order;
     } else if (funding && path === `/offers/funding/${funding.order?.id}`) response = funding.order;
     else if (funding && path.endsWith("/reference")) {
@@ -163,7 +166,7 @@ async function fill(page: Page) {
   await page.getByTestId("otc-offer-ever").fill("10.000000001");
   await page.getByTestId("otc-offer-usdt").fill("1.000001");
 }
-async function setConnectedWallet(page: Page, family: "evm" | "near", address: string, walletConnect = false) {
+async function setConnectedWallet(page: Page, family: "evm" | "near" | "everscale", address: string, walletConnect = false) {
   await page.evaluate(async ({ family, address, walletConnect }) => {
     const walletSessionModule = "/src/lib/wallet-session.ts";
     const { wallets } = await import(walletSessionModule);
@@ -1274,6 +1277,11 @@ test("AML shows two wallet assessments without blocking the order or connection"
   expect(lookups).toHaveLength(requests);
 });
 
+async function qrAmounts(page: Page) {
+  await page.getByTestId("otc-offer-ever").fill("10000");
+  await page.getByTestId("otc-offer-usdt").fill("10.5");
+}
+
 async function qrScreenshot(page: Page, name: string, mobile: boolean) {
   if (!process.env.OTC_QR_SHOTS || mobile) return;
   await page.evaluate(() => document.fonts.ready);
@@ -1282,7 +1290,7 @@ async function qrScreenshot(page: Page, name: string, mobile: boolean) {
 
 test("without QR funding the old wallet connection gate remains", async ({ page, isMobile }) => {
   await setup(page, { funding: { book: [] } });
-  await fill(page);
+  await qrAmounts(page);
   await expect(page.getByTestId("otc-connect-offer")).toHaveText(/Connect EVER Wallet/);
   await qrScreenshot(page, "before", isMobile);
 });
@@ -1293,7 +1301,7 @@ for (const buy of [false, true]) {
     const { calls } = await setup(page, { funding });
     if (buy) await page.locator(".bridgeForm .sideTabs").getByRole("button", { name: "Buy EVER" }).click();
     await setConnectedWallet(page, "evm", "");
-    await fill(page);
+    await qrAmounts(page);
     await page.getByTestId("otc-publish-offer").click();
     const dialog = page.getByTestId("otc-qr");
     await expect(dialog).toContainText(buy ? "10.915 USDT" : "10000.05 EVER");
@@ -1335,7 +1343,8 @@ for (const buy of [false, true]) {
       const { calls } = await setup(page, { funding, signedIn: connected !== "stable", verifiedEthereum: connected === "both" });
       if (buy) await page.locator(".bridgeForm .sideTabs").getByRole("button", { name: "Buy EVER" }).click();
       await setConnectedWallet(page, "evm", connected === "ever" ? "" : eth);
-      await fill(page);
+      if (connected !== "stable") await setConnectedWallet(page, "everscale", buy ? "0:" + "f".repeat(64) : ever);
+      await qrAmounts(page);
       await page.getByTestId("otc-publish-offer").click();
       const dialog = page.getByTestId("otc-qr");
       const direct = connected === "both" || connected === (buy ? "stable" : "ever");
@@ -1353,4 +1362,87 @@ for (const buy of [false, true]) {
       }
     });
   }
+}
+
+test("QR wallet option checks AML, shows just the network and prefills an editable address without signing in", async ({ page }) => {
+  const { calls } = await setup(page, { funding: { qr: true, book: [] } });
+  await page.locator('[aria-controls="wallet-connections"]').click();
+  await page.getByRole("button", { name: "QR · Everscale" }).click();
+  const picker = page.locator("#wallet-connections");
+  await picker.getByRole("textbox").fill(ever);
+  const code = picker.getByTestId("address-qr");
+  await expect(code.locator("img")).toHaveCount(1);
+  await expect(code.getByAltText("Everscale")).toBeVisible();
+  const image = await code.screenshot();
+  await picker.getByRole("button", { name: "Use for payouts" }).click();
+  await expect.poll(() => calls.some(c => c.path === "/wallet/aml" && c.body.address === ever)).toBe(true);
+  expect(calls.some(c => c.path.startsWith("/session"))).toBe(false);
+  await page.locator(".bridgeForm .sideTabs").getByRole("button", { name: "Buy EVER" }).click();
+  await setConnectedWallet(page, "evm", "");
+  await qrAmounts(page);
+  await page.getByTestId("otc-publish-offer").click();
+  const modal = page.getByTestId("otc-qr");
+  await modal.getByText("I’ve sent the transfer").click();
+  await expect(modal.getByRole("textbox")).toHaveValue(ever);
+  await modal.getByRole("textbox").clear();
+  await page.evaluate(base64 => {
+    Object.defineProperty(navigator, "mediaDevices", { value: {
+      async getUserMedia() {
+        const qr = new Image();
+        qr.src = "data:image/png;base64," + base64;
+        await qr.decode();
+        const canvas = document.createElement("canvas");
+        canvas.width = qr.width;
+        canvas.height = qr.height;
+        const stream = canvas.captureStream(5);
+        (window as any).camera = stream.getVideoTracks()[0];
+        canvas.getContext("2d")!.drawImage(qr, 0, 0);
+        return stream;
+      }
+    } });
+  }, image.toString("base64"));
+  await modal.getByText("Scan QR").click();
+  await expect(modal.getByRole("textbox")).toHaveValue(ever);
+  expect(await page.evaluate(() => (window as any).camera.readyState)).toBe("ended");
+  await modal.getByText("Confirm address").click();
+  await expect(modal).toHaveCount(0);
+});
+
+test("QR deposit does not try to reconnect previously verified wallets", async ({ page }) => {
+  await setup(page, { funding: { qr: true, book: [] }, signedIn: true, verifiedEthereum: true });
+  await setConnectedWallet(page, "evm", "");
+  await qrAmounts(page);
+  await page.getByTestId("otc-publish-offer").click();
+  await expect(page.getByTestId("address-qr")).toBeVisible();
+  await page.getByText("I’ve sent the transfer").click();
+  await expect(page.getByTestId("otc-qr").getByRole("textbox")).toBeVisible();
+});
+
+for (const network of ["ton", "near"]) {
+  test(`QR ${network} deposits collect the sender and reference before asking for the payout`, async ({ page }) => {
+    const { calls } = await setup(page, {
+      funding: { qr: true, book: [] },
+      destinationAssets: [
+        { symbol: "USDT", network: "ethereum", asset_id: "eth-usdt" },
+        { symbol: "USDT", network, asset_id: network + "-usdt" },
+      ],
+    });
+    await page.locator(".bridgeForm .sideTabs").getByRole("button", { name: "Buy EVER" }).click();
+    await page.getByRole("button", { name: /Select recipient network: Ethereum/ }).click();
+    await page.getByRole("option").filter({ hasText: network.toUpperCase() }).click();
+    await qrAmounts(page);
+    await page.getByTestId("otc-publish-offer").click();
+    const modal = page.getByTestId("otc-qr");
+    const next = modal.getByText("I’ve sent the transfer");
+    await expect(next).toBeDisabled();
+    const address = network === "near" ? "payer.near" : "0:" + "3".repeat(64);
+    await modal.getByLabel("Sender address").fill(address);
+    await expect(next).toBeDisabled();
+    const reference = network === "near" ? "1".repeat(32) : "a".repeat(64);
+    await modal.getByPlaceholder("Transaction hash").fill(reference);
+    await next.click();
+    await expect(modal.getByLabel("Your payout address")).toBeVisible();
+    expect(calls.filter(c => /\/(address|reference)$/.test(c.path)).map(c => c.body))
+      .toEqual([{ network, address }, { reference }]);
+  });
 }

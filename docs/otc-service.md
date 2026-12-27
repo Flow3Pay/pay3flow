@@ -51,7 +51,8 @@ bounce disabled. External payments have no WalletConnect supplement.
 The payout prompt accepts a raw address typed, pasted or decoded on the device
 from a camera frame or image. The user must review and confirm it. The wallet
 menu also offers **QR** on an unconnected network. This sets a payout address
-for the page and displays its network-only code. A connected wallet takes
+for the page, displays its network-only code and prefills the next payout
+prompt for review. A connected wallet takes
 precedence. These addresses grant no signing or account privileges.
 The local wallet icons are from [Meteor](https://meteorwallet.app/logo512.png)
 and [Tonkeeper](https://cdn.prod.website-files.com/614c99cf4f23700c8aa3752a/67894a5b18626943c462eaef_Tonkeeper.png).

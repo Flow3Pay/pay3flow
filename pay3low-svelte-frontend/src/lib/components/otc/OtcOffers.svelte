@@ -4,7 +4,7 @@
   import { locale } from "$lib/i18n";
   import { getBalances, request, sendAttempt, type Config, type Session, type Direction, type WalletBalance } from "$lib/otc/service";
   import { wallets } from "$lib/wallet-session";
-  import { qrAddresses, requestWalletConnection } from "$lib/wallet-dialog";
+  import { requestWalletConnection } from "$lib/wallet-dialog";
   import { sameWalletAddress } from "$lib/wallet-amount";
   import { isValidWalletAddress, paymentUsesWalletConnect } from "$lib/wallet-address";
   import { walletFamily } from "$lib/wallet-execution";
@@ -119,13 +119,13 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
   $: stablecoinPaysFromEthereum = stablecoinFamily === "evm";
   // An unresolved publication must retry the exact address associated with its key.
   $: connectedAddress = stablecoinFamily ? $wallets[stablecoinFamily]?.address ?? "" : "";
-  $: connectedEver = $wallets.everscale?.address || seller;
-  $: stableWallet = connectedAddress || (qrFunding && stablecoinPaysFromEthereum ? ethereumWallet : "");
-  $: external = direction === "buy" ? !stableWallet : !connectedEver;
-  $: receivingAddress = key ? savedAddress : stableWallet || (qrFunding && direction === "sell" ? $qrAddresses[stablecoinNetwork] || "" : "");
-  $: everAddress = connectedEver || (direction === "buy" ? $qrAddresses.everscale || "" : "");
-  $: qr = key ? savedQr : qrFunding && (external || !seller || seller !== connectedEver || !stableWallet || verifyPayer)
-    ? { deposit: external, ever_address: everAddress } : undefined;
+  // A retained proof can outlive the browser connection. Only live wallets
+  // bypass the corresponding QR step.
+  $: connectedEver = $wallets.everscale?.address || "";
+  $: external = direction === "buy" ? !connectedAddress : !connectedEver;
+  $: receivingAddress = key ? savedAddress : connectedAddress;
+  $: qr = key ? savedQr : qrFunding && (!connectedEver || !connectedAddress || seller !== connectedEver || verifyPayer)
+    ? { deposit: external, ever_address: connectedEver } : undefined;
   $: paymentWalletConnect = direction === "buy" && (key ? savedWalletConnect : paymentUsesWalletConnect(stablecoinNetwork, $wallets));
   $: verifyPayer = background && direction === "buy" && stablecoinPaysFromEthereum &&
     (!ethereumWallet || !sameWalletAddress("evm", receivingAddress, ethereumWallet));

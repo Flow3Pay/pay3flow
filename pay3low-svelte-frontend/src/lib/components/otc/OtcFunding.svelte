@@ -3,6 +3,7 @@
   import AddressQr from "../AddressQr.svelte";
   import QrAddressInput from "../QrAddressInput.svelte";
   import { networkLabel } from "$lib/otc/network";
+  import { qrAddresses } from "$lib/wallet-dialog";
   import { locale } from "$lib/i18n";
   import { p2pFormatUnits } from "$lib/otc/p2p";
   import type { OfferFunding } from "$lib/otc/public-offers";
@@ -80,6 +81,10 @@
       if (current.state !== order?.state) {
         error = "";
         onUpdate(current.state);
+      }
+      if (!order && current.destination_pending) {
+        const network = current.terms.direction === "sell" ? current.terms.stablecoin_network || "ethereum" : "everscale";
+        address = $qrAddresses[network] || "";
       }
       order = current;
       sent = !!localStorage.getItem(pendingKey);
@@ -187,6 +192,8 @@
           </div>
         </dialog>
       {/if}
+    {:else if pending && external}
+      <p>{say("Watching the temporary wallet. Do not send a second transfer.", "Проверяем временный кошелёк. Не отправляйте повторно.")}</p>
     {:else if pending}
       <p>{say("Do not send twice. If the wallet closed, enter the transaction hash to resume tracking.", "Не отправляйте повторно. Если кошелёк закрылся, укажите хеш транзакции для проверки.")}</p>
       <input bind:value={reference} placeholder={say("Transaction hash", "Хеш транзакции")} />
