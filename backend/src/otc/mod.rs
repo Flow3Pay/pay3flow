@@ -69,6 +69,7 @@ pub struct Service {
     pub(crate) secrets_key: Arc<str>,
     pub(crate) jwt: Jwt,
     pub(crate) http: reqwest::Client,
+    pub(crate) ton_pace: Arc<chain::ton::TonPacer>,
     pub(crate) near_intents: Option<NearIntentsProvider>,
     pub(crate) telegram: Option<crate::tg::bot::BotNotifier>,
     pub(crate) chat_rate: Arc<
@@ -98,19 +99,23 @@ impl Service {
         {
             anyhow::bail!("live OTC requires strong secrets");
         }
+        let ton_pace = Arc::new(chain::ton::TonPacer::new(std::time::Duration::from_millis(
+            cfg.ton_request_interval_ms,
+        )));
         Ok(Self {
             pool,
             cfg: Arc::new(cfg),
             secrets: SecretBox::new(secrets_key),
             secrets_key: Arc::from(secrets_key),
             jwt: Jwt::new(&format!("otc:{jwt_secret}")),
-            near_intents: None,
-            telegram: None,
-            chat_rate: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             http: reqwest::Client::builder()
                 .timeout(std::time::Duration::from_secs(15))
                 .redirect(reqwest::redirect::Policy::none())
                 .build()?,
+            ton_pace,
+            near_intents: None,
+            telegram: None,
+            chat_rate: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         })
     }
     pub fn with_near_intents(mut self, provider: NearIntentsProvider) -> Self {

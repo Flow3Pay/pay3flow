@@ -24,6 +24,9 @@
       "https://solana-rpc.publicnode.com"
     ]
   },
+  "ton_api_key": null,
+  "toncenter_api_key": null,
+  "ton_request_interval_ms": 1100,
   "origin": "https://app.example",
   "relay_origin": "https://relay.example",
   "matcher_actor": "https://relay.example/actors/fmatch",

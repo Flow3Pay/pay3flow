@@ -24,6 +24,7 @@ fn rpc_test_service() -> Service {
         secrets_key: Arc::from("fixture-key"),
         jwt: crate::core::jwt::Jwt::new("fixture-jwt"),
         http: reqwest::Client::new(),
+        ton_pace: Arc::new(super::chain::ton::TonPacer::new(std::time::Duration::ZERO)),
         near_intents: None,
         telegram: None,
         chat_rate: Default::default(),
@@ -202,6 +203,81 @@ async fn ton_treasury_uses_the_wallet_method_and_confirms_the_stored_boc() {
             confirmation
         );
     }
+    task.abort();
+}
+
+#[tokio::test]
+async fn ton_reads_retry_throttling_and_authenticate_each_provider() {
+    use axum::http::{header, HeaderMap, StatusCode};
+    use axum::{extract::Path, routing::get, Json, Router};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let tonapi_calls = Arc::new(AtomicUsize::new(0));
+    let tonapi_count = tonapi_calls.clone();
+    let app = Router::new()
+        .route(
+            "/v2/accounts/:owner",
+            get(move |Path(owner): Path<String>, headers: HeaderMap| {
+                let calls = tonapi_count.clone();
+                async move {
+                    assert_eq!(owner, "owner");
+                    assert_eq!(
+                        headers
+                            .get(header::AUTHORIZATION)
+                            .and_then(|value| value.to_str().ok()),
+                        Some("Bearer tonapi-key")
+                    );
+                    if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                        return (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            [(header::RETRY_AFTER, "0")],
+                            Json(json!({"error": "rate limit: anonymous tier"})),
+                        );
+                    }
+                    (
+                        StatusCode::OK,
+                        [(header::RETRY_AFTER, "0")],
+                        Json(json!({"balance": "42"})),
+                    )
+                }
+            }),
+        )
+        .route(
+            "/toncenter/api/v3/accountStates",
+            get(move |headers: HeaderMap| async move {
+                assert_eq!(
+                    headers
+                        .get("x-api-key")
+                        .and_then(|value| value.to_str().ok()),
+                    Some("toncenter-key")
+                );
+                Json(json!({"accounts": [{"balance": "7"}]}))
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut service = rpc_test_service();
+    {
+        let cfg = Arc::make_mut(&mut service.cfg);
+        cfg.ton_api_key = Some("tonapi-key".into());
+        cfg.toncenter_api_key = Some("toncenter-key".into());
+    }
+    assert_eq!(
+        service
+            .ton_native_balance(&[base.clone()], "owner")
+            .await
+            .unwrap(),
+        42
+    );
+    assert_eq!(tonapi_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        service
+            .ton_native_balance(&[format!("{base}/toncenter")], "owner")
+            .await
+            .unwrap(),
+        7
+    );
     task.abort();
 }
 
@@ -727,6 +803,7 @@ pub(super) async fn fixture() -> (Service, tokio::task::JoinHandle<()>, String) 
         secrets_key: Arc::from("fixture-key"),
         jwt: crate::core::jwt::Jwt::new("fixture-jwt"),
         http: reqwest::Client::new(),
+        ton_pace: Arc::new(super::chain::ton::TonPacer::new(std::time::Duration::ZERO)),
         near_intents: Some(fixture_intents(&base)),
         telegram: None,
         chat_rate: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
@@ -1535,6 +1612,7 @@ async fn p2p_fixture() -> (Service, tokio::task::JoinHandle<()>, String, String)
         secrets_key: Arc::from("fixture-key"),
         jwt: crate::core::jwt::Jwt::new("fixture-jwt"),
         http: reqwest::Client::new(),
+        ton_pace: Arc::new(super::chain::ton::TonPacer::new(std::time::Duration::ZERO)),
         near_intents: Some(fixture_intents(&base)),
         telegram: None,
         chat_rate: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
