@@ -13,7 +13,7 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
   import { saleRate, offerDecimal, offerTotal, offerEver, offerUnits, offerFloored, balanceUnits, offerShortfall, marketUsdtPerEver, marketUsdPerEver, walletNetworkBalance, MAX_OFFER_EVER_UNITS, MAX_OFFER_USDT_UNITS, type OfferFunding, type PublicOffer as Offer, type OfferHistoryPoint, type SaleTicketState, type Stablecoin } from "$lib/otc/public-offers";
   import { balanceInputValue, resolveWalletToken } from "$lib/token-catalog";
   import { readExtraTokenBalance } from "$lib/wallet-multichain";
-  export let startGuestOrder: () => Promise<void>;
+  export let startOrderSession: () => Promise<void>;
   export let config: Config | null;
   export let onDirection: (side: Direction) => void;
   export let onVerifyPayer: () => void;
@@ -38,6 +38,7 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
   // Server-owned product floor: fees must not dominate a small deal.
   let minStablecoinAmount = "30";
   let mirrorId = "", fundingId = "", fundingState = "";
+  export let depositPending = false;
   $: depositPending = !!fundingId && ["", "prepared", "submitted", "confirming"].includes(fundingState);
   $: background = !!config?.background_offers;
   $: qrFunding = background && !!config?.qr_funding;
@@ -266,7 +267,7 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
     if (!enabled || !valid) return;
     if (!session) {
       posting = true;
-      try { await startGuestOrder(); }
+      try { await startOrderSession(); }
       catch (reason) { error = reason instanceof Error ? reason.message : "Request failed"; return; }
       finally { posting = false; }
     }

@@ -15,7 +15,7 @@ function makeTrade(state = "quoted", direction = "buy", id = "booking-fixture") 
 async function fixtures(page: Page, options: { signedIn?: boolean; available?: boolean; state?: string; direction?: string; operator?: boolean; demo?: boolean; extra?: ReturnType<typeof makeTrade>[]; lostPrepare?: boolean; lostBooking?: boolean } = {}) {
   const trades = options.state ? [makeTrade(options.state, options.direction), ...(options.extra || [])] : options.extra || [];
   const attempts: any[] = [], rfqs: any[] = [], requests: { path: string; method: string; body: any; key?: string }[] = [];
-  const control = { holdRfq: false, releaseRfq: null as null | (() => void), holdPrivate: false, releasePrivate: null as null | (() => void), enabled: true, walletChains: ["ethereum", "everscale"], custodyChains: [] as string[], available: options.available ?? true, outage: false, sessionExpired: false, wallets: ["ethereum: 0xfixture", "everscale: 0:fixture"] };
+  const control = { signingWallet: null as null | {chain: string; address: string}, holdRfq: false, releaseRfq: null as null | (() => void), holdPrivate: false, releasePrivate: null as null | (() => void), enabled: true, walletChains: ["ethereum", "everscale"], custodyChains: [] as string[], available: options.available ?? true, outage: false, sessionExpired: false, wallets: ["ethereum: 0xfixture", "everscale: 0:fixture"] };
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.addInitScript(({ customer, desk, signedIn, operator }) => {
     localStorage.setItem("pay3flow-locale", "en");
@@ -34,7 +34,7 @@ async function fixtures(page: Page, options: { signedIn?: boolean; available?: b
     else if (path === "/listings") response = ["buy", "sell"].map(direction => ({ id: `${desk}/listings/${direction}`, name: `${direction} EVER`, publishes: { resourceConformsTo: direction === "buy" ? ever : usdt }, reciprocal: { resourceConformsTo: direction === "buy" ? usdt : ever } }));
     else if (path === "/session" && req.method() === "GET") {
       status = control.sessionExpired ? 401 : 200;
-      response = control.sessionExpired ? { error: "OTC authentication required" } : { token: "simulation-token", actor: options.operator ? desk : customer, desk: !!options.operator, expires_at: "2099-10-10T00:00:00Z", signing_wallet: null, wallets: control.wallets.map(value => ({ chain: value.split(": ")[0], address: value.split(": ")[1], verified_at: new Date().toISOString() })) };
+      response = control.sessionExpired ? { error: "OTC authentication required" } : { token: "simulation-token", actor: options.operator ? desk : customer, desk: !!options.operator, expires_at: "2099-10-10T00:00:00Z", signing_wallet: control.signingWallet, wallets: control.wallets.map(value => ({ chain: value.split(": ")[0], address: value.split(": ")[1], verified_at: new Date().toISOString() })) };
     }
     else if (path === "/trades") { response = structuredClone({ trades, rfqs }); if (control.holdPrivate) { control.holdPrivate = false; await new Promise<void>(resolve => control.releasePrivate = resolve); } }
     else if (path === "/rfqs") { rfqs.push({ id: "rfq-fixture", state: "waiting", actor: customer, ...body }); response = { id: "rfq-fixture" }; if (control.holdRfq) { control.holdRfq = false; await new Promise<void>(resolve => control.releaseRfq = resolve); } }
@@ -212,6 +212,7 @@ async function walletLoginFixtures(page: Page, reject = false) {
         selectedChain = body.chain; selectedAddress = body.chain === "ethereum" ? body.address.toLowerCase() : body.address;
         response = { id: `fixture-${selectedChain}`, message: `Pay3Flow OTC sign-in: ${selectedChain} ${selectedAddress}`, everscale_data: "Zml4dHVyZQ==" };
       } else {
+        if (path === "/session/proof") f.control.signingWallet = {chain: selectedChain, address: selectedAddress};
         f.control.wallets = [...f.control.wallets.filter(value => !value.startsWith(`${selectedChain}:`)), `${selectedChain}: ${selectedAddress}`];
         response = path === "/wallet/proof" ? { address: selectedAddress } : { token: "simulation-token", actor: customer, desk: false, expires_at: "2099-10-10T00:00:00Z", signing_wallet: { chain: selectedChain, address: selectedAddress }, wallets: f.control.wallets.map(value => ({ chain: value.split(": ")[0], address: value.split(": ")[1], verified_at: new Date().toISOString() })) };
       }

@@ -8,6 +8,8 @@ export const qrAddresses = writable<Record<string, string>>({});
 export type OtcWalletDialog = {
   qrNetworks?: string[];
   session: Session | null;
+  guest?: boolean;
+  guestDepositPending?: boolean;
   enabled: boolean;
   chains: WalletChain[];
   proofChains: string[];

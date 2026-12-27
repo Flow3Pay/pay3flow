@@ -33,6 +33,7 @@ async function setup(page: Page, options: { funding?: FundingFixture; signedIn?:
     if (signedIn && !sessionStorage.getItem("public-offer-fixture-initialized")) {
       sessionStorage.setItem("pay3flow.otc.session.v1", JSON.stringify(session));
       sessionStorage.setItem("public-offer-fixture-initialized", "1");
+      localStorage.setItem("pay3flow.wallet-families", '["everscale"]');
     }
     const browser = window as any;
     if (funded) localStorage.setItem("pay3flow.evm-connector", "pay3flow-injected");
@@ -44,6 +45,7 @@ async function setup(page: Page, options: { funding?: FundingFixture; signedIn?:
         if (funded && method === "eth_sendTransaction") await browser.walletConfirmation;
         if (funded && method === "eth_sendTransaction") return "0x" + "9".repeat(64);
         if (["eth_accounts", "eth_requestAccounts"].includes(method)) return [address];
+        if (method === "personal_sign") return "0x" + "a".repeat(130);
         if (method === "eth_chainId") return "0x1";
         if (method === "wallet_requestPermissions") return [{ parentCapability: "eth_accounts" }];
         throw new Error(`Unexpected Ethereum action ${method}`);
@@ -62,7 +64,8 @@ async function setup(page: Page, options: { funding?: FundingFixture; signedIn?:
         }
       });
     }
-    let permissions: any = {};
+    let permissions: any = JSON.parse(localStorage.getItem("pay3flow.wallet-families") || "[]").includes("everscale")
+      ? { accountInteraction: { address: ever, publicKey: "a".repeat(64) } } : {};
     browser.__ever = {
       request: async ({ method }: { method: string }) => {
         browser.everCalls.push(method);
@@ -104,7 +107,13 @@ async function setup(page: Page, options: { funding?: FundingFixture; signedIn?:
     }
     else if (path === "/config") response = { qr_funding: funding?.qr, funding_networks: funding?.qr ? ["ethereum", "solana", "near", "ton"] : undefined, background_offers: !!funding, funding_available: !!funding, enabled: false, available: false, public_offers_available: true, public_offer_directions: ["buy","sell"], p2p_available: !!options.deals, p2p_fee: { connection_fee_units: "500000" }, wallet_login_available: true, wallet_login_chains: ["everscale", "ethereum"], demo: false, desk: "", desk_name: "", ever_resource: "", usdt_resource: "" };
     else if (path === "/wallet/aml") response = { ...body, aml_score: 9 };
-    else if (path === "/session/challenge") response = { id: "challenge", message: "Sign in only; no transfer", everscale_data: btoa("sign-in") };
+    else if (path === "/session/challenge") {
+      if (body.chain === "ethereum") {
+        session.signing_wallet = {chain: body.chain, address: body.address};
+        session.wallets = [{ ...session.signing_wallet, verified_at: new Date().toISOString() }];
+      }
+      response = { id: "challenge", message: "Sign in only; no transfer", everscale_data: btoa("sign-in") };
+    }
     else if (path === "/p2p/assets") response = { assets: [], destination_assets: options.destinationAssets || [], buy_destination_assets: options.destinationAssets || [], min_stablecoin_amount: options.minStablecoinAmount ?? "0.000001" };
     else if (path === "/session/guest" || (path === "/session" && req.headers().authorization === "Bearer guest-token")) response = guest;
     else if (path === "/session/proof" || path === "/session") response = session;
@@ -1452,6 +1461,10 @@ for (const buy of [false, true]) {
       await qrAmounts(page);
       await page.getByTestId("otc-publish-offer").click();
       const dialog = page.getByTestId("otc-qr");
+      if (connected === "stable") {
+        await expect.poll(() => calls.filter(call => call.path === "/session/proof")).toHaveLength(1);
+        expect(calls.some(call => call.path === "/session/guest")).toBe(false);
+      }
       const direct = connected === "both" || connected === (buy ? "stable" : "ever");
       if (direct) {
         await expect.poll(() => calls.filter(call => call.path.endsWith("/reference")).length).toBe(1);
@@ -1604,12 +1617,15 @@ test("scanning the displayed QR on a phone fills the payout field and still requ
 
 test("QR deposit does not try to reconnect previously verified wallets", async ({ page }) => {
   await setup(page, { funding: { qr: true, book: [] }, signedIn: true, verifiedEthereum: true });
-  await setConnectedWallet(page, "evm", "");
+  // Keep the account connected through Ethereum while the EVER provider is absent.
+  await setConnectedWallet(page, "evm", eth);
+  await setConnectedWallet(page, "everscale", "");
   await qrAmounts(page);
   await page.getByTestId("otc-publish-offer").click();
   await expect(page.getByTestId("address-qr")).toBeVisible();
   await page.getByText("I’ve sent the transfer").click();
-  await expect(page.getByTestId("otc-qr").getByRole("textbox")).toBeVisible();
+  await expect(page.getByTestId("otc-qr")).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).everCalls)).not.toContain("requestPermissions");
 });
 
 for (const network of ["ton", "near"]) {
