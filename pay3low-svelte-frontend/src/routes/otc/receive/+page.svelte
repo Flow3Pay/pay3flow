@@ -29,14 +29,12 @@
   async function connectPhone() {
     if (busy) return;
     busy = true;
-    // The normal provider prompt runs on the phone. Even a previously
-    // authorized account needs explicit consent before sharing its address.
     const selection = await chooseWalletConnection([network], controller.signal);
-    if (selection) {
-      address = selection.wallet.address;
-      valid = true;
-    }
     busy = false;
+    if (!selection || controller.signal.aborted) return;
+    address = selection.wallet.address;
+    valid = true;
+    await send();
   }
 
   async function send() {
@@ -59,12 +57,8 @@
       ? say("Wallet connected for payouts. Return to your other device.", "Кошелёк подключён для получения. Вернитесь на другое устройство.")
       : say("Check and confirm the address on your other device.", "Проверьте и подтвердите адрес на другом устройстве.")}</p>
   {:else if connect}
-    <WalletMenu dialogOnly />
-    {#if address}
-      <p>{say("Share this wallet’s public address for payouts with the device showing the code?", "Передать публичный адрес этого кошелька для получения средств на устройство, где открыт код?")}</p>
-      <code>{address}</code>
-      <button type="button" disabled={busy} on:click={send}>{say("Confirm connection", "Подтвердить подключение")}</button>
-    {:else if !busy}
+    <WalletMenu phoneConnection />
+    {#if !busy && !failed}
       <button type="button" on:click={connectPhone}>{say("Connect wallet", "Подключить кошелёк")}</button>
     {/if}
   {:else if network}
@@ -77,7 +71,6 @@
 
 <style>
   main { max-width: 400px; margin: 8dvh auto; padding: 24px; display: grid; gap: 16px; color: var(--color-text); }
-  code { overflow-wrap: anywhere; }
   h1 { font-size: 22px; }
   p { margin: 0; line-height: 1.5; }
   button { padding: 14px; border: none; border-radius: 12px; background: var(--color-accent); color: #101010; cursor: pointer; }

@@ -95,7 +95,7 @@ export async function connectEverscale(): Promise<EverscaleConnection> {
 /** Restore permissions without requesting access or opening a wallet prompt. */
 export async function restoreEverscale(): Promise<EverscaleConnection | null> {
   const provider = await injectedProvider();
-  return connection(provider, await provider.request({ method: "getProviderState" }));
+  return connection(provider, await everRequest<EverscaleState>(provider, { method: "getProviderState" }));
 }
 
 export function observeEverscale(wallet: EverscaleConnection, changed: (wallet: EverscaleConnection | null) => void): () => void {

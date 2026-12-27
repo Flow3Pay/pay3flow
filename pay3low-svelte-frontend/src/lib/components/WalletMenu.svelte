@@ -10,7 +10,7 @@
   import { wallets, connectWallet, disconnectFamily, restoreWallets } from "$lib/wallet-session";
   import { avatarRevision, resolveAvatarTarget, type AvatarTarget } from "$lib/avatar-profile";
   import { getAnonymousUserId } from "$lib/anonymous-user";
-  import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, preferredWalletConnector, usesAppKitEvm, WALLETCONNECT_EVM_CONNECTOR_ID, walletFamily, type WalletFamily } from "$lib/wallet-execution";
+  import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, preferredWalletConnector, restoreWallet, usesAppKitEvm, WALLETCONNECT_EVM_CONNECTOR_ID, walletFamily, type WalletFamily } from "$lib/wallet-execution";
   import { request, getWalletCustody, otcEvmNetwork, otcP2pNetwork, setWalletCustody, walletNetwork, type WalletCustodyPreference } from "$lib/otc/service";
   import { mobileWalletLinks, type MobileWalletLink } from "$lib/mobile-wallet-links";
   import { qrAddresses, walletDialogMode, otcWalletDialog, walletConnectionNetwork, walletConnectionRequest, completeWalletConnection, venueWalletMenu, openWalletDialog, closeWalletDialog } from "$lib/wallet-dialog";
@@ -23,7 +23,7 @@
   import Toggle from "./Toggle.svelte";
   import WalletButton from "./WalletButton.svelte";
 
-  export let dialogOnly = false;
+  export let phoneConnection = false;
 
   const choices: { family: WalletFamily; network: string; label: string; icon: string; keywords: string }[] = [
     { family: "evm", network: "", label: "EVM", icon: "/icons/assets/eth.png", keywords: "ETH EVM эфир этериум" },
@@ -362,11 +362,16 @@
     const proof = provenAddress(requestedNetwork ? get(otcWalletDialog) : account, network);
     const allowQr = !request && !requestedNetwork && !wallet?.address && account?.qrNetworks?.includes(network);
     const reconnect = !allowQr && !request && (wallet || proof || requestedNetwork);
+    // A QR link must not forward a previously granted account silently.
+    // An unauthorized EVER Wallet opens its own permission prompt directly.
+    let chooseOnPhone = phoneConnection;
     let options: ConnectorOption[] = [];
     busy = family;
     error = "";
     try {
-      if (family === "evm") {
+      if (phoneConnection && family === "everscale") {
+        chooseOnPhone = !!(await restoreWallet(family));
+      } else if (family === "evm") {
         options = await evmWalletChoices();
         if (!options.length && !allowQr) throw new Error(copy("No injected EVM wallet was found in this browser"));
       } else if (family === "solana" || family === "sui" || family === "ton") {
@@ -384,14 +389,13 @@
       await connect(family, network, preferred);
       return;
     }
+    if ((allowQr || chooseOnPhone) && (family === "near" || family === "everscale")) {
+      options = [{ id: "", name: family === "near" ? "NEAR Wallet Selector" : "EVER Wallet", icon: choices.find(c => c.family === family)?.icon }];
+    }
     if (allowQr) {
-      // Keep the native chooser for networks that normally connect directly.
-      if (family === "near" || family === "everscale") {
-        options = [{ id: "", name: family === "near" ? "NEAR Wallet Selector" : "EVER Wallet", icon: choices.find(c => c.family === family)?.icon }];
-      }
       options = [...options, { id: "otc-payout-qr", name: $locale === "ru" ? "QR-код" : "QR code", icon: "/icons/wallets/qr.svg", qr: true }];
     }
-    if (allowQr || options.length > 1 || (!proof && (options[0]?.id === "walletconnect" || (requestedNetwork && family === "evm")))) {
+    if (allowQr || chooseOnPhone || options.length > 1 || (!proof && (options[0]?.id === "walletconnect" || (requestedNetwork && family === "evm")))) {
       const label = [...choices, ...evmNetworkChoices].find(choice => choice.network === network)?.label ?? network;
       connectorStep = { family, network, label, options, previousQuery: query };
       query = "";
@@ -479,7 +483,7 @@
     <path d="M5.85 8.65039L2.5 12.0004L5.85 15.3504" />
   </svg>
 {/snippet}
-{#if !dialogOnly}
+{#if !phoneConnection}
 <div class="walletMenu">
   <div class="walletControls">
     {#if avatar}
@@ -543,6 +547,9 @@
               {@const step = connectorStep}
               <div class="connector-options" role="region" aria-label={copy("Choose a compatible wallet")}>
                 <h3 class="stepTitle">{copy("Choose a wallet for {network}", { network: step.label })}</h3>
+                {#if phoneConnection}
+                  <p class="stepTitle">{$locale === "ru" ? "Публичный адрес выбранного кошелька будет передан на устройство с QR-кодом." : "The device showing the QR will receive the selected wallet’s public address."}</p>
+                {/if}
                 {#each connectorResults as option (option)}
                   <PickerOptionCard
                     role="button"

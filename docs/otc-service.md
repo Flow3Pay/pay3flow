@@ -61,9 +61,11 @@ Choose a network in the OTC wallet menu, then select **QR code** from the
 connection methods alongside WalletConnect when available. The connection
 screen shows a QR with the network icon and has no address field. Scan it
 in a phone browser with a compatible wallet. Opening the link immediately
-requests a connection using the usual provider or wallet chooser on the
-phone. Select the wallet and approve sharing its public address with
-**Confirm connection**. The original page checks the address with FlowAML,
+opens the wallet connection request on the phone. Select a provider if
+prompted. A wallet with existing permissions still requires a choice so
+opening a link alone cannot disclose its address. A successful connection
+sends the public address automatically. Canceling sends nothing.
+The original page checks the address with FlowAML,
 displays it in the wallet menu and prefills the next payout prompt without
 opening the camera. Use the disconnect icon to forget the address. A locally
 connected wallet takes precedence. Signing stays on the phone. Sharing an

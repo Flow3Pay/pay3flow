@@ -1315,7 +1315,7 @@ async function pasteQr(input: Locator, image: Buffer) {
   }, image.toString("base64"));
 }
 
-async function scanWithPhone(page: Page, code: Locator, fragment: string, address: string) {
+async function scanWithPhone(page: Page, code: Locator, fragment: string, address: string, authorized = false) {
   let suggested: string | null = null;
   await page.route("**/api/otc/wallet/qr", route => {
     const body = route.request().postDataJSON();
@@ -1348,20 +1348,21 @@ async function scanWithPhone(page: Page, code: Locator, fragment: string, addres
   if (fragment.startsWith("connect/")) {
     await phone.setViewportSize({ width: 390, height: 844 });
     await phone.route("**/api/otc/wallet/aml", route => route.fulfill({ json: { aml_score: 4 } }));
-    await phone.addInitScript(address => {
+    await phone.addInitScript(({ address, authorized }) => {
       const host = window as any;
       host.actions = [];
-      let permissions = {};
+      const granted = { accountInteraction: { address, publicKey: "a".repeat(64) } };
+      let permissions = authorized ? granted : {};
       host.__ever = {
         request: async ({ method }: { method: string }) => {
           host.actions.push(method);
           if (method === "getProviderState") return { selectedConnection: "mainnet", networkId: 42, permissions };
-          if (method === "requestPermissions") return permissions = { accountInteraction: { address, publicKey: "a".repeat(64) } };
+          if (method === "requestPermissions") return permissions = granted;
           throw new Error("Unexpected " + method);
         },
         addListener() {}, removeListener() {},
       };
-    }, address);
+    }, { address, authorized });
   }
   await phone.goto(link);
   return phone;
@@ -1487,13 +1488,12 @@ test("QR wallet shows only a code and requests wallet permission on the phone be
   await qrScreenshot(page, "wallet-qr", isMobile);
   const phone = await scanWithPhone(page, code, "connect/everscale", ever);
   await expect.poll(() => phone.evaluate(() => (window as any).actions)).toContain("requestPermissions");
-  await expect(phone.getByRole("textbox")).toHaveCount(0);
-  await expect(phone.getByText(ever)).toBeVisible();
-  expect(calls.some(c => c.path === "/wallet/aml")).toBe(false);
-  await qrScreenshot(phone, "wallet-phone", isMobile);
-  await phone.getByRole("button", { name: "Confirm connection" }).click();
   await expect(phone.getByRole("status")).toContainText("Wallet connected");
+  await expect(phone.getByRole("textbox")).toHaveCount(0);
+  await expect(phone.getByRole("button", { name: "Confirm connection" })).toHaveCount(0);
+  await expect(phone.getByText(ever)).toHaveCount(0);
   expect(await phone.evaluate(() => (window as any).actions)).not.toContain("signData");
+  await qrScreenshot(phone, "wallet-connected", isMobile);
   await phone.close();
   await expect(picker).toHaveCount(0);
   await expect.poll(() => calls.some(c => c.path === "/wallet/aml" && c.body.address === ever)).toBe(true);
@@ -1513,6 +1513,27 @@ test("QR wallet shows only a code and requests wallet permission on the phone be
   await expect(modal.getByText(/Camera unavailable/)).toHaveCount(0);
   await modal.getByRole("textbox").clear();
   await emptyQrAboveInput(modal);
+});
+
+test("a QR link cannot silently share a previously authorized wallet when the user cancels", async ({ page }) => {
+  const { calls } = await setup(page, { funding: { qr: true, book: [] } });
+  await page.locator('[aria-controls="wallet-connections"]').click();
+  const picker = page.locator("#wallet-connections");
+  await picker.getByRole("button", { name: "Connect Everscale wallet" }).click();
+  await picker.getByRole("button", { name: "Connect with QR code" }).click();
+  const phone = await scanWithPhone(page, picker.getByTestId("address-qr"), "connect/everscale", ever, true);
+  await expect(phone.getByRole("button", { name: "EVER Wallet", exact: true })).toBeVisible();
+  await phone.locator("#wallet-connections .closeButton").click();
+  await expect(phone.getByRole("button", { name: "Connect wallet", exact: true })).toBeVisible();
+  expect(await phone.evaluate(() => (window as any).actions)).not.toContain("requestPermissions");
+  expect(calls.some(c => c.path === "/wallet/aml")).toBe(false);
+  await expect(picker.getByTestId("address-qr")).toBeVisible();
+  await phone.getByRole("button", { name: "Connect wallet", exact: true }).click();
+  await phone.getByRole("button", { name: "EVER Wallet", exact: true }).click();
+  await expect(phone.getByRole("status")).toContainText("Wallet connected");
+  await phone.close();
+  await expect(picker).toHaveCount(0);
+  await expect.poll(() => calls.some(c => c.path === "/wallet/aml" && c.body.address === ever)).toBe(true);
 });
 
 test("the empty payout opens the QR scanner immediately and waits for address confirmation", async ({ page }) => {
