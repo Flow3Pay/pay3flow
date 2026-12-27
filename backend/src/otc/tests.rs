@@ -3562,6 +3562,28 @@ async fn p2p_recovers_a_lost_wallet_reply_despite_an_rpc_outage_at_expiry() {
     cleanup(service, task).await;
 }
 
+#[tokio::test]
+#[ignore = "requires OTC_TEST_DATABASE_URL"]
+async fn guest_order_sessions_are_isolated_revocable_and_never_verify_wallets() {
+    let (mut service, task, _, _) = p2p_fixture().await;
+    Arc::make_mut(&mut service.cfg).temp_wallets = true;
+    let guest = service.guest_session().await.unwrap();
+    let token = guest["token"].as_str().unwrap();
+    assert_eq!(guest["wallets"], json!([]));
+    assert_eq!(guest["guest"], true);
+    assert_ne!(
+        guest["actor"],
+        service.guest_session().await.unwrap()["actor"]
+    );
+    let (id, actor) = service.order_session(token).await.unwrap();
+    assert_eq!(actor, guest["actor"]);
+    assert!(service.session(token).await.is_err());
+    let db = service.pool.get().await.unwrap();
+    super::repo::login::revoke_session(&db, &id).await.unwrap();
+    assert!(service.order_session(token).await.is_err());
+    task.abort();
+}
+
 fn funding_request(buy: bool, target_id: Option<Uuid>) -> super::funding::FundingRequest {
     let (direction, address) = if buy {
         (Direction::Buy, "d")

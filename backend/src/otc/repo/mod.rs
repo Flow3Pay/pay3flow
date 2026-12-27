@@ -98,6 +98,15 @@ pub(crate) async fn enqueue(
 }
 impl Service {
     pub(crate) async fn session(&self, token: &str) -> Result<(Uuid, String)> {
+        let session = self.order_session(token).await?;
+        if session.1.starts_with("guest:") {
+            return Err(Error::Unauthorized);
+        }
+        Ok(session)
+    }
+
+    /// Only order operations accept a guest. No relay, login or wallet proof rights.
+    pub(crate) async fn order_session(&self, token: &str) -> Result<(Uuid, String)> {
         let sub = self.jwt.verify(token).map_err(|_| Error::Unauthorized)?;
         let id = sub
             .strip_prefix("otc:")
