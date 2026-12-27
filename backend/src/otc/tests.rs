@@ -54,6 +54,76 @@ fn fixture_intents(endpoint: &str) -> crate::route_engine::NearIntentsProvider {
 }
 
 #[tokio::test]
+async fn qr_ton_resolves_the_sender_transaction_hash_on_both_readers() {
+    use axum::{extract::Path, routing::get, Json, Router};
+    use base64::Engine;
+
+    let owner = format!("0:{}", "b".repeat(64));
+    let hash = "ab".repeat(32);
+    let timestamp = Utc::now().timestamp() - 301;
+    let tx = json!({
+        "hash":hash, "account":{"address":owner}, "utime":timestamp, "success":true,
+        "in_msg":{"hash":"cd".repeat(32),"msg_type":"ext_in_msg"}, "out_msgs":[{}]
+    });
+    let indexed = json!({
+        "hash":base64::engine::general_purpose::STANDARD.encode([0xab;32]),
+        "account":owner, "now":timestamp, "description":{"aborted":false},
+        "in_msg":{"hash":"cd".repeat(32)}, "out_msgs":[{}]
+    });
+    let empty = || async { Json(json!({"transactions":[]})) };
+    let app = Router::new()
+        .route(
+            "/v2/blockchain/transactions/:hash",
+            get(move |Path(id): Path<String>| {
+                let tx = tx.clone();
+                async move {
+                    assert_eq!(id.len(), 64);
+                    Json(tx)
+                }
+            }),
+        )
+        .route(
+            "/toncenter/api/v3/transactions",
+            get(
+                move |axum::extract::Query(query): axum::extract::Query<
+                    std::collections::HashMap<String, String>,
+                >| {
+                    let tx = indexed.clone();
+                    async move {
+                        let rows = if query.contains_key("hash") {
+                            vec![tx]
+                        } else {
+                            vec![]
+                        };
+                        Json(json!({"transactions":rows}))
+                    }
+                },
+            ),
+        )
+        .route("/v2/blockchain/accounts/:owner/transactions", get(empty))
+        .route("/toncenter/api/v3/transactionsByMessage", get(empty));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let endpoints = [base.clone(), format!("{base}/toncenter")];
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let service = rpc_test_service();
+    for (reference, account, expected) in [
+        ("ff".repeat(32), owner.clone(), None),
+        (hash.clone(), format!("0:{}", "e".repeat(64)), None),
+        (hash, owner, Some(true)),
+    ] {
+        assert_eq!(
+            service
+                .ton_message_confirmed(&endpoints, &reference, &account, None, None)
+                .await
+                .unwrap(),
+            expected
+        );
+    }
+    task.abort();
+}
+
+#[tokio::test]
 async fn ton_treasury_uses_the_wallet_method_and_confirms_the_stored_boc() {
     use super::temp_wallet::{ton, Chain, WalletMaterial};
     use axum::{

@@ -377,7 +377,7 @@ fn components() -> Value {
                     "state":{"type":"string"},
                     "reference":{"type":"string","nullable":true},
                     "instructions":{"type":"object","description":"Send the exact leg.transfer_amount in atomic units to leg.recipient. For a connected wallet use call and post the reference to submit_path relative to /api/otc.",
-                        "properties":{"qr_deposit":{"type":"boolean","description":"External transfer. Encode only leg.recipient. TON and NEAR require the sender address and transaction reference."},
+                        "properties":{"qr_deposit":{"type":"boolean","description":"External transfer. Encode only leg.recipient. TON and NEAR require the sender address and transaction reference. For TON, send the 64-digit hexadecimal sender wallet transaction hash or incoming message hash."},
                         "leg":{"type":"object","properties":{"chain":{"type":"string"},"sender":{"type":"string"},"recipient":{"type":"string"},"transfer_amount":{"type":"string"}}}}
                     }
                 }}

@@ -70,6 +70,9 @@ and [Tonkeeper](https://cdn.prod.website-files.com/614c99cf4f23700c8aa3752a/6789
 3. For TON and NEAR, save the sender via
    `POST /api/otc/offers/funding/{id}/address` with `network` and `address`
    and submit the transaction reference to the attempt's `submit_path`.
+   For TON, copy the sending wallet’s 64-digit hexadecimal transaction hash
+   or incoming message hash. The observer checks the sender and transfer on
+   both readers. For NEAR, use the base58 transaction hash.
    On Everscale, EVM and Solana, observers locate the transfer at the reserved
    address and bind the sender only after validating chain evidence.
 4. If `destination_pending` is true, post the payout address to the same
