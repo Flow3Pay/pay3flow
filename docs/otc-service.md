@@ -356,7 +356,9 @@ Each additional wallet verified in that session becomes another permanent
 login identity. For example, sign in with TON, verify Everscale, then reopen
 the profile with only Everscale or only TON. The same history and studio
 image follow the account, including when the image predates a wallet link.
-Conflicting account mappings are rejected. A scanned payout address or an
+On upgrade, unambiguous verified wallets on all supported networks become
+login identities, including expired transfer proofs. Existing bindings remain
+intact. Conflicting account mappings are rejected. A scanned payout address or an
 unsigned provider connection cannot link accounts.
 
 `GET /api/otc/session` returns permanent identities in `login_wallets`.

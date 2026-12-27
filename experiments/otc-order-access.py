@@ -47,8 +47,25 @@ with psycopg.connect(cursor_factory=psycopg.RawCursor) as db:
     deposit("other-account", "ethereum", "sender")
     db.execute("""INSERT INTO otc_login_wallets(chain,address,actor)
         VALUES ('ethereum','payout','recipient'),('ethereum','sender','owner')""")
+    # Before multichain login, only the short-lived transfer proof may remain.
+    old = deposit("guest:old", "ton", "0:old")
+    deposit("guest:old", "solana", "CaseSensitive")
+    deposit("guest:old", "solana", "casesensitive")
+    deposit("guest:old", "near", "ambiguous.near")
+    db.execute("""INSERT INTO otc_login_wallets VALUES ('everscale','0:ever','legacy',now())""")
+    db.execute("""INSERT INTO otc_wallets(actor,chain,address,verified_at) VALUES
+        ('legacy','ton','0:old',now()-interval '30 days'),
+        ('legacy','solana','CaseSensitive',now()-interval '30 days'),
+        ('legacy','near','ambiguous.near',now()),
+        ('other','near','ambiguous.near',now())""")
     migrate()
     migrate()
+    assert set(db.execute("SELECT chain,address FROM otc_login_wallets WHERE actor='legacy'")) == {
+        ("everscale", "0:ever"), ("ton", "0:old"), ("solana", "CaseSensitive")}
+    assert not db.execute("SELECT 1 FROM otc_login_wallets WHERE chain='near'").fetchall()
+    assert len(db.execute(mine, ("legacy",)).fetchall()) == 2
+    assert db.execute(view, ("legacy", old)).fetchone()[0]["state"] == "open"
+    assert db.execute(cancel, (old, "legacy")).fetchone()[0] == old
     for stranger in ("other", "recipient"):
         assert not db.execute(mine, (stranger,)).fetchall()
         assert not db.execute(view, (stranger, order)).fetchall()

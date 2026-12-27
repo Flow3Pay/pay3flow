@@ -10,16 +10,10 @@ const SET_AVATAR: &str =
     "INSERT INTO otc_avatars(chain,address,avatar,updated_at) VALUES($1,$2,$3,now()) \
              ON CONFLICT(chain,address) DO UPDATE SET \
              avatar=EXCLUDED.avatar,updated_at=now()";
-const ACTOR_WALLETS: &str = "SELECT chain,address FROM otc_login_wallets WHERE actor=$1
-     UNION SELECT chain,address FROM otc_wallets WHERE actor=$1 ORDER BY chain,address";
-// Only legacy wallets need case folding. Proofs supply canonical addresses
-// for the other chains, including case-sensitive Solana and TRON keys.
-const ACTOR_AVATARS: &str = "SELECT w.chain,w.address,a.avatar FROM (
-             SELECT chain,address FROM otc_login_wallets WHERE actor=$1
-             UNION SELECT chain,address FROM otc_wallets WHERE actor=$1
-             ) w \
-             JOIN otc_avatars a ON a.chain=w.chain AND a.address=\
-             CASE WHEN w.chain IN ('ethereum','everscale') THEN lower(w.address) ELSE w.address END";
+const ACTOR_WALLETS: &str =
+    "SELECT chain,address FROM otc_login_wallets WHERE actor=$1 ORDER BY chain,address";
+const ACTOR_AVATARS: &str = "SELECT w.chain,w.address,a.avatar FROM otc_login_wallets w
+     JOIN otc_avatars a USING(chain,address) WHERE w.actor=$1";
 const AVATARS_FOR: &str =
     "SELECT address,avatar FROM otc_avatars WHERE chain=$1 AND address = ANY($2)";
 const AVATAR_FOR: &str = "SELECT avatar FROM otc_avatars WHERE chain=$1 AND address=\
