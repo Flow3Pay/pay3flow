@@ -106,6 +106,9 @@ interface TonConnect {
   onModalStateChange?(callback: (state: { open?: boolean; status?: string }) => void): () => void;
   connector: { connect(source: { jsBridgeKey: string }): void };
   openModal(): Promise<void>;
+  onSingleWalletModalStateChange(callback: (state: { status: string }) => void): () => void;
+  openSingleWalletModal(wallet: string): Promise<void>;
+  closeSingleWalletModal(): void;
   closeModal?(): void;
   sendTransaction(input: {
     validUntil: number;
@@ -231,7 +234,10 @@ function rememberWallet(family: "solana" | "sui" | "ton", id: string): void {
 export async function extraWalletChoices(network: string): Promise<ExtraWalletChoice[]> {
   if (network === "ton") {
     const trust = record((window as Window & { trustwallet?: unknown }).trustwallet);
-    const choices = [{ id: "tonconnect", name: "TON Connect", icon: "/icons/wallets/tonconnect.png" }];
+    const choices = [
+      { id: "tonconnect", name: "TON Connect", icon: "/icons/wallets/tonconnect.png" },
+      { id: "tonkeeper", name: "Tonkeeper", icon: "/icons/wallets/tonkeeper.png" },
+    ];
     if (record(trust?.tonconnect)) choices.unshift({ id: "trustwallet", name: "Trust Wallet", icon: "/icons/wallets/trustwallet.png" });
     return choices;
   }
@@ -507,10 +513,12 @@ export async function connectExtraWallet(network: string, connectorId?: string):
       let unsubscribe = () => {};
       let unsubscribeModal = () => {};
       let opened = false;
+      const single = connectorId === "tonkeeper";
+      const close = () => single ? ui.closeSingleWalletModal() : ui.closeModal?.();
       const cleanup = () => { unsubscribe(); unsubscribeModal(); };
       const timeout = window.setTimeout(() => {
         cleanup();
-        ui.closeModal?.();
+        close();
         reject(new Error("TON wallet connection timed out"));
       }, 120_000);
       const fail = (error: Error) => {
@@ -539,16 +547,17 @@ export async function connectExtraWallet(network: string, connectorId?: string):
       // UI exposes the state as `{ status: "opened" | "closed" }`; older
       // releases used `{ open: boolean }`. Support both so cancelling never
       // leaves the page scroll-locked for the full timeout.
-      unsubscribeModal = ui.onModalStateChange?.(state => {
+      const changed = (state: { open?: boolean; status?: string }) => {
         const open = state.open ?? state.status === "opened";
         if (open) { opened = true; return; }
         if (!opened || ui.connected) return;
         window.clearTimeout(timeout);
         cleanup();
-        ui.closeModal?.();
+        close();
         reject(new Error("TON wallet connection was cancelled"));
-      }) ?? (() => {});
-      void ui.openModal().catch(fail);
+      };
+      unsubscribeModal = single ? ui.onSingleWalletModalStateChange(changed) : ui.onModalStateChange?.(changed) ?? (() => {});
+      void (single ? ui.openSingleWalletModal("tonkeeper") : ui.openModal()).catch(fail);
     });
     const account = ui.account;
     if (!account || account.chain !== "-239") throw new Error("TON wallet did not connect to mainnet");

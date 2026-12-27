@@ -13,7 +13,10 @@
   import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, preferredWalletConnector, usesAppKitEvm, WALLETCONNECT_EVM_CONNECTOR_ID, walletFamily, type WalletFamily } from "$lib/wallet-execution";
   import { request, getWalletCustody, otcEvmNetwork, otcP2pNetwork, setWalletCustody, walletNetwork, type WalletCustodyPreference } from "$lib/otc/service";
   import { mobileWalletLinks, type MobileWalletLink } from "$lib/mobile-wallet-links";
-  import { walletDialogMode, otcWalletDialog, walletConnectionNetwork, walletConnectionRequest, completeWalletConnection, venueWalletMenu, openWalletDialog, closeWalletDialog } from "$lib/wallet-dialog";
+  import { qrAddresses, walletDialogMode, otcWalletDialog, walletConnectionNetwork, walletConnectionRequest, completeWalletConnection, venueWalletMenu, openWalletDialog, closeWalletDialog } from "$lib/wallet-dialog";
+  import QrAddressInput from "./QrAddressInput.svelte";
+  import AddressQr from "./AddressQr.svelte";
+  import { networkLabel } from "$lib/otc/network";
   import PickerOptionCard from "./PickerOptionCard.svelte";
   import AvatarStudio from "./AvatarStudio.svelte";
   import WalletAml from "./WalletAml.svelte";
@@ -42,8 +45,14 @@
     const family = walletFamily(network);
     if (family) void selectChoice(family, network);
   }
+  let qrNetwork = "", qrValue = "", qrValid = false;
+  function saveQr(address: string) {
+    if (address) void request("/wallet/aml", "", { network: qrNetwork, address }).catch(() => {});
+    $qrAddresses[qrNetwork] = address;
+    closeWalletDialog();
+  }
   let query = "";
-  $: if (!open) { query = ""; error = ""; connectorStep = null; evmStep = null; }
+  $: if (!open) { qrNetwork = ""; query = ""; error = ""; connectorStep = null; evmStep = null; }
   let searchInput: HTMLInputElement;
   let busy: WalletFamily | null = null;
   let error = "";
@@ -300,7 +309,8 @@
     if (!open || handoff) return;
     if (event.key === "Escape") {
       event.preventDefault(); event.stopImmediatePropagation();
-      if (connectorStep && !working) leaveConnectorStep();
+      if (qrNetwork) qrNetwork = "";
+      else if (connectorStep && !working) leaveConnectorStep();
       else closeWalletDialog();
       return;
     }
@@ -316,7 +326,7 @@
       return;
     }
     if (event.key !== "Tab") return;
-    const items = [...dialog.querySelectorAll<HTMLElement>('input:not(:disabled), button:not(:disabled), .optionCard[tabindex="0"]')].filter(node => node.tabIndex >= 0 && node.checkVisibility());
+    const items = [...dialog.querySelectorAll<HTMLElement>('input:not(:disabled), textarea:not(:disabled), button:not(:disabled), .optionCard[tabindex="0"]')].filter(node => node.tabIndex >= 0 && node.checkVisibility());
     const first = items[0], last = items.at(-1);
     if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
     else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
@@ -496,7 +506,16 @@
       <div class="resultPanel">
         <div class="walletList" id="wallet-search-results">
           <section class="section">
-            {#if connectorStep}
+            {#if qrNetwork}
+              <div class="qrEntry">
+                <h3>{networkLabel(qrNetwork)} · QR</h3>
+                <QrAddressInput network={qrNetwork} label={$locale === "ru" ? "Адрес получения без подключения кошелька" : "Payout address without connecting a wallet"} bind:value={qrValue} bind:valid={qrValid} />
+                {#if qrValid}<AddressQr network={qrNetwork} address={qrValue.trim()} />{/if}
+                <button type="button" disabled={!qrValid} on:click={() => saveQr(qrValue.trim())}>{$locale === "ru" ? "Использовать для получения" : "Use for payouts"}</button>
+                {#if $qrAddresses[qrNetwork]}<button type="button" on:click={() => saveQr("")}>{$locale === "ru" ? "Удалить адрес" : "Remove address"}</button>{/if}
+                <button type="button" on:click={() => qrNetwork = ""}>{copy("Back to networks")}</button>
+              </div>
+            {:else if connectorStep}
               {@const step = connectorStep}
               <div class="connector-options" role="region" aria-label={copy("Choose a compatible wallet")}>
                 <h3 class="stepTitle">{copy("Choose a wallet for {network}", { network: step.label })}</h3>
@@ -543,6 +562,11 @@
                       ariaLabel={busy === choice.family ? copy("Connecting…") : label}
                       onSelect={() => selectChoice(choice.family, choice.network)}
                     />
+                    {#if account?.qrNetworks?.includes(choice.network) && !address}
+                      <button class="cardAction qrChoice" type="button" disabled={working} aria-label={`QR · ${choice.label}`}
+                        title={$qrAddresses[network] || "QR"}
+                        on:click={() => { qrNetwork = network; qrValue = $qrAddresses[network] || ""; }}>QR{$qrAddresses[network] ? " ✓" : ""}</button>
+                    {/if}
                     {#if connected}
                       {@const amlNetwork = wallet?.family === "evm" ? evmNetwork(wallet.chainId) : network}
                       {#if address && amlNetwork}
@@ -622,6 +646,11 @@
   .walletChoice.connected { margin-block: 4px; border-radius: 9px; background: var(--color-panel-soft); }
   .walletRow { display: flex; align-items: center; }
   .walletRow :global(.optionCard) { min-width: 0; flex: 1; }
+  .qrEntry { display: grid; gap: 12px; padding: 12px; }
+  .qrEntry :global(.code) { max-width: 175px; }
+  .qrEntry button { background: transparent; padding: 12px; color: inherit; border: 1px solid var(--color-border); border-radius: 12px; cursor: pointer; }
+  .qrEntry button:disabled { opacity: .5; cursor: default; }
+  .cardAction.qrChoice { color: var(--color-accent-text); font-weight: bold; }
   .cardAction, .info, .payoutToggle { display: grid; place-items: center; flex: none; padding: 0; border: 0; background: transparent; color: var(--color-text-soft); }
   .cardAction, .payoutToggle { width: 44px; margin-right: 6px; }
   .cardAction:hover, .info:hover { color: var(--color-text); }

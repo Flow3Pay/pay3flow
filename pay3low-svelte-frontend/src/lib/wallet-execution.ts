@@ -543,7 +543,7 @@ async function nearSelector() {
       ]);
       return setupWalletSelector({
         network: "mainnet",
-        modules: [...injectedNearModules(), setupMyNearWallet(), setupHereWallet(), setupMeteorWallet()],
+        modules: [...injectedNearModules(), setupMyNearWallet(), setupHereWallet(), setupMeteorWallet({ iconUrl: "/icons/wallets/meteor.png" })],
       });
     })();
   }
