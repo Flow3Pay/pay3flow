@@ -330,6 +330,25 @@ mod tests {
     }
 
     #[test]
+    fn return_sends_entire_remaining_balance_to_treasury() {
+        let material = material();
+        let to = material.derive_next().unwrap().address().unwrap();
+        let bytes = material.sign_ton_return(&to, 3, 1_760_000_000).unwrap();
+        let msg = external_message(&bytes).unwrap();
+        assert!(msg.init.is_none());
+        let mut body = msg.body.value.parser();
+        body.seek(512 + 32 * 3).unwrap();
+        assert_eq!(body.load_u32(8).unwrap(), 0); // simple send
+        assert_eq!(body.load_u32(8).unwrap(), 128); // all remaining TON
+        let transfer = TransferMessage::parse(msg.body.value.reference(0).unwrap()).unwrap();
+        let CommonMsgInfo::InternalMessage(info) = transfer.common_msg_info else {
+            panic!("expected internal transfer")
+        };
+        assert_eq!(info.dest, TonAddress::from_str(&to).unwrap());
+        assert!(!info.bounce);
+    }
+
+    #[test]
     fn jetton_transfer_builds_a_signed_boc() {
         let material = material();
         let bytes = material

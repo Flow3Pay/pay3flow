@@ -256,3 +256,364 @@ async fn ton_deploys_before_accepting_usdt_and_can_sign_a_cancelled_order_refund
     rpc.abort();
     cleanup(service, task).await;
 }
+
+#[derive(Default)]
+struct Sol {
+    treasury: String,
+    funded: bool,
+    tokens: u64,
+}
+
+async fn sol_rpc(State(ledger): State<Arc<Mutex<Sol>>>, Json(body): Json<Value>) -> Json<Value> {
+    let l = ledger.lock().unwrap();
+    let result = match body["method"].as_str().unwrap() {
+        "getMinimumBalanceForRentExemption" => json!(if body["params"][0] == 0 {
+            1_000_000
+        } else {
+            3_000_000
+        }),
+        "getBalance" => {
+            json!({"value":if body["params"][0]==l.treasury {100_000_000} else if l.funded {4_010_000} else {0}})
+        }
+        "getLatestBlockhash" => {
+            json!({"value":{"blockhash":bs58::encode([1;32]).into_string(),"lastValidBlockHeight":100}})
+        }
+        "getSignatureStatuses" => json!({"value":[{"confirmationStatus":"finalized","err":null}]}),
+        "getTokenAccountsByOwner" => {
+            json!({"value":[{"account":{"data":{"parsed":{"info":{"tokenAmount":{"amount":l.tokens.to_string()}}}}}}]})
+        }
+        "getAccountInfo" => json!({"value":{"data":["","base64"]}}),
+        "getFeeForMessage" => json!({"value":5000}),
+        "sendTransaction" => json!("submitted"),
+        _ => Value::Null,
+    };
+    Json(json!({"result":result,"id":1,"jsonrpc":"2.0"}))
+}
+
+fn sol_transaction(bytes: &[u8]) -> solana_transaction::Transaction {
+    let (raw, expiry) = crate::otc::temp_wallet::solana::stored_transaction(bytes).unwrap();
+    assert_eq!(expiry, Some(100));
+    let tx: solana_transaction::Transaction = bincode::deserialize(raw).unwrap();
+    tx.verify().unwrap();
+    tx
+}
+
+#[tokio::test]
+#[ignore = "requires OTC_TEST_DATABASE_URL"]
+async fn solana_uses_live_rent_accumulates_fees_and_closes_only_after_sweep() {
+    use crate::otc::temp_wallet::solana;
+    let (mut service, task, _, _) = p2p_fixture().await;
+    let ledger = Arc::new(Mutex::new(Sol::default()));
+    let (rpcs, rpc) = readers(
+        Router::new()
+            .route("/:reader", post(sol_rpc))
+            .with_state(ledger.clone()),
+    )
+    .await;
+    let cfg = Arc::make_mut(&mut service.cfg);
+    cfg.temp_wallets = true;
+    cfg.ethereum_rpc.clear();
+    cfg.p2p_chain_rpcs.insert("solana".into(), rpcs.into());
+    service.bootstrap_treasuries().await;
+    let mut db = service.pool.get().await.unwrap();
+    let treasury = wallets::treasury(&db, "solana")
+        .await
+        .unwrap()
+        .unwrap()
+        .address;
+    ledger.lock().unwrap().treasury = treasury.clone();
+    service.temp_pool_tick().await.unwrap();
+    let row = db
+        .query_one(
+            "SELECT id,address,pool_signed FROM otc_temp_wallets WHERE pool_state='funding'",
+            &[],
+        )
+        .await
+        .unwrap();
+    let wallet: Uuid = row.get(0);
+    let address: String = row.get(1);
+    let tx = sol_transaction(&row.get::<_, Vec<u8>>(2));
+    assert_eq!(
+        tx.message.instructions[0].data[4..],
+        4_010_000u64.to_le_bytes()
+    );
+    ledger.lock().unwrap().funded = true;
+    service.temp_pool_tick().await.unwrap();
+    service.temp_pool_tick().await.unwrap();
+    let mint = bs58::encode([9; 32]).into_string();
+    for accumulated in [500_000, 1_000_000] {
+        let tx = db.transaction().await.unwrap();
+        if accumulated == 1_000_000 {
+            assert!(wallets::lock_pool_slot(&tx, "solana", "another-mint", true)
+                .await
+                .unwrap()
+                .is_none());
+            assert!(wallets::lock_pool_slot(&tx, "solana", &mint, false)
+                .await
+                .unwrap()
+                .is_none());
+        }
+        let (id, _) = service
+            .reserve_input(&tx, "usd", Chain::Solana, &mint)
+            .await
+            .unwrap();
+        assert_eq!(wallet, id);
+        let trade = Uuid::new_v4();
+        let body = json!({"temp_wallet":{"token":mint},"fee_policy":{"gross_units":"15500000","net_units":"15000000"}});
+        tx.execute(
+            "INSERT INTO otc_public_offers(id,actor,seller_ever,body,idempotency_key,state)
+            VALUES($1,'seller','ever',$2,$3,'taken')",
+            &[&trade, &body, &trade.to_string()],
+        )
+        .await
+        .unwrap();
+        tx.execute("INSERT INTO otc_p2p_trades(id,offer_id,owner_actor,taker_actor,body,state,idempotency_key,pay_by)
+            VALUES($1,$1,'seller','buyer',$2,'delivery_pending',$3,now())",&[&trade,&body,&trade.to_string()]).await.unwrap();
+        wallets::attach_pool_slot(&tx, &id, &trade, "usd")
+            .await
+            .unwrap();
+        wallets::insert_settlement(&tx, &trade, &wallet)
+            .await
+            .unwrap();
+        wallets::set_state(&tx, &trade, "payout_confirmed", None)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        ledger.lock().unwrap().tokens = accumulated;
+        service.temp_settlement_tick().await.unwrap();
+        let row=db.query_one("SELECT state,fee_signed_transaction,last_error FROM otc_temp_settlements WHERE trade_id=$1",&[&trade]).await.unwrap();
+        if accumulated == 500_000 {
+            assert_eq!(
+                row.get::<_, String>(0),
+                "settled",
+                "{:?}",
+                row.get::<_, Option<String>>(2)
+            );
+            continue;
+        }
+        assert_eq!(
+            row.get::<_, String>(0),
+            "fee_submitted",
+            "{:?}",
+            row.get::<_, Option<String>>(2)
+        );
+        let key = |s: &str| bs58::decode(s).into_vec().unwrap().try_into().unwrap();
+        assert!(solana::matches_spl_transfer(
+            &row.get::<_, Vec<u8>>(1),
+            &key(&address),
+            &key(&treasury),
+            &[9; 32],
+            1_000_000
+        )
+        .unwrap());
+    }
+    ledger.lock().unwrap().tokens = 0;
+    service.temp_settlement_tick().await.unwrap();
+    let row = db
+        .query_one(
+            "SELECT status,pool_state,pool_signed,pool_error FROM otc_temp_wallets WHERE id=$1",
+            &[&wallet],
+        )
+        .await
+        .unwrap();
+    assert_eq!(row.get::<_, String>(0), "recycled");
+    assert_eq!(
+        row.get::<_, String>(1),
+        "returning",
+        "{:?}",
+        row.get::<_, Option<String>>(3)
+    );
+    let tx = sol_transaction(&row.get::<_, Vec<u8>>(2));
+    assert_eq!(
+        tx.message.instructions[0].data[4..],
+        4_005_000u64.to_le_bytes()
+    );
+    assert_eq!(tx.message.instructions[1].data, [9]); // SPL CloseAccount
+    service.temp_pool_tick().await.unwrap();
+    let closed = db
+        .query_one(
+            "SELECT status,pool_state FROM otc_temp_wallets WHERE id=$1",
+            &[&wallet],
+        )
+        .await
+        .unwrap();
+    assert_eq!(closed.get::<_, String>(0), "deleted");
+    assert_eq!(closed.get::<_, String>(1), "closed");
+    service.temp_pool_tick().await.unwrap();
+    let child = db
+        .query_one(
+            "SELECT address FROM otc_temp_wallets WHERE parent_wallet_id=$1 AND pool_state='ready'",
+            &[&wallet],
+        )
+        .await
+        .unwrap();
+    assert_ne!(child.get::<_, String>(0), address);
+    drop(db);
+    rpc.abort();
+    cleanup(service, task).await;
+}
+
+#[tokio::test]
+#[ignore = "requires OTC_TEST_DATABASE_URL"]
+async fn near_requires_implicit_account_and_full_access_before_reservation() {
+    use near_api_types::{
+        transaction::{Transaction, TransactionV0},
+        Action, Signature,
+    };
+
+    // NEAR serializes V0 inline without the enum discriminant.
+    fn decode(bytes: &[u8]) -> Transaction {
+        let (tx, signature): (TransactionV0, Signature) = borsh::from_slice(bytes).unwrap();
+        let tx = Transaction::V0(tx);
+        assert!(signature.verify(tx.get_hash(), tx.public_key()));
+        tx
+    }
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (mut service, task, _, _) = p2p_fixture().await;
+    let treasury = Arc::new(Mutex::new(String::new()));
+    let active = Arc::new(AtomicBool::new(false));
+    let funded = Arc::new(AtomicBool::new(false));
+    let balance = funded.clone();
+    let owner = treasury.clone();
+    let access = active.clone();
+    let app=Router::new().route("/:reader",post(move |Json(body):Json<Value>| {
+        let main=body["params"]["account_id"]==*owner.lock().unwrap();
+        let result=match body["method"].as_str().unwrap() {
+            "query"=>match body["params"]["request_type"].as_str().unwrap(){
+                "view_account"=>json!({"amount":if main {"1000000000000000000000000"} else if balance.load(Ordering::SeqCst) {"18200000000000000000000"} else {"0"}}),
+                "view_access_key"=>json!({"nonce":10,"permission":if main || access.load(Ordering::SeqCst) {"FullAccess"} else {"FunctionCall"}}),
+                "call_function"=>json!({"result":b"\"0\"".to_vec()}),
+                _=>Value::Null,
+            },
+            "block"=>json!({"header":{"hash":bs58::encode([1;32]).into_string()}}),
+            "broadcast_tx_commit"=>json!({"transaction":{"hash":"signed"}}),
+            "tx"=>json!({"final_execution_status":"FINAL","status":{"SuccessValue":""}}),
+            _=>Value::Null,
+        };
+        async move { Json(json!({"jsonrpc":"2.0","id":1,"result":result})) }
+    }));
+    let (rpcs, rpc) = readers(app).await;
+    let cfg = Arc::make_mut(&mut service.cfg);
+    cfg.temp_wallets = true;
+    cfg.ethereum_rpc.clear();
+    cfg.p2p_chain_rpcs.insert("near".into(), rpcs.into());
+    service.bootstrap_treasuries().await;
+    let db = service.pool.get().await.unwrap();
+    let main = wallets::treasury(&db, "near")
+        .await
+        .unwrap()
+        .unwrap()
+        .address;
+    *treasury.lock().unwrap() = main.clone();
+    service.temp_pool_tick().await.unwrap();
+    let row = db
+        .query_one(
+            "SELECT id,address,pool_signed FROM otc_temp_wallets WHERE pool_state='funding'",
+            &[],
+        )
+        .await
+        .unwrap();
+    let id: Uuid = row.get(0);
+    let address: String = row.get(1);
+    funded.store(true, Ordering::SeqCst);
+    let signed = decode(&row.get::<_, Vec<u8>>(2));
+    assert_eq!(signed.receiver_id().as_str(), address);
+    assert!(
+        matches!(signed.actions(),[Action::Transfer(t)] if t.deposit.as_yoctonear()==18_200_000_000_000_000_000_000)
+    );
+    service.temp_pool_tick().await.unwrap();
+    service.temp_pool_tick().await.unwrap();
+    assert!(wallets::lock_pool_slot(&db, "near", "usdt.near", true)
+        .await
+        .unwrap()
+        .is_none());
+    active.store(true, Ordering::SeqCst);
+    service.temp_pool_tick().await.unwrap();
+    assert_eq!(
+        wallets::lock_pool_slot(&db, "near", "usdt.near", true)
+            .await
+            .unwrap()
+            .unwrap()
+            .id,
+        id
+    );
+    db.execute("UPDATE otc_temp_wallets SET pool_state='closing',status='recycled',pool_token='usdt.near' WHERE id=$1",&[&id]).await.unwrap();
+    service.temp_pool_tick().await.unwrap();
+    let row = db
+        .query_one(
+            "SELECT pool_signed FROM otc_temp_wallets WHERE pool_state='returning'",
+            &[],
+        )
+        .await
+        .unwrap();
+    let signed = decode(&row.get::<_, Vec<u8>>(0));
+    assert_eq!(signed.receiver_id().as_str(), address);
+    assert!(
+        matches!(signed.actions(),[Action::DeleteAccount(d)] if d.beneficiary_id.as_str()==main)
+    );
+    drop(db);
+    rpc.abort();
+    cleanup(service, task).await;
+}
+
+#[tokio::test]
+#[ignore = "requires OTC_TEST_DATABASE_URL"]
+async fn expiry_needs_a_final_poll_and_cannot_reopen_an_inactive_wallet() {
+    use crate::otc::repo::{funding, p2p};
+    let (mut service, task, _, taker) = p2p_fixture().await;
+    let cfg = Arc::make_mut(&mut service.cfg);
+    cfg.temp_wallets = true;
+    cfg.temp_gas_reserve = "0.000000000000000001".into();
+    let db = service.pool.get().await.unwrap();
+    for seen in [true, false] {
+        let key = seen.to_string();
+        let order = service
+            .fund_offer(&taker, &key, super::funding_request(true, None))
+            .await
+            .unwrap();
+        let (attempt, id, _) = super::deposit_proof(&order);
+        db.execute(
+            "UPDATE otc_offer_funding SET expires_at=now()-interval '1 minute' WHERE id=$1",
+            &[&id],
+        )
+        .await
+        .unwrap();
+        funding::expire(&db).await.unwrap();
+        let lease = "SELECT pool_state FROM otc_temp_wallets WHERE funding_id=$1";
+        assert_eq!(
+            db.query_one(lease, &[&id])
+                .await
+                .unwrap()
+                .get::<_, String>(0),
+            "leased"
+        );
+        db.execute("UPDATE otc_p2p_attempts SET last_checked_at=now(),deposit_seen_at=CASE WHEN $2 THEN now() END WHERE id=$1",&[&attempt,&seen]).await.unwrap();
+        funding::expire(&db).await.unwrap();
+        assert_eq!(
+            db.query_one(lease, &[&id])
+                .await
+                .unwrap()
+                .get::<_, String>(0),
+            if seen { "leased" } else { "closing" }
+        );
+        assert_eq!(
+            p2p::submit_attempt(&db, &attempt, "new", None)
+                .await
+                .unwrap(),
+            seen
+        );
+        if !seen {
+            assert!(!p2p::set_attempt_reference(&db, &attempt, "old")
+                .await
+                .unwrap());
+            let replay = service
+                .fund_offer(&taker, &key, super::funding_request(true, None))
+                .await
+                .unwrap();
+            assert_eq!(replay["state"], "expired");
+            assert_eq!(replay["attempt"]["state"], "failed");
+        }
+    }
+    drop(db);
+    cleanup(service, task).await;
+}
