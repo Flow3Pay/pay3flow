@@ -115,6 +115,21 @@ export function canonicalTonAddress(address: string): string | null {
   return `${new DataView(bytes.buffer).getInt8(1)}:${hash}`;
 }
 
+/** Present raw TON account IDs as user-friendly non-bounceable wallet addresses.
+ * Keep the canonical ID for signing, ownership checks and AML queries. */
+export function displayWalletAddress(network: string, address: string): string {
+  if (network !== "ton" || !address.includes(":")) return address;
+  const raw = canonicalTonAddress(address);
+  if (!raw) return address;
+  const [workchain, hash] = raw.split(":");
+  const bytes = new Uint8Array(36);
+  bytes[0] = 0x51;
+  bytes[1] = Number(workchain);
+  for (let i = 0; i < 32; i++) bytes[i + 2] = parseInt(hash.slice(i * 2, i * 2 + 2), 16);
+  new DataView(bytes.buffer).setUint16(34, tonCrc16(bytes.slice(0, 34)));
+  return btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_");
+}
+
 export function isTonAddress(address: string): boolean {
   return canonicalTonAddress(address) !== null;
 }

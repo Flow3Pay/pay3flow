@@ -280,7 +280,7 @@ fn components() -> Value {
             "JsonResponse": { "type": "object", "additionalProperties": true },
             "OtcAmlScore": {
                 "type":"integer", "minimum":0, "maximum":10, "default":0,
-                "description":"0 awaiting assessment, 1–3 Danger, 4–7 Mistrust, 8–10 Safe. Higher scores indicate lower risk. Informational only."
+                "description":"0 awaiting assessment, 1–3 Danger, 4–7 Mistrust, 8–10 Safe. Higher scores indicate lower estimated risk. AML data is indicative and may be inaccurate."
             },
             "OtcWalletCustodyPreference": {
                 "type": "object",

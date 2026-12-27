@@ -292,8 +292,11 @@ owner and `stablecoin_aml_score` for `terms.usdt_address` on
 marks a pending check. Red D means Danger (1–3), yellow M means Mistrust
 (4–7) and green S means Safe (8–10). Hover, focus or tap a circle to see
 the network, wallet and score. Higher scores indicate lower estimated
-risk. The estimate uses local labels and heuristics and cannot guarantee
-the origin of funds.
+risk. The tooltip warns that AML data is indicative and may be inaccurate.
+FlowAML assigns 9/10 when it finds no risk or trusted labels and no stronger
+heuristic. This estimate cannot guarantee the origin of funds. The wallet
+picker and AML tooltip display raw TON accounts as user-friendly addresses
+with a checksum. The signed account and lookup key stay unchanged.
 
 Run [the network smoke test](../examples/otc-wallet-aml.py) with
 `python3 examples/otc-wallet-aml.py` against a local stack. It submits

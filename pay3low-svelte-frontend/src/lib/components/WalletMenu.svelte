@@ -19,6 +19,7 @@
   import { networkLabel } from "$lib/otc/network";
   import PickerOptionCard from "./PickerOptionCard.svelte";
   import AvatarStudio from "./AvatarStudio.svelte";
+  import { displayWalletAddress } from "$lib/wallet-address";
   import WalletAml from "./WalletAml.svelte";
   import { amlBand } from "$lib/otc/aml";
   import Toggle from "./Toggle.svelte";
@@ -568,7 +569,7 @@
                 {@const address = wallet?.address}
                 {@const network = choice.network || activeEvmChoice?.network || ""}
                 {@const mobileAddress = !address && account?.qrNetworks?.includes(network) ? $qrAddresses[network] : ""}
-                {@const shownAddress = address || mobileAddress}
+                {@const shownAddress = displayWalletAddress(network, address || mobileAddress || "")}
                 {@const proof = provenAddress(account, network)}
                 {@const verified = !!(address && proof && sameWalletAddress(choice.family, proof, address))}
                 {@const active = !!wallet && (choice.family !== "evm" || !choice.network || activeEvmChoice?.network === choice.network)}

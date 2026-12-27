@@ -1224,6 +1224,25 @@ test("My orders opens the buyer's funded mirror without a live deal or another t
   await expect(page.getByTestId("otc-send-deposit")).toHaveCount(0);
 });
 
+test("TON and Everscale AML badges use distinct native addresses and individual scores", async ({ page, isMobile }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await setup(page, { initialOffers: [{
+    id: "ton-bid", seller_ever: ever, state: "open", expires_at: "2099-01-01T00:00:00Z",
+    terms: { direction: "buy", ever_amount: "10", usdt_amount: "1", stablecoin_network: "ton",
+      usdt_address: "0:b83d6c42b9c83e8ec0c80fa8c7aef6841502f4098f4ddcdab88e92d20576a7a2" },
+    ever_aml_score: 4, stablecoin_aml_score: 9,
+  }] });
+  const badges = page.getByTestId("otc-public-offer").locator(".aml");
+  await expect(badges.first()).toHaveAccessibleName(new RegExp(`Everscale · ${ever} · AML 4/10`));
+  const ton = badges.nth(1);
+  await ton.scrollIntoViewIfNeeded();
+  if (isMobile) await ton.tap();
+  else await ton.hover();
+  const tooltip = page.getByRole("tooltip");
+  await expect(tooltip).toContainText("TON · UQC4PWxCucg-jsDID6jHrvaEFQL0CY9N3Nq4jpLSBXanotqc · AML 9/10");
+  await expect(tooltip).toContainText("AML data is indicative and may be inaccurate.");
+});
+
 test("AML shows two wallet assessments without blocking the order or connection", async ({ page, isMobile }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await setup(page, { initialOffers: [{
@@ -1248,6 +1267,7 @@ test("AML shows two wallet assessments without blocking the order or connection"
     await expect(tooltip).toContainText(name);
     await expect(tooltip).toContainText(score);
     await expect(tooltip).toContainText("Higher scores indicate a safer wallet.");
+    await expect(tooltip).toContainText("AML data is indicative and may be inaccurate.");
     await expect(tooltip.locator("img")).toHaveAttribute("src", "/icons/assets/" + icon);
   }
   if (isMobile) {
