@@ -32,6 +32,7 @@ pub(crate) fn router() -> Router<AppState> {
         .route("/api/otc/session/revoke", post(revoke))
         .route("/api/otc/wallet/challenge", post(challenge))
         .route("/api/otc/wallet/proof", post(prove))
+        .route("/api/otc/wallet/qr", post(wallet_qr))
         .route("/api/otc/wallet/aml", post(wallet_aml))
         .route(
             "/api/otc/wallet/custody",
@@ -189,6 +190,24 @@ async fn prove(
     let (id, actor) = state.otc.session(bearer(&headers)?).await?;
     Ok(Json(state.otc.prove(id, &actor, request).await?))
 }
+
+async fn wallet_qr(
+    State(state): State<AppState>,
+    Json(input): Json<super::qr::Request>,
+) -> Result<Json<Value>> {
+    let cfg = &state.otc.cfg;
+    if !cfg.temp_wallets || !state.otc.p2p_available() {
+        return Err(Error::Disabled);
+    }
+    if let super::qr::Request::Start { network } = &input {
+        if network != "everscale" && !cfg.temp_wallet_networks().contains(network) {
+            return Err(invalid("unsupported payout network"));
+        }
+    }
+    let db = state.otc.pool.get().await?;
+    Ok(Json(super::qr::exchange(&db, input).await?))
+}
+
 // A connection can precede OTC login. This lookup confers no wallet authority.
 async fn wallet_aml(
     State(state): State<AppState>,

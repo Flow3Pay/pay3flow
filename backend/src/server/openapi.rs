@@ -1592,6 +1592,15 @@ const OPERATIONS: &[Operation] = &[
         true,
     ),
     (
+        "/api/otc/wallet/qr",
+        "post",
+        "Suggest a public payout address from a phone",
+        "Start returns separate reader and writer keys for five minutes. Send accepts one address on the original network. Read returns null until submitted. This does not set the payout address or prove ownership.",
+        "OTC",
+        true,
+        false,
+    ),
+    (
         "/api/otc/wallet/aml",
         "post",
         "Request or read a wallet assessment",
@@ -2370,6 +2379,16 @@ fn request_schema(path: &str, method: &str) -> Value {
     if path == "/api/otc/wallet/proof" && method == "post" {
         return schema_ref("OtcWalletProofRequest");
     }
+    if path == "/api/otc/wallet/qr" && method == "post" {
+        return json!({"oneOf":[
+            {"type":"object","additionalProperties":false,"required":["action","network"],
+                "properties":{"action":{"type":"string","enum":["start"]},"network":{"type":"string"}}},
+            {"type":"object","additionalProperties":false,"required":["action","writer","network","address"],
+                "properties":{"action":{"type":"string","enum":["send"]},"writer":{"type":"string","format":"uuid"},"network":{"type":"string"},"address":{"type":"string"}}},
+            {"type":"object","additionalProperties":false,"required":["action","reader"],
+                "properties":{"action":{"type":"string","enum":["read"]},"reader":{"type":"string","format":"uuid"}}}
+        ]});
+    }
     if path == "/api/otc/wallet/aml" && method == "post" {
         return json!({
             "type":"object","additionalProperties":false,"required":["network","address"],
@@ -2455,6 +2474,11 @@ fn response_schema(path: &str, method: &str) -> Value {
         ("/api/otc/config", "get") => schema_ref("OtcConfig"),
         ("/api/otc/wallet/challenge", "post") => schema_ref("OtcWalletChallenge"),
         ("/api/otc/wallet/proof", "post") => schema_ref("OtcWalletProof"),
+        ("/api/otc/wallet/qr", "post") => json!({"oneOf":[
+            {"type":"object","required":["reader","writer"],"properties":{"reader":{"type":"string","format":"uuid"},"writer":{"type":"string","format":"uuid"}}},
+            {"type":"object","required":["sent"],"properties":{"sent":{"type":"boolean"}}},
+            {"type":"object","required":["address"],"properties":{"address":{"type":"string","nullable":true}}}
+        ]}),
         ("/api/otc/wallet/aml", "post") => json!({
             "type":"object", "required":["network","address","aml_score"],
             "properties":{"network":{"type":"string"},"address":{"type":"string"},"aml_score":schema_ref("OtcAmlScore")}
@@ -2804,6 +2828,20 @@ mod tests {
     fn documents_advisory_aml_scores() {
         let document = api_document(true);
         let paths = &document["paths"];
+        let qr = &paths["/api/otc/wallet/qr"]["post"];
+        assert!(qr.get("security").is_none());
+        assert_eq!(
+            qr["requestBody"]["content"]["application/json"]["schema"]["oneOf"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+        assert_eq!(
+            qr["responses"]["200"]["content"]["application/json"]["schema"]["oneOf"][2]
+                ["properties"]["address"]["nullable"],
+            true
+        );
         let lookup = &paths["/api/otc/wallet/aml"]["post"];
         assert!(lookup.get("security").is_none());
         assert_eq!(

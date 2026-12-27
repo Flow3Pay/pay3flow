@@ -31,6 +31,7 @@ mod p2p;
 mod p2p_fee;
 mod protocol;
 mod public_offers;
+mod qr;
 pub(crate) mod repo;
 mod reporting;
 mod review;

@@ -48,17 +48,32 @@ bounce disabled. External payments have no WalletConnect supplement.
 | Stablecoin | EVER deposit QR | Wallet transfer, then EVER address |
 | Both | Wallet transfer | Wallet transfer |
 
-The payout prompt opens the QR scanner immediately if the address is empty.
-The browser controls camera permission. Images and video are decoded on the
-device. Choosing an image, pasting or typing an address also works without
-camera access. A valid address appears as a QR code with token and network
-icons for review. The user must confirm the address before it is saved.
+The payout prompt shows a QR code above the empty address field. Scan it
+with a phone, supply a public address for the indicated network and tap
+**Share address**. The original tab fills the field automatically. You can
+also point the browser camera at the wallet’s address QR, paste a QR image
+or type the address. The scanner starts automatically for an empty field.
+Images and video stay on the device. A valid address replaces the phone link
+with an address QR bearing the token and network icons. Check the full
+address before confirming, especially if other people could see the link.
 
-The wallet menu also offers **QR** on an unconnected network. This sets a
-payout address for the page and displays its network-only code. The next
-payout prompt shows the saved address and QR code without opening the camera.
-A connected wallet takes precedence. These addresses grant no signing or
-account privileges.
+Choose a network in the OTC wallet menu, then select **QR code** from the
+connection methods alongside WalletConnect when available. This form uses
+only the network icon. **Use for payouts** saves the address for the page.
+The next payout prompt shows it without opening the camera. A connected
+wallet takes precedence. These addresses grant no signing or account privileges.
+
+The two devices use `POST /api/otc/wallet/qr` without an account token.
+The `start` action takes a funding `network` and returns separate random
+`reader` and `writer` keys. Only the writer goes into the phone link, in the URL
+fragment. The phone posts `send` with `writer`, `network` and `address`. Repeating
+the same address is safe. Substituting another address or network is rejected.
+The original tab posts `read` with `reader` and receives a nullable `address`.
+Polling stops on local entry, receipt, expiry or closing the form. Both keys
+expire after five minutes. Expired rows are discarded on the next start.
+No order or account ID is stored with a suggestion. Only the usual authenticated
+confirmation can bind it to an order.
+
 The local wallet icons are from [Meteor](https://meteorwallet.app/logo512.png)
 and [Tonkeeper](https://cdn.prod.website-files.com/614c99cf4f23700c8aa3752a/67894a5b18626943c462eaef_Tonkeeper.png).
 

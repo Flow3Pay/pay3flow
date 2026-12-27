@@ -63,6 +63,10 @@ pub async fn apply_schema(pool: &DbPool) -> Result<()> {
         .await
         .context("apply OTC wallet AML migration")?;
     client
+        .batch_execute(include_str!("../../migrations/otc_wallet_qr.sql"))
+        .await
+        .context("apply OTC wallet QR migration")?;
+    client
         .batch_execute(include_str!("../../migrations/otc_escrow.sql"))
         .await?;
     client

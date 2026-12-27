@@ -38,7 +38,7 @@ pub(crate) struct FundingAddress {
     pub address: String,
 }
 
-fn order_address(network: &str, value: &str) -> Result<String> {
+pub(super) fn order_address(network: &str, value: &str) -> Result<String> {
     let (_, address) = super::aml::key(network, value)?;
     if address == format!("0:{}", "0".repeat(64)) || address == format!("0x{}", "0".repeat(40)) {
         return Err(invalid("zero wallet address"));
