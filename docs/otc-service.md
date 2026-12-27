@@ -85,10 +85,15 @@ confirmation can bind it to an order.
 The local wallet icons are from [Meteor](https://meteorwallet.app/logo512.png)
 and [Tonkeeper](https://cdn.prod.website-files.com/614c99cf4f23700c8aa3752a/67894a5b18626943c462eaef_Tonkeeper.png).
 
-1. If there is no session, `POST /api/otc/session/guest` returns a new bearer
+1. If a supported login wallet is already connected, the terminal asks for
+   its sign-in signature before creating an order. A temporary failure to
+   restore a saved session triggers a retry. Without a session or a connected
+   login wallet, `POST /api/otc/session/guest` returns a new bearer
    token scoped to an independent random actor. Keep the tab open to manage
    guest orders. The browser keeps the token in session storage. Reloading
-   restores the private order without sending funds again.
+   restores the private order without sending funds again. My orders and
+   History identify the guest session. Use **Manage session** to sign out or
+   sign in with a wallet. Finish a pending deposit before switching accounts.
    After losing the tab, sign in to OTC and prove the wallet that sent the
    deposit on its original network. Once the deposit is verified and the order
    published, the account linked to that wallet can list it under
@@ -152,7 +157,15 @@ and [Tonkeeper](https://cdn.prod.website-files.com/614c99cf4f23700c8aa3752a/6789
    one trade and accrues the fee once. The worker verifies EVER delivery
    before releasing the seller's stablecoin. Both offers settle together.
    Neither trader needs to be online after depositing. My orders shows
-   progress without requesting another signature.
+   progress without requesting another signature. After recovery, the order
+   links to the deposit status. Chat and unrelated guest trades stay private.
+
+My orders groups the account's open offers, quotes and active deals by the
+same sides and price order as the public book. **Buy EVER** on the left
+contains my sell orders. **Sell EVER** on the right contains my buy orders.
+On mobile the sections stack in that order. History shows closed orders
+newest first, ten at a time. The private list includes records beyond the most
+recent 100, even when publication is paused.
 
 A cross-network purchase requires a matching seller before the buyer signs.
 The service binds the exact-output NEAR Intents quote to that seller and
@@ -305,7 +318,8 @@ embedded images, `use`, event handlers or external references) and stores the
 image for every wallet attached to the session actor. Public offers, P2P deals
 and the session response then return the stored image, falling back to the
 deterministic address identicon when a wallet has no custom avatar. Re-proving a
-wallet during sign-in never overwrites its custom image. Without a session the
+wallet during sign-in never overwrites its custom image. The header and deal
+views prefer the server image over a stale local variant. Without a session the
 selection remains local to the browser, and the studio says so instead of
 claiming that counterparties can see it.
 
@@ -333,8 +347,16 @@ network's setting. Hover over, focus, or tap the information icon for the
 delivery warning. The switch reflects the last successful server response.
 If saving fails, the previous value stays visible and the card shows the error.
 
-The disconnect icon on a card disconnects only that provider. Reconnecting
-the same address during a valid OTC session reuses its existing proof.
+The disconnect icon on a card disconnects that provider. A wallet login
+stays active while a connected Ethereum or Everscale address matches its
+signing wallet or another verified login wallet on the same account. Losing
+the last match, including through an account switch, clears private browser
+state and requests session revocation. Reloading checks both provider access
+and the server session before loading private orders. Clearing tab storage
+ends the session on focus or the next refresh. Guest and operator sessions
+have no signing provider and support explicit sign-out.
+
+Reconnecting the same address during a valid OTC session reuses its existing proof.
 A different address requires its own proof before its setting becomes available.
 
 For cross-network temporary-wallet deals, acceptance checks a dry 1Click
