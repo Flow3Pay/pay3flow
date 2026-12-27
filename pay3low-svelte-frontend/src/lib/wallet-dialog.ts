@@ -1,3 +1,4 @@
+import type { WalletConnector } from "$lib/wallet-connector-choice";
 import { get, writable } from "svelte/store";
 import type { Session } from "$lib/otc/service";
 import type { ConnectedWallet } from "$lib/wallet-execution";
@@ -22,8 +23,8 @@ export type OtcWalletDialog = {
   quoteReady: boolean;
   quoteStatus: string;
   onClose: () => void;
-  onConnect: (chain: string, connectorId?: string) => Promise<void>;
-  onVerify: (network: string, connectorId?: string) => Promise<void>;
+  onConnect: (chain: string, connector?: WalletConnector) => Promise<void>;
+  onVerify: (network: string, connector?: WalletConnector) => Promise<void>;
   onDisconnect: () => Promise<void>;
   onRequest: () => void;
 };

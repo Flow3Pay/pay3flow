@@ -30,6 +30,7 @@
     "vite-plugin-node-polyfills": "^0.28.0"
   },
   "dependencies": {
+    "@here-wallet/core": "3.4.0",
     "@hot-labs/kit": "1.6.4",
     "@mysten/sui": "^1.45.2",
     "@near-js/transactions": "^2.5.1",
@@ -47,8 +48,10 @@
     "@tonconnect/ui": "^2.4.4",
     "@wagmi/core": "3.6.5",
     "@wallet-standard/app": "^1.1.1",
+    "@walletconnect/sign-client": "2.23.7",
     "@walletconnect/solana-adapter": "0.0.9",
     "@xyflow/svelte": "^1.7.0",
+    "bs58": "6.0.0",
     "compression": "^1.8.2",
     "jsqr": "1.4.0",
     "klinecharts": "^10.1.0",

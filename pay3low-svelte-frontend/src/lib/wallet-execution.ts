@@ -1,3 +1,4 @@
+import type { WalletPairing } from "./wallet-connector-choice";
 import { env } from "$env/dynamic/public";
 import type { RouteExecution, RouteExecutionAction } from "$lib/exchange";
 import type { EIP1193Provider } from "viem";
@@ -310,6 +311,32 @@ async function appKit() {
   return evmApp;
 }
 
+// AppKit starts the actual session proposal while fetching the URI. Subscribe
+// first so even a synchronous display_uri event reaches our own QR renderer.
+async function pairEvm(modal: import("@reown/appkit").AppKit, pairing: WalletPairing) {
+  const { signal } = pairing.controller;
+  await modal.ready();
+  signal.throwIfAborted();
+  modal.resetWalletConnectUri();
+  const unsubscribe = modal.subscribeWalletConnectUri(() => {
+    const { wcUri } = modal.getWalletConnectUri();
+    if (wcUri?.startsWith("wc:")) pairing.show(wcUri);
+  });
+  const cancel = () => {
+    unsubscribe();
+    modal.resetWalletConnectUri();
+    modal.resetConnectingWallet();
+  };
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    await modal.prefetchWalletConnectUri();
+    signal.throwIfAborted();
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    if (!signal.aborted) cancel();
+  }
+}
+
 async function waitForEvmAddress(modal: import("@reown/appkit").AppKit, walletConnect: boolean): Promise<Address> {
   const existing = modal.getAddress("eip155");
   if (existing?.startsWith("0x")) return existing as Address;
@@ -487,7 +514,7 @@ async function connectInjectedEvm(config: unknown, chainId: number, connectorId?
   throw failure instanceof Error ? failure : new Error("No injected EVM wallet was found in this browser");
 }
 
-export async function connectEvm(network: string, connectorId?: string): Promise<EvmConnection> {
+export async function connectEvm(network: string, connectorId?: string, pairing?: WalletPairing): Promise<EvmConnection> {
   const chainId = chainIdForNetwork(network);
   if (!chainId) throw new Error(`Embedded EVM execution is unavailable for ${network}`);
   const walletConnect = connectorId === WALLETCONNECT_EVM_CONNECTOR_ID;
@@ -495,7 +522,8 @@ export async function connectEvm(network: string, connectorId?: string): Promise
   // Respect an explicitly chosen injected connector even when Reown is configured.
   if (walletConnect || (!connectorId && usesAppKitEvm())) {
     const { modal, config } = await appKit();
-    await waitForEvmAddress(modal, walletConnect);
+    if (pairing) await pairEvm(modal, pairing);
+    else await waitForEvmAddress(modal, walletConnect);
     const { getAccount } = await import("@wagmi/core");
     const currentAccount = () => {
       const account = getAccount(config as Parameters<typeof getAccount>[0]);
@@ -555,12 +583,22 @@ async function nearSelector() {
   return nearApp;
 }
 
-export async function connectNear(connectorId?: string): Promise<NearConnection> {
+export async function connectNear(connectorId?: string, pairing?: WalletPairing): Promise<NearConnection> {
   const selector = await nearSelector();
   let account = selector.store.getState().accounts.find((item) => item.active);
   if (connectorId === "here-wallet") {
     const here = await selector.wallet<import("@near-wallet-selector/core").InjectedWallet>(connectorId);
-    await here.signIn({ contractId: "intents.near" });
+    if (pairing) {
+      const { HereStrategy } = await import("@here-wallet/core");
+      const strategy = new HereStrategy();
+      strategy.onRequested = async id => pairing.show(`https://my.herewallet.app/request/${encodeURIComponent(id)}`);
+      const { signal } = pairing.controller;
+      signal.throwIfAborted();
+      // An empty contract requests HERE authentication without adding an access key.
+      const options = { contractId: "", strategy, signal };
+      await here.signIn(options);
+      signal.throwIfAborted();
+    } else await here.signIn({ contractId: "intents.near" });
     const state = selector.store.getState();
     account = state.selectedWalletId === connectorId ? state.accounts.find(item => item.active) : undefined;
   } else if (!account) {
@@ -590,17 +628,17 @@ export async function connectNear(connectorId?: string): Promise<NearConnection>
   return { family: "near", address: account.accountId, selector };
 }
 
-export async function connectForNetwork(network: string, connectorId?: string): Promise<ConnectedWallet> {
+export async function connectForNetwork(network: string, connectorId?: string, pairing?: WalletPairing): Promise<ConnectedWallet> {
   const family = walletFamily(network);
   if (family === "tron") {
     const provider = await connectTronProvider();
     const web = await ensureTronMainnet(provider);
     return { family: "tron", address: web.defaultAddress.base58, chainId: TRON_CHAIN_ID, provider };
   }
-  if (family === "near") return connectNear(connectorId);
+  if (family === "near") return connectNear(connectorId, pairing);
   if (family === "everscale") return connectEverscale();
-  if (family === "evm") return connectEvm(network, connectorId);
-  if (isExtraNetwork(network)) return connectExtraWallet(network, connectorId);
+  if (family === "evm") return connectEvm(network, connectorId, pairing);
+  if (isExtraNetwork(network)) return connectExtraWallet(network, connectorId, pairing);
   throw new Error(`Wallet execution is not available for ${network}`);
 }
 

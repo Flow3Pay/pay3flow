@@ -1,7 +1,7 @@
 import { env } from "$env/dynamic/public";
 import type { RouteExecutionAction } from "$lib/exchange";
 import { Buffer } from "buffer";
-import { selectWalletConnector, walletConnectorId } from "./wallet-connector-choice";
+import { selectWalletConnector, walletConnectorId, type WalletPairing } from "./wallet-connector-choice";
 import { canonicalTonAddress } from "./wallet-address";
 import { atomicToDecimal } from "./wallet-amount";
 
@@ -105,7 +105,11 @@ interface TonConnect {
   // TonConnect UI reports the wallets modal as `{ status: "opened" | "closed" }`
   // in current releases and as `{ open: boolean }` in older ones.
   onModalStateChange?(callback: (state: { open?: boolean; status?: string }) => void): () => void;
-  connector: { connect(source: { jsBridgeKey: string }): void };
+  connector: {
+    getWallets(): Promise<{ bridgeUrl?: string }[]>;
+    connect(source: { jsBridgeKey: string }): void;
+    connect(sources: { bridgeUrl: string }[], options: { signal: AbortSignal }): string;
+  };
   openModal(): Promise<void>;
   onSingleWalletModalStateChange(callback: (state: { status: string }) => void): () => void;
   openSingleWalletModal(wallet: string): Promise<void>;
@@ -438,12 +442,18 @@ async function connectSui(connectorId?: string): Promise<ExtraWallet> {
 
 let relayWallet: Extract<ExtraWallet, { family: "solana" }> | null = null;
 
-async function connectSolanaRelay(): Promise<ExtraWallet> {
+async function connectSolanaRelay(pairing?: WalletPairing): Promise<ExtraWallet> {
   const projectId = env.PUBLIC_REOWN_PROJECT_ID?.trim();
   if (!projectId) throw new Error("PUBLIC_REOWN_PROJECT_ID is not configured");
   if (relayWallet) {
     rememberWallet("solana", "walletconnect");
     return relayWallet;
+  }
+  if (pairing) {
+    const { pairSolana } = await import("./solana-pairing");
+    const wallet = await pairSolana(projectId, pairing, () => { if (relayWallet === wallet) relayWallet = null; });
+    rememberWallet("solana", "walletconnect");
+    return relayWallet = wallet;
   }
   const [{ WalletConnectWalletAdapter }, { WalletAdapterNetwork }] = await Promise.all([
     import("@walletconnect/solana-adapter"), import("@solana/wallet-adapter-base"),
@@ -467,7 +477,7 @@ async function connectSolanaRelay(): Promise<ExtraWallet> {
   return relayWallet = { family: "solana", walletConnect: true, address: publicKey.toBase58(), provider };
 }
 
-export async function connectExtraWallet(network: string, connectorId?: string): Promise<ExtraWallet> {
+export async function connectExtraWallet(network: string, connectorId?: string, pairing?: WalletPairing): Promise<ExtraWallet> {
   if (network === "solana") {
     const choices = await extraWalletChoices(network);
     const remembered = rememberedWallet("solana");
@@ -475,7 +485,7 @@ export async function connectExtraWallet(network: string, connectorId?: string):
       ? choices[0].id
       : choices.find(choice => choice.id === remembered)?.id);
     if (choices.length > 1 && !selected) throw new Error("Choose one of the available Solana wallets");
-    if (selected === "walletconnect") return connectSolanaRelay();
+    if (selected === "walletconnect") return connectSolanaRelay(pairing);
     if (selected !== "injected-solana") return connectSolanaStandard(selected ?? undefined);
     const provider = legacySolanaProvider();
     if (!provider) throw new Error("The selected Solana wallet is no longer available. Choose another wallet.");
@@ -507,13 +517,22 @@ export async function connectExtraWallet(network: string, connectorId?: string):
     if (ui.connected && ui.account?.chain === "-239") {
       return { family: "ton", address: normalizedTonAddress(ui.account.address), chainId: -239, ui };
     }
+    const signal = pairing?.controller.signal;
+    const bridges = pairing ? [...new Set((await ui.connector.getWallets()).flatMap(wallet =>
+      wallet.bridgeUrl ? [wallet.bridgeUrl] : []))].map(bridgeUrl => ({ bridgeUrl })) : [];
+    signal?.throwIfAborted();
     await new Promise<void>((resolve, reject) => {
       let unsubscribe = () => {};
       let unsubscribeModal = () => {};
       let opened = false;
       const single = connectorId === "tonkeeper";
       const close = () => single ? ui.closeSingleWalletModal() : ui.closeModal?.();
-      const cleanup = () => { unsubscribe(); unsubscribeModal(); };
+      const aborted = () => fail(signal?.reason);
+      const cleanup = () => {
+        signal?.removeEventListener("abort", aborted);
+        unsubscribe();
+        unsubscribeModal();
+      };
       const timeout = window.setTimeout(() => {
         cleanup();
         close();
@@ -534,6 +553,14 @@ export async function connectExtraWallet(network: string, connectorId?: string):
         }
         resolve();
       }, fail);
+      if (pairing && signal) {
+        signal.addEventListener("abort", aborted, { once: true });
+        try {
+          if (!bridges.length) throw new Error("No TON Connect bridges available");
+          pairing.show(ui.connector.connect(bridges, { signal }));
+        } catch (error) { fail(error as Error); }
+        return;
+      }
       if (connectorId === "trustwallet") {
         // The SDK's single-wallet modal only discovers remote wallets.
         try { ui.connector.connect({ jsBridgeKey: "trustwallet" }); }

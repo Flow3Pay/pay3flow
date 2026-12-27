@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { WalletConnector } from "$lib/wallet-connector-choice";
   import { onMount, tick } from "svelte";
   import { locale } from "$lib/i18n";
   import { otcCopy } from "$lib/otc/copy";
@@ -82,8 +83,8 @@
     custodyChains: config?.wallet_custody_chains ?? [],
     enabled: !(session?.guest && depositPending) && !!(config?.wallet_login_available ?? config?.enabled), requestingQuote, quoteReady, quoteStatus: quote ? "" : quoteStatus,
     onClose: closeIdentity,
-    onConnect: (chain, connectorId) => run(() => connectAccount(chain, connectorId)),
-    onVerify: (network, connectorId) => run(() => verify(network, connectorId)),
+    onConnect: (chain, connector) => run(() => connectAccount(chain, connector)),
+    onVerify: (network, connector) => run(() => verify(network, connector)),
     onDisconnect: () => disconnect().catch(e => { error = e instanceof Error ? e.message : "Disconnect failed"; }),
     onRequest: () => { closeWalletDialog(); void run(rfq); },
   });
@@ -131,6 +132,7 @@
   async function run(action: () => Promise<void>, lockAccount = true) {
     if (busy || offersBusy) return; busy = true; accountLocked = lockAccount; error = ""; notice = "";
     try { await action(); } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") return;
       // 403 is only ever a lapsed wallet verification: re-read the session so the expired wallet stops showing as connected.
       if (e instanceof OtcRequestError && e.status === 403) {
         await refresh();
@@ -273,9 +275,9 @@
     retainSession(current);
     await tick();
   }
-  async function connectAccount(chain: string, connectorId?: string) {
+  async function connectAccount(chain: string, connector?: WalletConnector) {
     const version = ++accountVersion;
-    const current = await signInWallet(chain, message => walletProgress = message, connectorId);
+    const current = await signInWallet(chain, message => walletProgress = message, connector);
     if (!mounted || version !== accountVersion) { await request("/session/revoke", current.token, {}); return; }
     const guest = session?.guest ? session : null;
     if (guest && !hasSessionWallet(current)) { revokeSession(current.token); return; }
@@ -284,13 +286,13 @@
     if (guest) revokeSession(guest.token);
     await refresh();
   }
-  async function verify(network: string, connectorId?: string) {
+  async function verify(network: string, connector?: WalletConnector) {
     if (!session) return;
     const owner = session;
     if (!(config?.wallet_proof_chains ?? config?.wallet_login_chains ?? ["ethereum", "everscale"]).includes(network)) {
       throw new Error("Wallet ownership proof is unavailable for this network.");
     }
-    await proveWalletOwnership(owner.token, network, message => walletProgress = message, connectorId);
+    await proveWalletOwnership(owner.token, network, message => walletProgress = message, connector);
     if (!mounted || session?.token !== owner.token) return;
     await refresh();
     if (!mounted || session?.token !== owner.token) return;

@@ -1,10 +1,11 @@
+import type { WalletConnector, WalletPairing } from "./wallet-connector-choice";
 import { get, writable } from "svelte/store";
 import { sameWalletAddress } from "./wallet-amount";
 import { connectForNetwork, disconnectWallet, observeWallet, restoreWallet, walletFamily, type ConnectedWallet, type WalletFamily } from "./wallet-execution";
 
 export const wallets = writable<Partial<Record<WalletFamily, ConnectedWallet>>>({});
 const subscriptions = new Map<WalletFamily, () => void>();
-const pending = new Map<WalletFamily, { network: string; connectorId?: string; promise: Promise<ConnectedWallet> }>();
+const pending = new Map<WalletFamily, { network: string; connector?: WalletConnector; promise: Promise<ConnectedWallet> }>();
 const generations = new Map<WalletFamily, number>();
 const STORAGE_KEY = "pay3flow.wallet-families";
 const CONNECT_TIMEOUT_MS = 90_000;
@@ -29,10 +30,20 @@ export async function restoreLoginWallets(chains: string[], matched: () => boole
 // Every wallet family has its own handshake, and a wallet whose extension
 // backend is unreachable never answers. Cap the wait so the dialog reports an
 // error instead of spinning forever.
-function withConnectTimeout<T>(promise: Promise<T>): Promise<T> {
+function withConnectTimeout<T>(promise: Promise<T>, pairing?: WalletPairing): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    const timer = window.setTimeout(() => reject(new Error("Wallet connection timed out. Check the wallet window or extension and try again.")), CONNECT_TIMEOUT_MS);
-    promise.then(value => { window.clearTimeout(timer); resolve(value); }, error => { window.clearTimeout(timer); reject(error); });
+    const signal = pairing?.controller.signal;
+    const cancel = () => { cleanup(); reject(signal?.reason); };
+    const cleanup = () => {
+      window.clearTimeout(timer);
+      signal?.removeEventListener("abort", cancel);
+    };
+    const timer = window.setTimeout(() => {
+      if (pairing) pairing.controller.abort(new Error("Wallet connection timed out"));
+      else reject(new Error("Wallet connection timed out. Check the wallet window or extension and try again."));
+    }, CONNECT_TIMEOUT_MS);
+    signal?.addEventListener("abort", cancel, { once: true });
+    promise.then(value => { cleanup(); resolve(value); }, error => { cleanup(); reject(error); });
   });
 }
 
@@ -63,24 +74,28 @@ async function retain(wallet: ConnectedWallet, generation: number) {
   else subscriptions.set(family, unsubscribe);
 }
 
-export async function connectWallet(network: string, connectorId?: string): Promise<ConnectedWallet> {
+export async function connectWallet(network: string, connector?: WalletConnector): Promise<ConnectedWallet> {
   const family = walletFamily(network);
   if (!family) throw new Error(`Wallet connection is unavailable for ${network}`);
   const inProgress = pending.get(family);
   if (inProgress) {
-    if (inProgress.network === network && (!connectorId || inProgress.connectorId === connectorId)) return inProgress.promise;
+    if (inProgress.network === network && (!connector || inProgress.connector === connector)) return inProgress.promise;
     throw new Error("Another wallet connection is in progress. Finish it and try again.");
   }
   const generation = (generations.get(family) ?? 0) + 1;
   const previousGeneration = generations.get(family);
   generations.set(family, generation);
   const promise = (async () => {
-    const wallet = await withConnectTimeout(connectForNetwork(network, connectorId));
+    const pairing = typeof connector === "object" ? connector : undefined;
+    pairing?.controller.signal.throwIfAborted();
+    const wallet = await withConnectTimeout(connectForNetwork(network, typeof connector === "string" ? connector : pairing?.id, pairing), pairing);
+    pairing?.controller.signal.throwIfAborted();
+    pairing?.approved();
     if (generations.get(family) !== generation) throw new Error("Wallet connection was cancelled");
     await retain(wallet, generation);
     return wallet;
   })();
-  pending.set(family, { network, connectorId, promise });
+  pending.set(family, { network, connector, promise });
   try { return await promise; }
   catch (error) {
     // A rejected chain switch leaves the existing wallet and its observer active.
