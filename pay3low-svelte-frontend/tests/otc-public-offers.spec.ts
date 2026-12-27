@@ -1736,11 +1736,51 @@ test("a restored QR guest can explicitly sign out without any provider", async (
   const {calls} = await setup(page, {funding:{qr:true, book:[structuredClone(restoredOffer)]}});
   await page.locator("#otc-orders-tab").click();
   await expect(page.getByTestId("otc-order-row")).toHaveCount(1);
-  await page.locator(".walletMenu .walletToggle").click();
+  await page.getByRole("button", {name:"Manage session"}).click();
   const picker = page.locator("#wallet-connections");
   await expect(picker.getByText(/Guest session/)).toBeVisible();
   await picker.getByRole("button", {name:"Sign out of OTC"}).click();
   await expect(page.getByTestId("otc-order-row")).toHaveCount(0);
   await expect.poll(() => calls.filter(c => c.path === "/session/revoke")).toHaveLength(1);
   expect(await page.evaluate(() => sessionStorage.getItem("pay3flow.otc.session.v1"))).toBeNull();
+});
+
+test("clearing tab storage ends the active session even if a wallet is still connected", async ({ page }) => {
+  const { calls } = await setup(page, { signedIn: true, initialOffers: [structuredClone(restoredOffer)] });
+  await page.locator("#otc-orders-tab").click();
+  await expect(page.getByTestId("otc-order-row")).toHaveCount(1);
+  await page.evaluate(() => {
+    sessionStorage.clear();
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(page.getByTestId("otc-order-row")).toHaveCount(0);
+  await expect.poll(() => calls.filter(c => c.path === "/session/revoke")).toHaveLength(1);
+  await page.getByRole("button", { name: "Sign in with your wallet" }).click();
+  await expect(page.locator("#wallet-connections")).toBeVisible();
+});
+
+test("a temporary outage during restore retries the saved login without creating a guest", async ({ page }) => {
+  const { calls } = await setup(page, { signedIn: true, initialOffers: [structuredClone(restoredOffer)] });
+  await page.locator("#otc-orders-tab").click();
+  await expect(page.getByTestId("otc-order-row")).toHaveCount(1);
+  await page.route("**/api/otc/session", route => route.fulfill({status:503, json:{error:"Offline"}}), {times:1});
+  await page.reload();
+  await page.locator("#otc-orders-tab").click();
+  await expect(page.getByTestId("otc-error")).toContainText("Offline");
+  await expect(page.getByTestId("otc-order-row")).toHaveCount(1, {timeout:10000});
+  await expect(page.getByTestId("otc-error")).toHaveCount(0);
+  expect(calls.some(c => ["/session/guest", "/session/proof", "/session/revoke"].includes(c.path))).toBe(false);
+});
+
+test("orders can be viewed and cancelled while new publication is paused", async ({ page }) => {
+  await setup(page, { signedIn: true, initialOffers: [structuredClone(restoredOffer)] });
+  await page.route("**/api/otc/config", route => route.fulfill({json:{
+    public_offers_available:false, wallet_login_available:true, enabled:false, available:false,
+  }}));
+  await page.reload();
+  await page.locator("#otc-orders-tab").click();
+  await page.getByTestId("otc-order-row").getByRole("button").click();
+  await page.getByRole("button", {name:"Cancel offer", exact:true}).click();
+  await page.locator("#otc-history-tab").click();
+  await expect(page.getByTestId("otc-order-row")).toContainText("Cancelled");
 });
