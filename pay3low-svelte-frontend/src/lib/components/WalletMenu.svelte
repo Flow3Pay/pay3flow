@@ -591,12 +591,14 @@
                   {#if mobile}
                     <div class="mobileWalletLinks">
                       {#each pairingWalletLinks(connectorStep.family, pairingUri) as link (link.name)}
-                        <a href={link.href} rel="noreferrer" aria-label={copy("Open in {wallet}", { wallet: link.name })}>{link.name}</a>
+                        <a href={link.href} target={link.href.startsWith("https://") ? "_blank" : undefined} rel="noreferrer" aria-label={copy("Open in {wallet}", { wallet: link.name })}>{link.name}</a>
                       {/each}
                     </div>
                   {/if}
                   <AddressQr address={pairingUri} network={connectorStep.network} />
-                  <p>{copy("Scan with your wallet and approve the connection in the app.")}</p>
+                  <p>{copy(mobile
+                    ? "Open a wallet above or scan this code from another device. Approve the connection in your wallet."
+                    : "Scan with your wallet and approve the connection in the app.")}</p>
                 {:else}
                   <p>{copy("Connecting wallet…")}</p>
                 {/if}
@@ -748,6 +750,7 @@
   .walletRow :global(.optionCard) { min-width: 0; flex: 1; }
   .qrTitle { margin: 0; flex: 1; }
   .pairing { text-align: center; justify-items: center; }
+  .pairing p { padding: 0 8px; font-size: 14px; color: var(--color-text); }
   .pairing .mobileWalletLinks { justify-content: center; margin: 0; }
   .qrEntry { display: grid; gap: 12px; padding: 12px; }
   .cardAction, .info, .payoutToggle { display: grid; place-items: center; flex: none; padding: 0; border: 0; background: transparent; color: var(--color-text-soft); }

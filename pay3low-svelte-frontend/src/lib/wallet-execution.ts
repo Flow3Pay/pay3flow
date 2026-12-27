@@ -318,9 +318,13 @@ async function pairEvm(modal: import("@reown/appkit").AppKit, pairing: WalletPai
   await modal.ready();
   signal.throwIfAborted();
   modal.resetWalletConnectUri();
+  let topic: string | undefined;
   const unsubscribe = modal.subscribeWalletConnectUri(() => {
     const { wcUri } = modal.getWalletConnectUri();
-    if (wcUri?.startsWith("wc:")) pairing.show(wcUri);
+    if (wcUri?.startsWith("wc:")) {
+      topic = wcUri.slice(3).split("@")[0];
+      pairing.show(wcUri);
+    }
   });
   const cancel = () => {
     unsubscribe();
@@ -330,6 +334,13 @@ async function pairEvm(modal: import("@reown/appkit").AppKit, pairing: WalletPai
   signal.addEventListener("abort", cancel, { once: true });
   try {
     await modal.prefetchWalletConnectUri();
+    // AppKit shares a provider across attempts. A previous proposal may
+    // settle after Back, even though the URI listener is already gone.
+    const provider = await modal.getUniversalProvider();
+    if (!topic || provider?.session?.pairingTopic !== topic) {
+      throw new Error("WalletConnect did not return a relay session");
+    }
+    if (signal.aborted) await provider.disconnect().catch(() => {});
     signal.throwIfAborted();
   } finally {
     signal.removeEventListener("abort", cancel);

@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import bs58 from "bs58";
 import AxeBuilder from "@axe-core/playwright";
 import type { PublicOffer } from "../src/lib/otc/public-offers";
 
@@ -11,7 +12,7 @@ interface FundingFixture {
   book: PublicOffer[];
   lostReference?: boolean;
 }
-async function setup(page: Page, options: { funding?: FundingFixture; signedIn?: boolean; lostResponse?: boolean; verifiedEthereum?: boolean; advertiseWallets?: boolean; cancelledReplay?: boolean; failPublicRefresh?: boolean; failPrivateRefresh?: boolean; initialOffers?: PublicOffer[]; deals?: any[]; balances?: { ever?: string | null; usdt?: string | null; state?: "ok" | "unverified" | "unavailable"; fail?: boolean; networks?: Array<{ symbol: "USDT" | "USDC"; network: string; amount: string | null; state?: "ok" | "unverified" | "unavailable" }> }; destinationAssets?: any[]; minStablecoinAmount?: string } = {}) {
+async function setup(page: Page, options: { funding?: FundingFixture; loginChains?: string[]; signedIn?: boolean; lostResponse?: boolean; verifiedEthereum?: boolean; advertiseWallets?: boolean; cancelledReplay?: boolean; failPublicRefresh?: boolean; failPrivateRefresh?: boolean; initialOffers?: PublicOffer[]; deals?: any[]; balances?: { ever?: string | null; usdt?: string | null; state?: "ok" | "unverified" | "unavailable"; fail?: boolean; networks?: Array<{ symbol: "USDT" | "USDC"; network: string; amount: string | null; state?: "ok" | "unverified" | "unavailable" }> }; destinationAssets?: any[]; minStablecoinAmount?: string } = {}) {
   const funding = options.funding;
   const account = funding?.buyer ? "buyer" : "seller";
   const owner = funding?.buyer ? `0:${"f".repeat(64)}` : ever;
@@ -105,10 +106,10 @@ async function setup(page: Page, options: { funding?: FundingFixture; signedIn?:
         response = { balances: [...rows, ...networks] };
       }
     }
-    else if (path === "/config") response = { qr_funding: funding?.qr, funding_networks: funding?.qr ? ["ethereum", "solana", "near", "ton"] : undefined, background_offers: !!funding, funding_available: !!funding, enabled: false, available: false, public_offers_available: true, public_offer_directions: ["buy","sell"], p2p_available: !!options.deals, p2p_fee: { connection_fee_units: "500000" }, wallet_login_available: true, wallet_login_chains: ["everscale", "ethereum"], demo: false, desk: "", desk_name: "", ever_resource: "", usdt_resource: "" };
+    else if (path === "/config") response = { qr_funding: funding?.qr, funding_networks: funding?.qr ? ["ethereum", "solana", "near", "ton"] : undefined, background_offers: !!funding, funding_available: !!funding, enabled: false, available: false, public_offers_available: true, public_offer_directions: ["buy","sell"], p2p_available: !!options.deals, p2p_fee: { connection_fee_units: "500000" }, wallet_login_available: true, wallet_login_chains: options.loginChains ?? ["everscale", "ethereum"], demo: false, desk: "", desk_name: "", ever_resource: "", usdt_resource: "" };
     else if (path === "/wallet/aml") response = { ...body, aml_score: 9 };
     else if (path === "/session/challenge") {
-      if (body.chain === "ethereum") {
+      if (body.chain === "ethereum" || body.chain === "solana") {
         session.signing_wallet = {chain: body.chain, address: body.address};
         session.wallets = [{ ...session.signing_wallet, avatar:"/icons/assets/ever.svg", verified_at: new Date().toISOString() }];
       }
@@ -1637,6 +1638,34 @@ test("TON QR waits for approval, allows retry after cancellation and disconnects
   expect(calls.some(c => c.path === "/wallet/qr")).toBe(false);
 });
 
+test("NEAR QR encodes HERE's authentication request for this host without adding a key", async ({ page, isMobile }) => {
+  let id = "";
+  let request: { type: string; network: string; recipient: string } | undefined;
+  await page.route("https://**", route => route.abort());
+  await page.route("https://h4n.app/**", route => {
+    if (route.request().method() === "POST") {
+      id = new URL(route.request().url()).pathname.split("/")[1];
+      request = JSON.parse(new TextDecoder().decode(bs58.decode(route.request().postDataJSON().data)));
+    }
+    return route.fulfill({ json: { data: "{}" } });
+  });
+  const { calls } = await setup(page);
+  await page.locator('[aria-controls="wallet-connections"]').click();
+  const picker = page.locator("#wallet-connections");
+  await picker.getByRole("button", { name: "Connect NEAR wallet" }).click();
+  await picker.getByRole("button", { name: "Connect with QR code" }).click();
+  const code = picker.getByTestId("wallet-pairing").getByTestId("address-qr");
+  await expect(code).toBeVisible();
+  expect(request).toMatchObject({ type: "sign", network: "mainnet", recipient: new URL(page.url()).host });
+  expect(id).toBeTruthy();
+  const link = "https://my.herewallet.app/request/" + encodeURIComponent(id);
+  expect(await decodeQr(page, code)).toBe(link);
+  if (isMobile) await expect(picker.getByRole("link", { name: "Open in HERE Wallet" })).toHaveAttribute("href", link);
+  await picker.getByRole("button", { name: "Back to wallets" }).click();
+  await expect(code).toHaveCount(0);
+  expect(calls.some(c => c.path === "/wallet/qr" || c.path.startsWith("/session/"))).toBe(false);
+});
+
 test("NEAR QR requests HERE Wallet sign-in through Wallet Selector", async ({ page }) => {
   await page.route(/\/(?:@near-wallet-selector_here-wallet\.js|@near-wallet-selector\/here-wallet\/index\.js)(?:\?|$)/, route => route.fulfill({
     contentType: "application/javascript",
@@ -1730,6 +1759,7 @@ test("EVM QR renders the live WalletConnect URI and signs the OTC challenge thro
           resetConnectingWallet() {},
           subscribeWalletConnectUri(cb) { this.changed = cb; return () => { this.changed = null; }; },
           getWalletConnectUri() { return { wcUri: this.uri }; },
+          async getUniversalProvider() { return { session: { pairingTopic: this.topic } }; },
           async prefetchWalletConnectUri() {
             if (!projectId || metadata.url !== location.origin) throw new Error("Missing DApp config");
             this.uri = "${wcProposal}";
@@ -1737,9 +1767,10 @@ test("EVM QR renders the live WalletConnect URI and signs the OTC challenge thro
             const type = await new Promise(resolve => window.respond = resolve);
             delete window.respond;
             if (!type) throw new Error("Declined");
+            this.topic = type === "stale" ? "d".repeat(64) : "a".repeat(64);
             const address = "${eth}";
             const connector = {
-              type, getChainId: async () => 1,
+              type: type === "stale" ? "walletConnect" : type, getChainId: async () => 1,
               getProvider: async () => ({
                 request: async ({ method }) => {
                   window.relayMethod = method;
@@ -1760,7 +1791,7 @@ test("EVM QR renders the live WalletConnect URI and signs the OTC challenge thro
   await picker.getByRole("button", { name: "Select EVM network" }).click();
   await picker.getByRole("button", { name: "Connect Ethereum wallet" }).click();
   const qr = picker.getByRole("button", { name: "Connect with QR code" });
-  for (const answer of ["", "injected", "walletConnect"]) {
+  for (const answer of ["", "injected", "stale", "walletConnect"]) {
     await qr.click();
     await page.waitForFunction(() => !!(window as any).respond);
     const pairing = picker.getByTestId("wallet-pairing");
@@ -1769,7 +1800,7 @@ test("EVM QR renders the live WalletConnect URI and signs the OTC challenge thro
     if (isMobile) await expect(pairing.getByRole("link", { name: "Open in MetaMask" })).toHaveAttribute("href", "metamask://wc?uri=" + encodeURIComponent(wcProposal));
     expect(calls.some(c => c.path.startsWith("/session"))).toBe(false);
     await page.evaluate(type => (window as any).respond(type), answer);
-    if (answer !== "walletConnect") await expect(qr).toBeVisible();
+    if (answer !== "walletConnect") await expect(qr).toBeEnabled();
   }
   await expect.poll(() => calls.find(c => c.path === "/session/proof")?.body).toMatchObject({ challenge_id: "challenge", signature: "0x" + "1".repeat(130) });
   expect(calls.find(c => c.path === "/session/challenge")?.body).toEqual({ chain: "ethereum", address: eth });
@@ -1803,10 +1834,14 @@ test("Solana QR only accepts the active mainnet WalletConnect proposal", async (
         on() {}
         off() {}
         async disconnect({ topic }) { window.closedTopic = topic; }
+        async request(data) {
+          window.signed = data;
+          return { signature: "1".repeat(64) };
+        }
       }
     `,
   }));
-  const { calls } = await setup(page, { funding: { qr: true, book: [] } });
+  const { calls } = await setup(page, { loginChains: ["solana"], funding: { qr: true, book: [] } });
   await page.locator('[aria-controls="wallet-connections"]').click();
   const picker = page.locator("#wallet-connections");
   await picker.getByRole("button", { name: "Connect Solana wallet" }).click();
@@ -1820,12 +1855,21 @@ test("Solana QR only accepts the active mainnet WalletConnect proposal", async (
   await expect(pairing.getByTestId("address-qr")).toBeVisible();
   await page.evaluate(() => (window as any).approvals[0]("stale"));
   await expect.poll(() => page.evaluate(() => (window as any).closedTopic)).toBe("stale");
-  expect(calls.some(c => c.path === "/wallet/aml")).toBe(false);
+  expect(calls.some(c => c.path === "/wallet/aml" || c.path.startsWith("/session/"))).toBe(false);
   await page.evaluate(() => (window as any).approvals[1]("active"));
-  const disconnect = picker.getByRole("button", { name: "Disconnect Solana wallet" });
-  await expect(disconnect).toBeVisible();
+  await expect.poll(() => calls.find(c => c.path === "/session/proof")?.body).toMatchObject({
+    challenge_id: "challenge", proof: { kind: "solana" },
+  });
   expect(await page.evaluate(() => localStorage.getItem("pay3flow.extra-wallet.solana"))).toBe("walletconnect");
-  await disconnect.click();
+  expect(await page.evaluate(() => (window as any).signed)).toEqual({
+    topic: "active", chainId: "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp",
+    request: { method: "solana_signMessage", params: {
+      pubkey: "GPcpfFvrycKRemZR4DHKAFVenxtoRhTVjJ5S4AxUjhBU",
+      message: bs58.encode(new TextEncoder().encode("Sign in only; no transfer")),
+    } },
+  });
+  if (!await picker.isVisible()) await page.locator('[aria-controls="wallet-connections"]').click();
+  await picker.getByRole("button", { name: "Disconnect Solana wallet" }).click();
   await expect.poll(() => page.evaluate(() => (window as any).closedTopic)).toBe("active");
   await expect(picker.getByRole("button", { name: "Connect Solana wallet" })).toBeVisible();
   expect(calls.some(c => c.path === "/wallet/qr")).toBe(false);
