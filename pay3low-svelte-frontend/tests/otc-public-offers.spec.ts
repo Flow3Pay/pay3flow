@@ -15,8 +15,8 @@ async function setup(page: Page, options: { funding?: FundingFixture; signedIn?:
   const funding = options.funding;
   const account = funding?.buyer ? "buyer" : "seller";
   const owner = funding?.buyer ? `0:${"f".repeat(64)}` : ever;
-  const session = { token: `${account}-token`, actor: `https://relay.example/actors/${account}`, desk: false, expires_at: "2099-01-01T00:00:00Z", signing_wallet: { chain: "everscale", address: owner }, wallets: [{ chain: "everscale", address: owner, verified_at: new Date().toISOString() }] };
-  if (options.verifiedEthereum) session.wallets.push({chain:"ethereum",address:eth,verified_at:new Date().toISOString()});
+  const session = { token: `${account}-token`, actor: `https://relay.example/actors/${account}`, desk: false, expires_at: "2099-01-01T00:00:00Z", signing_wallet: { chain: "everscale", address: owner }, wallets: [{ chain: "everscale", address: owner, avatar: "/icons/assets/ever.svg", verified_at: new Date().toISOString() }] };
+  if (options.verifiedEthereum) session.wallets.push({chain:"ethereum",address:eth,avatar:"/icons/assets/ever.svg",verified_at:new Date().toISOString()});
   const guest = { ...session, token: "guest-token", actor: "guest:fixture", guest: true, signing_wallet: null, wallets: [] };
   const calls: { path: string; method: string; body: any; key: string | undefined }[] = [];
   const offers = funding?.book ?? [...(options.initialOffers ?? [])];
@@ -110,7 +110,7 @@ async function setup(page: Page, options: { funding?: FundingFixture; signedIn?:
     else if (path === "/session/challenge") {
       if (body.chain === "ethereum") {
         session.signing_wallet = {chain: body.chain, address: body.address};
-        session.wallets = [{ ...session.signing_wallet, verified_at: new Date().toISOString() }];
+        session.wallets = [{ ...session.signing_wallet, avatar:"/icons/assets/ever.svg", verified_at: new Date().toISOString() }];
       }
       response = { id: "challenge", message: "Sign in only; no transfer", everscale_data: btoa("sign-in") };
     }
@@ -1677,4 +1677,70 @@ test("My orders mirrors the public book sides with only my offers and keeps canc
   await page.reload();
   await page.locator("#otc-history-tab").click();
   await expect(page.getByTestId("otc-order-row")).toContainText("Cancelled");
+});
+
+const restoredOffer: PublicOffer = {
+  id: "saved-ask", seller_ever: ever, state: "open", expires_at: "2099-01-01T00:00:00Z",
+  terms: { direction: "sell", ever_amount: "10000", usdt_amount: "15", usdt_address: eth },
+};
+
+for (const reason of ["disconnect", "account change", "cleared storage"] as const) {
+  test(`private orders and the server avatar follow the wallet after ${reason}`, async ({ page }) => {
+    await page.addInitScript(address => {
+      localStorage.setItem("pay3flow.avatar.history.v1:" + address, JSON.stringify({
+        index: 0, variants: [{ avatar: "data:image/svg+xml,stale", seed: "old", color: null, created_at: 1 }],
+      }));
+    }, ever);
+    const { calls } = await setup(page, { signedIn: true, initialOffers: [structuredClone(restoredOffer)] });
+    const picker = page.locator("#wallet-connections");
+    const toggle = page.locator(".walletMenu .walletToggle");
+    const row = page.getByTestId("otc-order-row");
+    const avatar = page.locator(".walletMenu .walletAvatar");
+    await page.locator("#otc-orders-tab").click();
+    await expect(row).toHaveCount(1);
+    await expect(avatar).toHaveAttribute("src", "/icons/assets/ever.svg");
+    if (reason === "disconnect") {
+      await toggle.click();
+      await picker.getByRole("button", { name: "Disconnect Everscale wallet" }).click();
+    } else if (reason === "account change") {
+      await setConnectedWallet(page, "everscale", "0:" + "f".repeat(64));
+    } else {
+      await page.evaluate(() => localStorage.clear());
+      const prior = calls.filter(c => c.path === "/offers/mine").length;
+      await page.reload();
+      await page.locator("#otc-orders-tab").click();
+      await expect(page.getByTestId("otc-workspace")).toHaveAttribute("data-state", "connected");
+      expect(calls.filter(c => c.path === "/offers/mine")).toHaveLength(prior);
+    }
+    await expect.poll(() => calls.filter(c => c.path === "/session/revoke")).toHaveLength(1);
+    await expect(row).toHaveCount(0);
+    await expect(avatar).not.toHaveAttribute("src", "/icons/assets/ever.svg");
+    expect(await page.evaluate(() => sessionStorage.getItem("pay3flow.otc.session.v1"))).toBeNull();
+    if (!await picker.isVisible()) await toggle.click();
+    await picker.getByRole("button", {name:"Connect Everscale wallet", exact:true}).click();
+    await expect(avatar).toHaveAttribute("src", "/icons/assets/ever.svg");
+    await picker.locator(".closeButton").click();
+    await expect(row).toHaveCount(1);
+    expect(calls.filter(c => c.path === "/session/proof")).toHaveLength(1);
+    await row.getByRole("button").click();
+    await page.getByRole("button", {name:"Cancel offer", exact:true}).click();
+    await expect(row).toHaveCount(0);
+    expect(calls.filter(c => c.path.endsWith("/cancel"))).toHaveLength(1);
+  });
+}
+
+test("a restored QR guest can explicitly sign out without any provider", async ({ page }) => {
+  await page.addInitScript(() => sessionStorage.setItem("pay3flow.otc.session.v1", JSON.stringify({
+    token:"guest-token", actor:"guest:fixture", guest:true, signing_wallet:null, wallets:[],
+  })));
+  const {calls} = await setup(page, {funding:{qr:true, book:[structuredClone(restoredOffer)]}});
+  await page.locator("#otc-orders-tab").click();
+  await expect(page.getByTestId("otc-order-row")).toHaveCount(1);
+  await page.locator(".walletMenu .walletToggle").click();
+  const picker = page.locator("#wallet-connections");
+  await expect(picker.getByText(/Guest session/)).toBeVisible();
+  await picker.getByRole("button", {name:"Sign out of OTC"}).click();
+  await expect(page.getByTestId("otc-order-row")).toHaveCount(0);
+  await expect.poll(() => calls.filter(c => c.path === "/session/revoke")).toHaveLength(1);
+  expect(await page.evaluate(() => sessionStorage.getItem("pay3flow.otc.session.v1"))).toBeNull();
 });
