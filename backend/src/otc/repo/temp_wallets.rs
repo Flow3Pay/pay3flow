@@ -318,7 +318,7 @@ pub(crate) async fn release_payout_claim(
 pub(crate) async fn settlement_phase(
     client: &(impl GenericClient + Sync),
     trade_id: &Uuid,
-) -> Result<Option<String>> {
+) -> Result<Option<(String, bool)>> {
     let row = client.query_opt(
         "SELECT CASE
             WHEN s.ever_state='failed' THEN 'ever_failed'
@@ -341,10 +341,10 @@ pub(crate) async fn settlement_phase(
             WHEN s.state='intents_submitted' AND s.intents_progress IN ('PROCESSING','DEPOSIT_CONFIRMED')
                 THEN 'intents_processing'
             WHEN s.state='intents_submitted' AND s.intents_progress IS NULL THEN 'intents_submitted'
-            ELSE 'stablecoin_pending' END
+            ELSE 'stablecoin_pending' END, s.ever_state IS NOT DISTINCT FROM 'paid'
          FROM otc_temp_settlements s WHERE s.trade_id=$1", &[trade_id],
     ).await?;
-    Ok(row.map(|row| row.get(0)))
+    Ok(row.map(|row| (row.get(0), row.get(1))))
 }
 
 pub(crate) async fn settlement_state(

@@ -43,6 +43,14 @@ impl Drop for Fixture {
 }
 
 async fn fixture(reject_usdt_bridge: bool, reject_all_bridges: bool) -> Fixture {
+    fixture_with_btc_order(reject_usdt_bridge, reject_all_bridges, true).await
+}
+
+async fn fixture_with_btc_order(
+    reject_usdt_bridge: bool,
+    reject_all_bridges: bool,
+    omni_first: bool,
+) -> Fixture {
     let requests = Requests {
         reject_usdt_bridge,
         reject_all_bridges,
@@ -72,19 +80,23 @@ async fn fixture(reject_usdt_bridge: bool, reject_all_bridges: bool) -> Fixture 
             {"chainId":1, "symbol":"TONCOIN", "address":"0x582d872A1B094FC48F5DE31D3B73F2D9bE47def1", "decimals":9},
             {"chainId":1, "symbol":"GRAM", "address":ONLY_COW, "decimals":18}
         ])) }))
-        .route("/v0/tokens", get(|| async { Json(json!([
-            {"assetId":"usdt-eth", "blockchain":"eth", "symbol":"USDT", "decimals":6, "contractAddress":USDT},
-            {"assetId":"usdc-eth", "blockchain":"eth", "symbol":"USDC", "decimals":6, "contractAddress":USDC},
-            {"assetId":"sol-native", "blockchain":"sol", "symbol":"SOL", "decimals":9},
-            {"assetId":"usdc-sol", "blockchain":"sol", "symbol":"USDC", "decimals":6, "contractAddress":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"},
-            {"assetId":"usdt-tron", "blockchain":"tron", "symbol":"USDT", "decimals":6},
-            {"assetId":"unlisted-eth", "blockchain":"eth", "symbol":"UNLISTED", "decimals":8, "contractAddress":DYNAMIC},
-            {"assetId":"usdt-bsc", "blockchain":"bsc", "symbol":"USDT", "decimals":18, "contractAddress":BSC_USDT},
-            {"assetId":"usdc-base", "blockchain":"base", "symbol":"USDC", "decimals":6, "contractAddress":USDC},
-            {"assetId":"newcoin-base", "blockchain":"base", "symbol":"NEWCOIN", "decimals":8, "contractAddress":DYNAMIC},
-            {"assetId":"nep141:btc.omft.near", "blockchain":"btc", "symbol":"BTC", "decimals":8},
-            {"assetId":"1cs_v1:btc:native:coin", "blockchain":"btc", "symbol":"BTC(OMNI)", "decimals":8, "contractAddress":"coin"}
-        ])) }))
+        .route("/v0/tokens", get(move || async move {
+            let omft = json!({"assetId":"nep141:btc.omft.near", "blockchain":"btc", "symbol":"BTC", "decimals":8});
+            let omni = json!({"assetId":"1cs_v1:btc:native:coin", "blockchain":"btc", "symbol":"BTC(OMNI)", "decimals":8, "contractAddress":"coin"});
+            let (first, second) = if omni_first { (omni, omft) } else { (omft, omni) };
+            Json(json!([
+                {"assetId":"usdt-eth", "blockchain":"eth", "symbol":"USDT", "decimals":6, "contractAddress":USDT},
+                {"assetId":"usdc-eth", "blockchain":"eth", "symbol":"USDC", "decimals":6, "contractAddress":USDC},
+                {"assetId":"sol-native", "blockchain":"sol", "symbol":"SOL", "decimals":9},
+                {"assetId":"usdc-sol", "blockchain":"sol", "symbol":"USDC", "decimals":6, "contractAddress":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"},
+                {"assetId":"usdt-tron", "blockchain":"tron", "symbol":"USDT", "decimals":6},
+                {"assetId":"unlisted-eth", "blockchain":"eth", "symbol":"UNLISTED", "decimals":8, "contractAddress":DYNAMIC},
+                {"assetId":"usdt-bsc", "blockchain":"bsc", "symbol":"USDT", "decimals":18, "contractAddress":BSC_USDT},
+                {"assetId":"usdc-base", "blockchain":"base", "symbol":"USDC", "decimals":6, "contractAddress":USDC},
+                {"assetId":"newcoin-base", "blockchain":"base", "symbol":"NEWCOIN", "decimals":8, "contractAddress":DYNAMIC},
+                first, second
+            ]))
+        }))
         .route("/v0/quote", post(|State(requests): State<Requests>, Json(body): Json<Value>| async move {
             requests.bodies.lock().unwrap().push(body.clone());
             if requests.reject_all_bridges || (requests.reject_usdt_bridge && body["originAsset"] == "usdt-eth") {
@@ -96,6 +108,7 @@ async fn fixture(reject_usdt_bridge: bool, reject_all_bridges: bool) -> Fixture 
                 "usdc-base" => "995000000",
                 "newcoin-base" => "12345678",
                 "1cs_v1:btc:native:coin" => "2000000",
+                "nep141:btc.omft.near" => "2100000",
                 other => panic!("unexpected bridge destination {other}"),
             };
             (StatusCode::OK, Json(json!({"quote": {"amountOut":output, "networkFee":"100000", "deadline":body["deadline"]}})))
@@ -424,6 +437,31 @@ async fn discovers_cross_chain_pairs_and_unknown_tokens_without_configuration_en
     assert!(!requests
         .iter()
         .any(|body| body["destinationAsset"] == "nep141:btc.omft.near"));
+}
+
+// Discovery follows the 1Click catalog for dry quotes. Neither BTC ID is
+// filtered, so exercise the opposite catalog order from the cross-chain case.
+#[tokio::test]
+async fn cross_chain_btc_quote_uses_omft_when_listed_first() {
+    let fixture = fixture_with_btc_order(false, false, false).await;
+    let from = asset("USDC@ethereum");
+    let quote = fixture
+        .cow
+        .quote(
+            from.clone(),
+            asset("BTC@bitcoin"),
+            Amount::new("1000", from).unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(quote.output.value, "0.021");
+    let requests = fixture.requests.bodies.lock().unwrap();
+    assert!(requests
+        .iter()
+        .any(|body| body["destinationAsset"] == "nep141:btc.omft.near"));
+    assert!(!requests
+        .iter()
+        .any(|body| body["destinationAsset"] == "1cs_v1:btc:native:coin"));
 }
 
 #[tokio::test]

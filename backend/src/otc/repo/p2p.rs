@@ -52,7 +52,11 @@ const ATTEMPT_SUBMIT_CONTEXT: &str =
     COALESCE(f.actor,t.owner_actor),COALESCE(f.actor,t.taker_actor),a.instructions
     FROM otc_p2p_attempts a LEFT JOIN otc_p2p_trades t ON t.id=a.trade_id
     LEFT JOIN otc_offer_funding f ON f.id=a.funding_id WHERE a.id=$1";
-const SUBMIT_ATTEMPT: &str = "UPDATE otc_p2p_attempts SET reference=$2,last_polled_at=NULL,last_checked_at=NULL,state=CASE WHEN state IN ('prepared','failed') THEN 'submitted' ELSE state END,updated_at=now() WHERE id=$1";
+const SUBMIT_ATTEMPT: &str = "UPDATE otc_p2p_attempts SET reference=$2,last_polled_at=NULL,last_checked_at=NULL,
+    reference_discovered=FALSE,
+    solana_sighting_expires_height=CASE WHEN reference=$2 THEN solana_sighting_expires_height ELSE NULL END,
+    state=CASE WHEN state IN ('prepared','failed') THEN 'submitted' ELSE state END,updated_at=now()
+    WHERE id=$1 AND (reference IS NOT DISTINCT FROM $3 OR reference=$2)";
 const ATTEMPT_STATE: &str = "SELECT state FROM otc_p2p_attempts WHERE id=$1";
 const LOCK_TRADE: &str = "SELECT * FROM otc_p2p_trades WHERE id=$1 FOR UPDATE";
 const OPEN_PAYMENT_ATTEMPT: &str = "SELECT id FROM otc_p2p_attempts WHERE trade_id=$1 AND kind='payment' AND state NOT IN ('failed','verified')";
@@ -74,9 +78,10 @@ const CONFIRM_POLLED_ATTEMPT: &str = "UPDATE otc_p2p_attempts SET state='confirm
     intents_progress=COALESCE($3,intents_progress),updated_at=now()
     WHERE id=$1 AND (state IN ('submitted','confirming') OR (state='prepared' AND $3::text IS NOT NULL))";
 const SET_ATTEMPT_REFERENCE: &str =
-    "UPDATE otc_p2p_attempts SET reference=$2,state='submitted' WHERE id=$1 AND reference IS NULL";
-const FAIL_ATTEMPT: &str =
-    "UPDATE otc_p2p_attempts SET state='failed',updated_at=now() WHERE id=$1";
+    "UPDATE otc_p2p_attempts SET reference=$2,reference_discovered=TRUE,state='submitted' WHERE id=$1 AND reference IS NULL
+     AND state IN ('prepared','submitted','confirming')";
+const FAIL_ATTEMPT: &str = "UPDATE otc_p2p_attempts SET state='failed',updated_at=now()
+    WHERE id=$1 AND reference IS NOT DISTINCT FROM $2 AND state IN ('prepared','submitted','confirming')";
 const KEEP_CONFIRMING: &str = "UPDATE otc_p2p_attempts SET state='confirming',updated_at=now() WHERE id=$1 AND state='submitted'";
 /// The exact authorized transfer is in a block but the chain has not finalized
 /// it. The recipient already holds the funds, so this is a stronger fact than
@@ -451,15 +456,55 @@ pub(crate) async fn attempt_submit_context(
     }))
 }
 
+pub(crate) async fn payer_has_solana_attempt(
+    client: &(impl GenericClient + Sync),
+    attempt: &Uuid,
+    actor: &str,
+) -> Result<bool> {
+    Ok(client.query_opt(
+        "SELECT 1 FROM otc_p2p_attempts WHERE id=$1 AND payer_actor=$2
+         AND (chain='solana' OR (chain='near-intents' AND instructions->>'source_network'='solana'))",
+        &[attempt, &actor],
+    ).await?.is_some())
+}
+
+pub(crate) async fn solana_broadcast_reservation(
+    client: &(impl GenericClient + Sync),
+    attempt: &Uuid,
+) -> Result<(Option<String>, Option<i64>)> {
+    let row = client.query_one(
+        "SELECT solana_broadcast_reference,solana_broadcast_expiry_height FROM otc_p2p_attempts WHERE id=$1",
+        &[attempt],
+    ).await?;
+    Ok((row.get(0), row.get(1)))
+}
+
+pub(crate) async fn reserve_solana_broadcast(
+    client: &(impl GenericClient + Sync),
+    attempt: &Uuid,
+    reference: &str,
+    expiry_height: i64,
+    previous_reference: Option<&str>,
+) -> Result<bool> {
+    Ok(client.execute(
+        "UPDATE otc_p2p_attempts SET solana_broadcast_reference=$2,solana_broadcast_expiry_height=$3
+         WHERE id=$1 AND state='prepared' AND reference IS NULL
+         AND ((solana_broadcast_reference IS NOT DISTINCT FROM $4 AND solana_broadcast_reference IS DISTINCT FROM $2)
+              OR (solana_broadcast_reference=$2 AND solana_broadcast_expiry_height=$3))",
+        &[attempt, &reference, &expiry_height, &previous_reference],
+    ).await? == 1)
+}
+
 pub(crate) async fn submit_attempt(
     client: &(impl GenericClient + Sync),
     attempt: &Uuid,
     reference: &str,
-) -> Result<()> {
-    client
-        .execute(SUBMIT_ATTEMPT, &[attempt, &reference])
-        .await?;
-    Ok(())
+    existing: Option<&str>,
+) -> Result<bool> {
+    Ok(client
+        .execute(SUBMIT_ATTEMPT, &[attempt, &reference, &existing])
+        .await?
+        == 1)
 }
 
 pub(crate) async fn lock_trade(client: &(impl GenericClient + Sync), id: &Uuid) -> Result<Row> {
@@ -575,18 +620,95 @@ pub(crate) async fn set_attempt_reference(
     client: &(impl GenericClient + Sync),
     attempt: &Uuid,
     reference: &str,
-) -> Result<()> {
-    client
+) -> Result<bool> {
+    Ok(client
         .execute(SET_ATTEMPT_REFERENCE, &[attempt, &reference])
-        .await?;
+        .await?
+        == 1)
+}
+
+pub(crate) async fn has_competing_attempt(
+    client: &(impl GenericClient + Sync),
+    attempt: &Uuid,
+    chain: &str,
+    instructions: &Value,
+) -> Result<bool> {
+    Ok(client.query_one(
+        "SELECT EXISTS(SELECT 1 FROM otc_p2p_attempts a JOIN otc_p2p_trades t ON t.id=a.trade_id
+         WHERE a.id<>$1 AND a.chain=$2 AND a.state IN ('prepared','submitted','confirming','verified')
+           AND t.state IN ('payment_pending','delivery_pending')
+           AND (a.instructions #>> '{leg,sender}') = ($3::jsonb #>> '{leg,sender}')
+           AND (a.instructions #>> '{leg,recipient}') = ($3::jsonb #>> '{leg,recipient}')
+           AND (a.instructions #>> '{leg,transfer_amount}') = ($3::jsonb #>> '{leg,transfer_amount}')
+           AND COALESCE(a.instructions #>> '{call,mint}', a.instructions #>> '{call,contract}')
+               IS NOT DISTINCT FROM COALESCE($3::jsonb #>> '{call,mint}', $3::jsonb #>> '{call,contract}'))",
+        &[attempt, &chain, instructions],
+    ).await?.get(0))
+}
+
+pub(crate) async fn reject_consumed_reference(
+    client: &(impl GenericClient + Sync),
+    attempt: &Uuid,
+    reference: &str,
+) -> Result<()> {
+    client.execute(
+        "UPDATE otc_p2p_attempts SET state=CASE WHEN reference_discovered THEN 'prepared' ELSE 'failed' END,
+             reference=CASE WHEN reference_discovered THEN NULL ELSE reference END, reference_discovered=FALSE,
+             evidence=jsonb_build_object('reason','chain_evidence_already_settled'),
+             deposit_seen_at=NULL,solana_sighting_expires_height=NULL,updated_at=now()
+         WHERE id=$1 AND reference=$2 AND state IN ('prepared','submitted','confirming')",
+        &[attempt, &reference],
+    ).await?;
+    Ok(())
+}
+
+pub(crate) async fn fail_solana_reference(
+    client: &(impl GenericClient + Sync),
+    attempt: &Uuid,
+    reference: &str,
+    reason: &str,
+) -> Result<()> {
+    client.execute(
+        "UPDATE otc_p2p_attempts SET state='failed',evidence=jsonb_build_object('reason',$3::text),
+             deposit_seen_at=NULL,solana_sighting_expires_height=NULL,updated_at=now()
+         WHERE id=$1 AND chain='solana' AND reference=$2 AND state IN ('prepared','submitted','confirming')",
+        &[attempt, &reference, &reason],
+    ).await?;
+    Ok(())
+}
+
+pub(crate) async fn solana_sighting_expiry(
+    client: &(impl GenericClient + Sync),
+    attempt: &Uuid,
+    reference: &str,
+) -> Result<Option<i64>> {
+    Ok(client.query_opt(
+        "SELECT solana_sighting_expires_height FROM otc_p2p_attempts WHERE id=$1 AND reference=$2",
+        &[attempt, &reference],
+    ).await?.and_then(|row| row.get(0)))
+}
+
+pub(crate) async fn mark_solana_sighting(
+    client: &(impl GenericClient + Sync),
+    attempt: &Uuid,
+    reference: &str,
+    expiry_height: Option<i64>,
+) -> Result<()> {
+    client.execute(
+        "UPDATE otc_p2p_attempts SET state='confirming',deposit_seen_at=COALESCE(deposit_seen_at,now()),
+             solana_sighting_expires_height=COALESCE(solana_sighting_expires_height,$3),updated_at=now()
+         WHERE id=$1 AND chain='solana' AND reference=$2 AND state IN ('prepared','submitted','confirming')",
+        &[attempt, &reference, &expiry_height],
+    ).await?;
     Ok(())
 }
 
 pub(crate) async fn fail_attempt(
     client: &(impl GenericClient + Sync),
     attempt: &Uuid,
+    reference: Option<&str>,
 ) -> Result<()> {
-    client.execute(FAIL_ATTEMPT, &[attempt]).await?;
+    client.execute(FAIL_ATTEMPT, &[attempt, &reference]).await?;
     Ok(())
 }
 
@@ -655,11 +777,11 @@ pub(crate) async fn verify_fee_attempt(
     client: &(impl GenericClient + Sync),
     attempt: &Uuid,
     evidence: &Value,
-) -> Result<()> {
-    client
+) -> Result<bool> {
+    Ok(client
         .execute(VERIFY_FEE_ATTEMPT, &[attempt, evidence])
-        .await?;
-    Ok(())
+        .await?
+        == 1)
 }
 
 pub(crate) async fn collect_fee(client: &(impl GenericClient + Sync), id: &Uuid) -> Result<()> {

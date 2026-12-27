@@ -59,6 +59,14 @@ pub(crate) fn router() -> Router<AppState> {
         .route("/api/otc/p2p/trades/:id/confirm", post(p2p_confirm))
         .route("/api/otc/p2p/trades/:id/cancel", post(p2p_cancel))
         .route("/api/otc/p2p/attempts/:id/reference", post(p2p_submit))
+        .route(
+            "/api/otc/p2p/attempts/:id/solana-expiry",
+            post(p2p_solana_expiry),
+        )
+        .route(
+            "/api/otc/p2p/attempts/:id/solana-broadcast",
+            post(p2p_reserve_solana_broadcast),
+        )
         .route("/api/otc/rfqs", post(rfq))
         .route("/api/otc/trades", get(trades))
         .route("/api/otc/balances", get(balances))
@@ -767,6 +775,51 @@ async fn p2p_submit(
     Ok(Json(
         state.otc.p2p_submit(&actor, id, &request.reference).await?,
     ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SolanaExpiryRequest {
+    reference: String,
+    last_valid_block_height: u64,
+}
+
+async fn p2p_solana_expiry(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<SolanaExpiryRequest>,
+) -> Result<Json<Value>> {
+    let (_, actor) = state.otc.order_session(bearer(&headers)?).await?;
+    let expired = state
+        .otc
+        .p2p_solana_expiry(
+            &actor,
+            id,
+            &request.reference,
+            request.last_valid_block_height,
+        )
+        .await?;
+    Ok(Json(json!({"expired": expired})))
+}
+
+async fn p2p_reserve_solana_broadcast(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<SolanaExpiryRequest>,
+) -> Result<Json<Value>> {
+    let (_, actor) = state.otc.order_session(bearer(&headers)?).await?;
+    let reserved = state
+        .otc
+        .p2p_reserve_solana_broadcast(
+            &actor,
+            id,
+            &request.reference,
+            request.last_valid_block_height,
+        )
+        .await?;
+    Ok(Json(json!({"reserved": reserved})))
 }
 async fn rfq(
     State(state): State<AppState>,

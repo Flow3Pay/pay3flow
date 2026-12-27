@@ -349,6 +349,7 @@ fn components() -> Value {
                         "gross_units":{"type":"string","description":"Single temporary-wallet deposit including net, fee and any route cost."}
                     }
                 },
+                "ever_delivered": { "type": "boolean", "description": "Confirmed delivery from the temporary EVER wallet to the buyer." },
                 "settlement_phase": {
                     "type":"string",
                     "description":"Optional service or provider stage. No additional participant transfer is required. Review a delayed, failed, underfunded or refunded leg with support using the deal ID.",
@@ -1448,6 +1449,24 @@ const OPERATIONS: &[Operation] = &[
         true,
     ),
     (
+        "/api/otc/p2p/attempts/{id}/solana-expiry",
+        "post",
+        "Check whether an interrupted Solana transaction expired",
+        "The attempt payer can check a signed transaction against two finalized Solana RPCs. This check does not submit a reference or change the attempt.",
+        "OTC",
+        true,
+        true,
+    ),
+    (
+        "/api/otc/p2p/attempts/{id}/solana-broadcast",
+        "post",
+        "Reserve a signed Solana transaction for wallet broadcast",
+        "Only the attempt payer may reserve a signature. A different signature is accepted only when two finalized readers confirm the previous transaction expired.",
+        "OTC",
+        true,
+        true,
+    ),
+    (
         "/api/otc/offers/{id}/cancel",
         "post",
         "Cancel an open order",
@@ -2330,6 +2349,15 @@ fn request_schema(path: &str, method: &str) -> Value {
     if path == "/api/otc/p2p/attempts/{id}/reference" && method == "post" {
         return json!({"type":"object","required":["reference"],"properties":{"reference":{"type":"string"}}});
     }
+    if matches!(
+        path,
+        "/api/otc/p2p/attempts/{id}/solana-expiry" | "/api/otc/p2p/attempts/{id}/solana-broadcast"
+    ) && method == "post"
+    {
+        return json!({"type":"object","additionalProperties":false,"required":["reference","last_valid_block_height"],"properties":{
+            "reference":{"type":"string"}, "last_valid_block_height":{"type":"integer","minimum":1}
+        }});
+    }
     if path == "/api/otc/offers" && method == "post" {
         return json!({"type":"object", "additionalProperties":false, "required":["ever_amount","usdt_amount","usdt_address"], "properties":{
             "direction":{"type":"string","enum":["buy","sell"],"default":"sell"},
@@ -2444,6 +2472,12 @@ fn request_schema(path: &str, method: &str) -> Value {
 }
 
 fn response_schema(path: &str, method: &str) -> Value {
+    if path == "/api/otc/p2p/attempts/{id}/solana-expiry" && method == "post" {
+        return json!({"type":"object","required":["expired"],"properties":{"expired":{"type":"boolean"}}});
+    }
+    if path == "/api/otc/p2p/attempts/{id}/solana-broadcast" && method == "post" {
+        return json!({"type":"object","required":["reserved"],"properties":{"reserved":{"type":"boolean"}}});
+    }
     match (path, method) {
         ("/api/b2b/session/chains", "get") => json!({"type": "array", "items": {"type": "string"}}),
         ("/api/b2b/session/challenge", "post") => schema_ref("B2BWalletChallenge"),

@@ -2014,6 +2014,71 @@ impl Service {
         tx.commit().await?;
         Ok(result)
     }
+    pub(crate) async fn p2p_solana_expiry(
+        &self,
+        actor: &str,
+        attempt: Uuid,
+        reference: &str,
+        last_valid_block_height: u64,
+    ) -> Result<bool> {
+        {
+            let client = self.pool.get().await?;
+            if !repo::p2p::payer_has_solana_attempt(&client, &attempt, actor).await? {
+                return Err(Error::NotFound);
+            }
+        }
+        if last_valid_block_height == 0 || !super::chain::solana::reference_valid(reference) {
+            return Err(invalid("invalid Solana transaction or expiry height"));
+        }
+        let endpoints = self.cfg.p2p_chain_endpoints("solana").unwrap_or_default();
+        self.solana_transaction_expired(endpoints, reference, last_valid_block_height)
+            .await
+    }
+
+    pub(crate) async fn p2p_reserve_solana_broadcast(
+        &self,
+        actor: &str,
+        attempt: Uuid,
+        reference: &str,
+        last_valid_block_height: u64,
+    ) -> Result<bool> {
+        let prior = {
+            let client = self.pool.get().await?;
+            if !repo::p2p::payer_has_solana_attempt(&client, &attempt, actor).await? {
+                return Err(Error::NotFound);
+            }
+            repo::p2p::solana_broadcast_reservation(&client, &attempt).await?
+        };
+        let height = i64::try_from(last_valid_block_height)
+            .map_err(|_| invalid("invalid Solana expiry height"))?;
+        if height == 0 || !super::chain::solana::reference_valid(reference) {
+            return Err(invalid("invalid Solana transaction or expiry height"));
+        }
+        let (previous, previous_height) = prior;
+        if let Some((old_reference, old_height)) = previous.as_deref().zip(previous_height) {
+            if old_reference != reference {
+                let endpoints = self.cfg.p2p_chain_endpoints("solana").unwrap_or_default();
+                let old_height = u64::try_from(old_height)
+                    .map_err(|_| invalid("invalid reserved Solana expiry height"))?;
+                if !self
+                    .solana_transaction_expired(endpoints, old_reference, old_height)
+                    .await?
+                {
+                    return Ok(false);
+                }
+            }
+        }
+        let client = self.pool.get().await?;
+        repo::p2p::reserve_solana_broadcast(
+            &client,
+            &attempt,
+            reference,
+            height,
+            previous.as_deref(),
+        )
+        .await
+    }
+
     pub(crate) async fn p2p_submit(
         &self,
         actor: &str,
@@ -2021,7 +2086,7 @@ impl Service {
         reference: &str,
     ) -> Result<Value> {
         let client = self.pool.get().await?;
-        let (trade_id, kind, existing, chain, owner, taker, instructions) =
+        let (trade_id, kind, mut existing, chain, owner, taker, instructions) =
             repo::p2p::attempt_submit_context(&client, &attempt)
                 .await?
                 .ok_or(Error::NotFound)?;
@@ -2030,34 +2095,6 @@ impl Service {
         }
         if instructions["qr_deposit"] == true && instructions["leg"]["sender"] == "" {
             return Err(invalid("awaiting deposit sender"));
-        }
-        if let Some(previous) = existing.as_ref().filter(|saved| *saved != reference) {
-            // One transfer can carry two hashes: the wallet reports the
-            // transaction it sent, while the watcher may already have adopted the
-            // receiving one. Only a genuinely different transfer is immutable.
-            let same_transfer = if chain == "everscale" {
-                let leg: Leg = serde_json::from_value(instructions["leg"].clone())?;
-                match (
-                    self.everscale_deal_evidence(previous, &leg).await,
-                    self.everscale_deal_evidence(reference, &leg).await,
-                ) {
-                    (Ok(Some(before)), Ok(Some(after))) => before.identity == after.identity,
-                    _ => false,
-                }
-            } else {
-                false
-            };
-            if !same_transfer {
-                // A bounced transfer is conclusively failed, so its hash cannot be
-                // the only record of the leg: the retry needs its own reference.
-                let retried = repo::p2p::attempt_state(&client, &attempt)
-                    .await?
-                    .as_deref()
-                    == Some("failed");
-                if !retried {
-                    return Err(Error::Conflict("original reference is immutable".into()));
-                }
-            }
         }
         if chain == "near-intents" {
             if !valid_near_intents_reference(
@@ -2082,7 +2119,44 @@ impl Service {
                 return Err(invalid("invalid chain reference"));
             }
         }
-        repo::p2p::submit_attempt(&client, &attempt, reference).await?;
+        let mut saved = false;
+        for _ in 0..2 {
+            if let Some(previous) = existing.as_deref().filter(|saved| *saved != reference) {
+                // The wallet and observer can report two transaction hashes
+                // for the same canonical EVER delivery.
+                let same_transfer = if chain == "everscale" {
+                    let leg: Leg = serde_json::from_value(instructions["leg"].clone())?;
+                    match (
+                        self.everscale_deal_evidence(previous, &leg).await,
+                        self.everscale_deal_evidence(reference, &leg).await,
+                    ) {
+                        (Ok(Some(before)), Ok(Some(after))) => before.identity == after.identity,
+                        _ => false,
+                    }
+                } else {
+                    false
+                };
+                if !same_transfer
+                    && repo::p2p::attempt_state(&client, &attempt)
+                        .await?
+                        .as_deref()
+                        != Some("failed")
+                {
+                    return Err(Error::Conflict("original reference is immutable".into()));
+                }
+            }
+            if repo::p2p::submit_attempt(&client, &attempt, reference, existing.as_deref()).await? {
+                saved = true;
+                break;
+            }
+            existing = repo::p2p::attempt_submit_context(&client, &attempt)
+                .await?
+                .ok_or(Error::NotFound)?
+                .2;
+        }
+        if !saved {
+            return Err(Error::Conflict("original reference is immutable".into()));
+        }
         if chain == "near-intents" {
             if let Some(provider) = &self.near_intents {
                 if let Err(error) = provider
@@ -2301,6 +2375,7 @@ impl Service {
                 .map(str::to_string)
                 .unwrap_or_else(|| self.cfg.p2p_usdt().to_string()),
         };
+        let mut reference_persisted = true;
         if reference.is_none() {
             let located = if is_evm_chain {
                 self.locate_ethereum(&leg, &instructions, &evm_net())
@@ -2318,12 +2393,23 @@ impl Service {
                 None
             };
             if let Some((found, sender)) = located {
+                if matches!(chain.as_str(), "solana" | "everscale")
+                    && instructions.get("funding_id").is_none()
+                    && repo::p2p::has_competing_attempt(client, &attempt, &chain, &instructions)
+                        .await?
+                {
+                    return Err(Error::Conflict(
+                        "multiple deals require an explicit transfer reference".into(),
+                    ));
+                }
                 if instructions["qr_deposit"] == true && leg.sender.is_empty() {
                     // Discovery is a hint. Only a successful independent receipt
                     // check can persist the actual sender and refund address.
                     leg.sender = sender;
-                } else {
-                    repo::p2p::set_attempt_reference(client, &attempt, &found).await?;
+                    reference_persisted = false;
+                } else if !repo::p2p::set_attempt_reference(client, &attempt, &found).await? {
+                    // A concurrent submit or observer owns the current reference.
+                    return Err(Error::RouteUnavailable);
                 }
                 reference = Some(found);
             }
@@ -2380,15 +2466,38 @@ impl Service {
         };
         match result {
             Ok(Some(evidence)) if evidence.finalized && evidence.successful => {
-                if instructions.get("funding_id").is_some() {
-                    return self
-                        .credit_funding(attempt, id, &evidence, Some(&reference))
-                        .await;
+                let credit = if instructions.get("funding_id").is_some() {
+                    self.credit_funding(attempt, id, &evidence, Some(&reference))
+                        .await
+                } else {
+                    self.credit_p2p(attempt, id, &kind, &evidence).await
+                };
+                if matches!(&credit, Err(Error::Database(error)) if matches!(error.as_db_error()
+                    .and_then(|db| db.constraint()), Some("otc_solana_evidence_once" | "otc_ever_evidence_once")))
+                {
+                    repo::p2p::reject_consumed_reference(client, &attempt, &reference).await?;
+                    tracing::warn!(trade=%id, attempt=%attempt, "otc.p2p.duplicate_chain_evidence");
+                } else {
+                    credit?;
                 }
-                self.credit_p2p(attempt, id, &kind, &evidence).await?;
             }
             Ok(Some(evidence)) if evidence.finalized => {
-                repo::p2p::fail_attempt(client, &attempt).await?;
+                if chain == "solana" {
+                    repo::p2p::fail_solana_reference(
+                        client,
+                        &attempt,
+                        &reference,
+                        "solana_transfer_failed",
+                    )
+                    .await?;
+                } else {
+                    repo::p2p::fail_attempt(
+                        client,
+                        &attempt,
+                        reference_persisted.then_some(reference.as_str()),
+                    )
+                    .await?;
+                }
                 tracing::warn!(trade=%id, attempt=%attempt, "otc.p2p.transfer_failed");
             }
             Ok(Some(evidence)) if evidence.successful => {
@@ -2396,8 +2505,71 @@ impl Service {
                 // has not finalized it: the recipient already holds the
                 // funds, so record the sighting before the wait for
                 // finality instead of leaving it ambiguous.
-                repo::p2p::mark_deposit_seen(client, &attempt).await?;
+                if chain == "solana" {
+                    if instructions["qr_deposit"] == true && instructions["leg"]["sender"] == "" {
+                        // Keep checking until we can persist the discovered sender.
+                        return Err(Error::RouteUnavailable);
+                    }
+                    let first_instruction =
+                        &evidence.raw["transaction"]["transaction"]["message"]["instructions"][0];
+                    let durable_nonce = matches!(
+                        first_instruction["parsed"]["type"].as_str(),
+                        Some("advanceNonce" | "advanceNonceAccount")
+                    ) || (first_instruction["programId"]
+                        == "11111111111111111111111111111111"
+                        && first_instruction["parsed"].is_null());
+                    let limit = if !durable_nonce
+                        && repo::p2p::solana_sighting_expiry(client, &attempt, &reference)
+                            .await?
+                            .is_none()
+                    {
+                        let slot = evidence.raw["slot"]
+                            .as_u64()
+                            .ok_or_else(|| invalid("invalid Solana slot"))?;
+                        Some(
+                            self.solana_sighting_expiry_height(
+                                self.cfg.p2p_chain_endpoints(&chain).unwrap_or_default(),
+                                slot,
+                            )
+                            .await?,
+                        )
+                    } else {
+                        None
+                    };
+                    repo::p2p::mark_solana_sighting(client, &attempt, &reference, limit).await?;
+                } else {
+                    repo::p2p::mark_deposit_seen(client, &attempt).await?;
+                }
                 tracing::debug!(trade=%id, attempt=%attempt, "otc.p2p.deposit_seen");
+            }
+            Ok(Some(evidence)) if evidence.chain == "solana" => {
+                // A failed observation can change before finality. Leave the
+                // attempt unchecked so the expiry sweep cannot close it yet.
+                return Err(Error::RouteUnavailable);
+            }
+            Ok(None) if chain == "solana" => {
+                if let Some(height) =
+                    repo::p2p::solana_sighting_expiry(client, &attempt, &reference).await?
+                {
+                    let endpoints = self.cfg.p2p_chain_endpoints(&chain).unwrap_or_default();
+                    if self
+                        .solana_transaction_expired(
+                            endpoints,
+                            &reference,
+                            u64::try_from(height)
+                                .map_err(|_| invalid("invalid Solana expiry height"))?,
+                        )
+                        .await?
+                    {
+                        repo::p2p::fail_solana_reference(
+                            client,
+                            &attempt,
+                            &reference,
+                            "solana_confirmed_transfer_disappeared",
+                        )
+                        .await?;
+                    }
+                }
             }
             Ok(_) => {}
             Err(error) => {
@@ -2526,7 +2698,11 @@ impl Service {
                     "fee transfer evidence does not match the outstanding fee",
                 ));
             }
-            repo::p2p::verify_fee_attempt(&tx, &attempt, &serde_json::to_value(evidence)?).await?;
+            if !repo::p2p::verify_fee_attempt(&tx, &attempt, &serde_json::to_value(evidence)?)
+                .await?
+            {
+                return Ok(());
+            }
             repo::p2p::collect_fee(&tx, &id).await?;
             tracing::info!(trade=%id, attempt=%attempt, "otc.p2p.fee_collected");
             tx.commit().await?;
@@ -2726,11 +2902,13 @@ fn fee_source_network(payment: &Value) -> Option<String> {
 /// The token contract recorded with a verified payment attempt: either the
 /// routed source token or the token address of the direct wallet transfer.
 fn payment_token_contract(payment: &Value) -> Option<&str> {
-    let direct = payment["call"]["to"]
-        .as_str()
-        .or_else(|| payment["call"]["contract"].as_str())
-        .or_else(|| payment["call"]["mint"].as_str())
-        .or_else(|| payment["call"]["jetton"].as_str());
+    let call = &payment["call"];
+    let direct = match call["family"].as_str() {
+        Some("solana") => call["mint"].as_str(),
+        Some("ton") => call["jetton"].as_str(),
+        Some("near" | "tron") => call["contract"].as_str(),
+        _ => call["to"].as_str().or_else(|| call["contract"].as_str()),
+    };
     payment["token_contract"]
         .as_str()
         .or(direct)
@@ -3073,6 +3251,11 @@ mod route_status_tests {
             payment_token_contract(&direct),
             Some("0x833589fcd6edb6e08f4c7c32d4f71b54bda02913")
         );
+        for (family, field) in [("solana", "mint"), ("near", "contract"), ("ton", "jetton")] {
+            let mut payment = json!({"call":{"family":family,"to":"recipient"}});
+            payment["call"][field] = json!("booked-token");
+            assert_eq!(payment_token_contract(&payment), Some("booked-token"));
+        }
         // Only USDT can pay the fee directly; a USDC payment keeps its route.
         assert_eq!(
             fee_source_network(&json!({"source_asset": "USDC@tron"})),
@@ -3317,7 +3500,10 @@ async fn deal_view_with(
     let avatars = repo::avatar::avatars_for(client, "everscale", &addresses).await?;
     let mut view = deal(row, actor, &avatars, &attempts);
     if view["state"] == "delivery_pending" && view["phase"] == "payout_verified" {
-        if let Some(phase) = repo::temp_wallets::settlement_phase(client, &row.get("id")).await? {
+        if let Some((phase, delivered)) =
+            repo::temp_wallets::settlement_phase(client, &row.get("id")).await?
+        {
+            view["ever_delivered"] = json!(delivered);
             view["settlement_phase"] = json!(phase);
         }
     } else if let Some(("payment" | "payout", phase)) = view["phase"]

@@ -1854,6 +1854,189 @@ async fn trade_state(service: &Service, id: Uuid) -> String {
 }
 
 #[tokio::test]
+#[ignore = "requires OTC_TEST_DATABASE_URL"]
+async fn solana_receipt_can_only_verify_one_otc_attempt() {
+    let (service, task, owner, taker) = p2p_fixture().await;
+    let first = service
+        .accept_offer(
+            &taker,
+            published_offer(&service, &owner, Direction::Sell).await,
+            "first",
+            acceptance(),
+        )
+        .await
+        .unwrap();
+    let second = service
+        .accept_offer(
+            &taker,
+            published_offer(&service, &owner, Direction::Sell).await,
+            "second",
+            acceptance(),
+        )
+        .await
+        .unwrap();
+    let a = Uuid::new_v4();
+    let b = Uuid::new_v4();
+    let client = service.pool.get().await.unwrap();
+    let instructions = json!({
+        "leg":{"sender":"source","recipient":"recipient","transfer_amount":"1000000"},
+        "call":{"mint":"mint"},
+    });
+    for (attempt, trade) in [(a, deal_id(&first).await), (b, deal_id(&second).await)] {
+        client
+            .execute(
+                "INSERT INTO otc_p2p_attempts(id,trade_id,kind,payer_actor,chain,instructions,idempotency_key)
+                 VALUES($1,$2,'payment',$3,'solana',$4,'prepare')",
+                &[&attempt, &trade, &taker, &instructions],
+            )
+            .await
+            .unwrap();
+    }
+    let other = service.pool.get().await.unwrap();
+    assert!(
+        super::repo::p2p::has_competing_attempt(&other, &a, "solana", &instructions)
+            .await
+            .unwrap()
+    );
+    let evidence = json!({
+        "identity":bs58::encode([7; 64]).into_string(),
+        "raw":{"transfer":{"sender":"source","destination":"first-destination","mint":"mint","amount":"1000000"}}
+    });
+    let signature = evidence["identity"].as_str().unwrap();
+    assert!(matches!(
+        service.p2p_solana_expiry(&owner, a, signature, 100).await,
+        Err(super::error::Error::NotFound)
+    ));
+    assert!(matches!(
+        service
+            .p2p_solana_expiry(&taker, Uuid::new_v4(), signature, 100)
+            .await,
+        Err(super::error::Error::NotFound)
+    ));
+    assert!(
+        super::repo::p2p::payer_has_solana_attempt(&client, &a, &taker)
+            .await
+            .unwrap()
+    );
+    assert!(matches!(
+        service
+            .p2p_reserve_solana_broadcast(&owner, a, signature, 100)
+            .await,
+        Err(super::error::Error::NotFound)
+    ));
+    let another_signature = bs58::encode([8; 64]).into_string();
+    let (a_reserved, b_reserved) = tokio::join!(
+        super::repo::p2p::reserve_solana_broadcast(&client, &a, signature, 100, None),
+        super::repo::p2p::reserve_solana_broadcast(&other, &a, &another_signature, 100, None),
+    );
+    assert_ne!(a_reserved.unwrap(), b_reserved.unwrap());
+    let reserved = super::repo::p2p::solana_broadcast_reservation(&client, &a)
+        .await
+        .unwrap();
+    assert_eq!(reserved.1, Some(100));
+    assert!(service
+        .p2p_reserve_solana_broadcast(&taker, a, reserved.0.as_deref().unwrap(), 100)
+        .await
+        .unwrap());
+    for attempt in [a, b] {
+        assert!(
+            super::repo::p2p::submit_attempt(&client, &attempt, signature, None)
+                .await
+                .unwrap()
+        );
+    }
+    assert!(
+        !super::repo::p2p::set_attempt_reference(&other, &a, "stale-discovery")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !super::repo::p2p::submit_attempt(&other, &a, "stale-submit", None)
+            .await
+            .unwrap()
+    );
+    let (first, second) = tokio::join!(
+        super::repo::p2p::verify_attempt(&client, &a, &evidence),
+        super::repo::p2p::verify_attempt(&other, &b, &evidence),
+    );
+    let (uncredited, winner, duplicate) = if first.is_ok() {
+        (b, first, second)
+    } else {
+        (a, second, first)
+    };
+    let (Ok(()), Err(super::error::Error::Database(error))) = (winner, duplicate) else {
+        panic!("a duplicate receipt must leave exactly one attempt verified");
+    };
+    assert_eq!(
+        error.as_db_error().unwrap().constraint(),
+        Some("otc_solana_evidence_once")
+    );
+    let mut other_transfer = evidence;
+    other_transfer["raw"]["transfer"]["destination"] = json!("second-destination");
+    super::repo::p2p::verify_attempt(&client, &uncredited, &other_transfer)
+        .await
+        .unwrap();
+    drop((client, other));
+    cleanup(service, task).await;
+}
+
+#[tokio::test]
+#[ignore = "requires OTC_TEST_DATABASE_URL; run cargo test otc::tests -- --include-ignored"]
+async fn ever_receipt_migration_preserves_history_and_rejects_reuse() {
+    let (service, task, owner, taker) = p2p_fixture().await;
+    let deal = service
+        .accept_offer(
+            &taker,
+            published_offer(&service, &owner, Direction::Sell).await,
+            "accept",
+            acceptance(),
+        )
+        .await
+        .unwrap();
+    let client = service.pool.get().await.unwrap();
+    let migration = include_str!("../../migrations/otc_p2p_unique_evidence.sql");
+    client
+        .batch_execute("DROP INDEX otc_ever_evidence_once")
+        .await
+        .unwrap();
+    let trade = deal_id(&deal).await;
+    let evidence = json!({"identity":"one-message"});
+    let insert = "INSERT INTO otc_p2p_attempts(id,trade_id,kind,payer_actor,chain,instructions,idempotency_key,state,evidence)
+                  VALUES($1,$2,'payout',$3,'everscale','{}',$4,'verified',$5)";
+    for key in ["historical-a", "historical-b"] {
+        client
+            .execute(insert, &[&Uuid::new_v4(), &trade, &owner, &key, &evidence])
+            .await
+            .unwrap();
+    }
+    for _ in 0..2 {
+        client.batch_execute(migration).await.unwrap();
+    }
+    let counts = client
+        .query_one(
+            "SELECT count(*), count(*) FILTER (WHERE ever_receipt_historical_duplicate)
+         FROM otc_p2p_attempts WHERE trade_id=$1 AND state='verified' AND evidence=$2",
+            &[&trade, &evidence],
+        )
+        .await
+        .unwrap();
+    assert_eq!((counts.get::<_, i64>(0), counts.get::<_, i64>(1)), (2, 1));
+    let duplicate = client
+        .execute(
+            insert,
+            &[&Uuid::new_v4(), &trade, &owner, &"new-attempt", &evidence],
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        duplicate.as_db_error().unwrap().constraint(),
+        Some("otc_ever_evidence_once")
+    );
+    drop(client);
+    cleanup(service, task).await;
+}
+
+#[tokio::test]
 #[ignore = "requires OTC_TEST_DATABASE_URL; run cargo test otc::tests -- --include-ignored"]
 async fn p2p_accept_binds_cross_legs_and_replays_the_key() {
     let (service, task, owner, taker) = p2p_fixture().await;
@@ -3161,6 +3344,7 @@ async fn solana_usdt_to_ton_checks_delivery_before_accept_and_retries_before_sig
             wallets::settlement_phase(&client, &trade)
                 .await
                 .unwrap()
+                .map(|(phase, _)| phase)
                 .as_deref(),
             Some(expected)
         );
@@ -3349,6 +3533,7 @@ async fn ever_forwarding_recovers_without_paying_twice_or_releasing_usd_early() 
     );
     let detail = &service.p2p_deal(&owner, trade).await.unwrap()["deal"];
     assert_eq!(detail["settlement_phase"], "ever_underfunded");
+    assert_eq!(detail["ever_delivered"], false);
     assert!(detail.get("ever_error").is_none());
     assert_eq!(
         service.p2p_trades(&taker).await.unwrap()["deals"][0]["settlement_phase"],
