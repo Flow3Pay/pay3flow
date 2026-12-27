@@ -2,14 +2,14 @@
   import { locale } from "$lib/i18n";
   import { tradeRow } from "$lib/otc/market";
   import { terminalStates } from "$lib/otc/terminal";
-  import { offerDirection, offerOwner, offerStablecoin, saleRate, type PublicOffer } from "$lib/otc/public-offers";
+  import { compareOfferRates, offerDirection, offerOwner, offerStablecoin, saleRate, type PublicOffer } from "$lib/otc/public-offers";
   import type { P2pDeal } from "$lib/otc/p2p";
   import OtcOrderOwner from "./OtcOrderOwner.svelte";
   import OtcOrderRoute from "./OtcOrderRoute.svelte";
   import type { Direction, Trade } from "$lib/otc/service";
   export let trades: Trade[] = [];
   export let offers: PublicOffer[] = [];
-  /** Live P2P deals; `null` keeps the column out of the history tab. */
+  /** Live P2P deals; `null` keeps them out of the history tab. */
   export let deals: P2pDeal[] | null = null;
   export let onDealSelect: (deal: P2pDeal) => void = () => {};
   export let selectedId = "";
@@ -21,7 +21,8 @@
   export let emptyHint = "";
   type Item = {
     key: string;
-    kind: "trade" | "offer";
+    kind: "trade" | "offer" | "deal";
+    deal?: P2pDeal;
     direction: Direction;
     time: number | null;
     price: string;
@@ -34,7 +35,6 @@
     owner?: string;
   };
   $: say = (en: string, ru: string) => $locale === "ru" ? ru : en;
-  $: listTitle = deals === null ? say("History", "История") : say("Open orders", "Открытые ордера");
   $: tradeItems = trades.map(trade => {
     const row = tradeRow(trade);
     return { key: `trade:${trade.id}`, kind: "trade", direction: trade.terms.direction, time: row.time, price: row.price, amount: row.amount, total: row.total, stablecoin: "USDT", state: trade.state, id: trade.id, owner: trade.terms.customer_ever || trade.terms.customer_usdt } as Item;
@@ -53,9 +53,21 @@
     offer,
     owner: offerOwner(offer),
   }) as Item);
-  // One list for both sides: the direction is a tag on each row, not a column.
-  $: items = [...tradeItems, ...offerItems].sort((a, b) => (b.time ?? 0) - (a.time ?? 0));
-  $: dealItems = deals ? [...deals].sort((a, b) => Date.parse(b.created_at || "") - Date.parse(a.created_at || "")) : [];
+  function dealItem(deal: P2pDeal): Item {
+    const terms = deal.terms;
+    const direction = deal.role === "owner" ? terms.direction : terms.direction === "sell" ? "buy" : "sell";
+    return {
+      key: `deal:${deal.id}`, kind: "deal", id: deal.id, deal, direction,
+      owner: deal.counterparty_ever || (direction === "sell" ? terms.ever_payee : terms.ever_payer),
+      time: Date.parse(deal.created_at), state: "open", stablecoin: terms.stablecoin || "USDT",
+      price: saleRate(terms.ever_amount, terms.usdt_amount), amount: terms.ever_amount, total: terms.usdt_amount,
+    };
+  }
+  function bookSide(items: Item[], side: Direction) {
+    return items.filter(item => item.direction === side).sort((a, b) =>
+      compareOfferRates(a.amount, a.total, b.amount, b.total) * (side === "sell" ? 1 : -1));
+  }
+  $: items = [...tradeItems, ...offerItems, ...(deals || []).map(dealItem)].sort((a, b) => (b.time ?? 0) - (a.time ?? 0));
   const PAGE_SIZE = 10;
   let visibleCount = PAGE_SIZE;
   $: {
@@ -86,7 +98,8 @@
   function datePart(time: number | null) { return time === null ? "—" : new Date(time).toLocaleDateString($locale === "ru" ? "ru-RU" : "en-GB", { day: "2-digit", month: "short", year: "numeric", timeZone: "UTC" }); }
   function timePart(time: number | null) { return time === null ? "" : new Date(time).toLocaleTimeString($locale === "ru" ? "ru-RU" : "en-GB", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "UTC" }); }
   function open(item: Item) {
-    if (item.kind === "offer" && item.offer) onOfferSelect(item.offer);
+    if (item.deal) onDealSelect(item.deal);
+    else if (item.kind === "offer" && item.offer) onOfferSelect(item.offer);
     else onSelect(item.id);
   }
   function sideLabel(direction: Direction) { return direction === "buy" ? say("Buy", "Покупка") : say("Sell", "Продажа"); }
@@ -107,25 +120,30 @@
   </span>
 {/snippet}
 
-{#snippet orderTable(rows: Item[])}
-  <section class="obTable" data-side="orders" aria-label={listTitle}>
+{#snippet orderTable(rows: Item[], side: string, listTitle: string)}
+  <section class="obTable" data-side={side} aria-label={listTitle}>
     <div class="tableScroll">
       <table>
         {@render columns(listTitle, rows.length)}
         <tbody>
           {#each rows as item (item.key)}
-            <tr class:selected={item.kind === "trade" && item.id === selectedId} data-kind={item.kind} data-testid="otc-order-row" title={item.kind === "offer" && item.owner ? item.owner : `${datePart(item.time)} ${timePart(item.time)}`} on:click={() => !busy && open(item)}>
+            {@const canOpen = !busy || item.deal?.id === walletDealId}
+            <tr class:selected={item.kind === "trade" && item.id === selectedId}
+              data-kind={item.kind} data-direction={item.direction} data-testid={item.deal ? "otc-active-deal-row" : "otc-order-row"}
+              title={item.deal ? `${say("Counterparty", "Контрагент")} ${item.owner}` : item.offer && item.owner || `${datePart(item.time)} ${timePart(item.time)}`}
+              on:click={() => canOpen && open(item)}>
               <td>
                 <OtcOrderRoute token={item.stablecoin} price={item.price} amount={item.amount} total={item.total}>
                   <svelte:fragment slot="owner">
-                    {#if item.owner}<OtcOrderOwner address={item.owner} avatar={item.offer?.seller_avatar} />{:else}{sideLabel(item.direction)} EVER{/if}
+                    {#if item.owner}<OtcOrderOwner address={item.owner} avatar={item.deal?.counterparty_avatar || item.offer?.seller_avatar} />{:else}{sideLabel(item.direction)} EVER{/if}
                   </svelte:fragment>
-                  <button type="button" disabled={busy} on:click|stopPropagation={() => open(item)}
-                    aria-label={`${say("Details", "Детали")} · ${sideLabel(item.direction)} ${item.amount} EVER · ${item.id}`}>
-                    {say("Details", "Детали")}
+                  <button type="button" disabled={!canOpen} on:click|stopPropagation={() => open(item)}
+                    data-testid={item.deal ? "otc-open-active-deal" : undefined}
+                    aria-label={item.deal ? `${say("Open order", "Открыть ордер")} · ${item.amount} EVER` : `${say("Details", "Детали")} · ${sideLabel(item.direction)} ${item.amount} EVER · ${item.id}`}>
+                    {item.deal ? say("Open", "Открыть") : say("Details", "Детали")}
                   </button>
                 </OtcOrderRoute>
-                {@render orderInfo(item.direction, item.state, statusLabel(item.state), item.time)}
+                {@render orderInfo(item.direction, item.state, item.deal ? dealStage(item.deal) : item.offer?.terms.background && item.state === "taken" ? say("Settling", "Идёт расчёт") : statusLabel(item.state), item.time)}
               </td>
             </tr>
           {:else}
@@ -140,45 +158,19 @@
   </section>
 {/snippet}
 
-<div class="tradeTables" class:withDeals={!!deals}>
-  <!-- Both sides share one list; direction is a tag per row. -->
-  {@render orderTable(visibleItems)}
-  {#if deals}
-    <!-- Deals in flight read as the second column, each row with its own open button. -->
-    <section class="obTable dealsTable" data-side="deals" aria-label={say("Active orders", "Активные ордера")}>
-      <div class="tableScroll">
-        <table>
-          {@render columns(say("Active orders", "Активные ордера"), dealItems.length)}
-          <tbody>
-            {#each dealItems as deal (deal.id)}
-              {@const side = deal.terms.background && deal.role === "taker" ? "buy" : deal.terms.direction}
-              {@const canOpen = !busy || deal.id === walletDealId}
-              {@const sellsEver = deal.role === "owner" ? deal.terms.direction === "sell" : deal.terms.direction === "buy"}
-              {@const counterparty = deal.counterparty_ever || (sellsEver ? deal.terms.ever_payee : deal.terms.ever_payer)}
-              <tr data-kind="deal" data-testid="otc-active-deal-row" data-direction={side} title={`${say("Counterparty", "Контрагент")} ${counterparty}`} on:click={() => canOpen && onDealSelect(deal)}>
-                <td>
-                  <OtcOrderRoute token={deal.terms.stablecoin || "USDT"} price={saleRate(deal.terms.ever_amount, deal.terms.usdt_amount)} amount={deal.terms.ever_amount} total={deal.terms.usdt_amount}>
-                    <OtcOrderOwner slot="owner" address={counterparty} avatar={deal.counterparty_avatar} />
-                    <button type="button" data-testid="otc-open-active-deal" disabled={!canOpen}
-                      aria-label={`${say("Open order", "Открыть ордер")} · ${deal.terms.ever_amount} EVER`}
-                      on:click|stopPropagation={() => canOpen && onDealSelect(deal)}>{say("Open", "Открыть")}</button>
-                  </OtcOrderRoute>
-                  {@render orderInfo(side, "open", dealStage(deal), Date.parse(deal.created_at))}
-                </td>
-              </tr>
-            {:else}
-              <tr class="emptyRow"><td><strong>{say("No active orders", "Активных ордеров нет")}</strong><small>{say("Accepted offers with a transfer in progress show up here.", "Принятые офферы с идущим переводом появятся здесь.")}</small></td></tr>
-            {/each}
-          </tbody>
-        </table>
-      </div>
-    </section>
+<div class="tradeTables" class:withDeals={deals !== null}>
+  {#if deals === null}
+    {@render orderTable(visibleItems, "history", say("History", "История"))}
+  {:else}
+    <!-- The book labels show what the counterparty can do. Badges show my side. -->
+    {@render orderTable(bookSide(items, "sell"), "asks", say("Buy EVER", "Купить EVER"))}
+    {@render orderTable(bookSide(items, "buy"), "bids", say("Sell EVER", "Продать EVER"))}
   {/if}
 </div>
 
 <style>
   .tradeTables { display:grid; grid-template-columns:minmax(0,1fr); gap:20px; padding:0 var(--otc-panel-padding,20px) 16px; }
-  .tradeTables.withDeals { grid-template-columns:minmax(0,1.25fr) minmax(0,1fr); }
+  .tradeTables.withDeals { grid-template-columns:repeat(2,minmax(0,1fr)); }
   .obTable { min-width:0; container-type:inline-size; }
   table { width:100%; border-spacing:0 6px; table-layout:fixed; }
   th, td { padding:0; text-align:left; }

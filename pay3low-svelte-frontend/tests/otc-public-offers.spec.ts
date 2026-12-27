@@ -1640,3 +1640,25 @@ for (const network of ["ton", "near"]) {
       .toEqual([{ network, address }, { reference }]);
   });
 }
+
+test("My orders mirrors the public book sides with only my offers and keeps cancellation history", async ({ page, isMobile }) => {
+  if (!isMobile) await page.setViewportSize({width: 1800, height: 920});
+  const book: PublicOffer[] = (["sell", "buy", "sell"] as const).map((direction, i) => ({
+    id: ["ask", "bid", "foreign"][i], seller_ever: i === 2 ? "0:" + "f".repeat(64) : ever,
+    state: "open", created_at: "2026-12-26T15:38:00Z", expires_at: "2099-01-01T00:00:00Z",
+    terms: { direction, stablecoin: "USDT", ever_amount: "10000", usdt_amount: String(15-i), usdt_address: eth },
+  }));
+  await setup(page, { signedIn: true, funding: { book, qr: true } });
+  await page.locator("#otc-orders-tab").click();
+  await expect(page.getByTestId("otc-order-row")).toHaveCount(2);
+  const sides = page.locator(".tradeTables section");
+  await expect(sides.first()).toHaveAccessibleName("Buy EVER");
+  await expect(sides.last()).toHaveAccessibleName("Sell EVER");
+  await expect(sides.last().getByRole("button", {name:/Buy .*bid/})).toBeVisible();
+  await sides.first().getByRole("button", {name:/Sell .*ask/}).click();
+  await page.getByRole("button", {name:"Cancel offer", exact:true}).click();
+  await expect(page.getByTestId("otc-order-row")).toHaveCount(1);
+  await page.reload();
+  await page.locator("#otc-history-tab").click();
+  await expect(page.getByTestId("otc-order-row")).toContainText("Cancelled");
+});
