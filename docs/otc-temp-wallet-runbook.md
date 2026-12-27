@@ -92,7 +92,7 @@ Do not enable the flag until every item holds on the target deployment:
   EVM networks). Keep each permanent `treasury` funded with native gas.
 - `near_intents` is configured for every cross-network deal; without it Accept
   does not create a temporary wallet for that route.
-- Keep twice the chain-specific native gas reserve on each treasury to fund
+- Keep the chain-specific native gas minimum on each treasury to fund
   a deal wallet and cover the treasury's own transfer. See §7.1 for thresholds.
 - For EVM treasury auto-replenishment, maintain a stablecoin balance and
   configure the NEAR Intents provider and native gas thresholds (§7.2).
@@ -310,14 +310,48 @@ WHERE trade_id = '<trade-uuid>' AND state = 'stalled'
 
 ## 5. Recycle pool and dust
 
-When a settlement leaves less than $1 in the USD temp wallet, the worker
-detaches that same row into the reusable pool. A later deal may reuse it, but
-the accept transaction locks the row and attaches it to only one active deal.
-At $1 or more, the worker sweeps the full remaining token balance, then calls
-`create_based_on`: same seed, `derivation_index + 1`, fresh salt and
-ciphertext, `parent_wallet_id` set, and the swept row marked `recycled`. The
-child has `trade_id = NULL` and is available for the next deal. Do not
-hard-delete rows; a recycled row may be needed for forensics.
+With `OTC_TEMP_WALLETS=1`, the settlement worker processes one queue item
+per tick across configured networks, under the settlement lock. The target is
+ten wallets per network. At five available wallets it begins filling a reserve,
+bounded to fifteen ready and leased wallets together. Keep enough native funds
+for the whole queue plus the acceptance minimum in §7.1.
+
+| Network | Before reservation | Native recovery after closure |
+| --- | --- | --- |
+| TON | Fund to 1.05 TON. Confirm credit, deploy V4R2 with a non-bouncing 0.5 TON return, then confirm delivery, positive seqno and at least 0.5 TON remaining on both readers. | Send the remaining balance with wallet mode 128. |
+| Solana | Fund to the greater of 0.003 SOL and live system account rent + ATA rent + 10,000 lamports. | Deduct the quoted message fee and close the empty token account to the treasury when present. |
+| NEAR | Fund to 0.0182 NEAR and check the implicit account's full-access key on both readers. NEP-145 token registration is separate. | Delete the implicit account with the treasury as beneficiary. |
+| Ethereum, Polygon, Avalanche | Generate the EOA without activation gas. | Return value above the maximum transaction cost. A small residual can remain. |
+
+Only `ready` addresses are eligible. Funding and legacy acceptance lock
+the row in the order transaction and change it to `leased`. Both return
+409 when no eligible non-EVM wallet is ready. An expired request without
+payment evidence can retire after a post-expiry observation. A pending
+reference or provisional deposit keeps its lease.
+
+When less than 1 USDT or USDC remains, record the exact six-decimal
+remainder in `pool_dust`. Recheck the balance and native reserve before
+reuse for the same input token. Earlier fees never enter a customer's refund.
+At 1,000,000 units or more, sweep the entire reconciled balance. Once
+confirmed, mark the row inactive (`recycled`), recover native funds and
+soft-delete it (`deleted`). Preserve the sealed key for late transfers.
+A replacement can derive the next index with a new salt and ciphertext.
+It must complete the same preparation before use.
+
+```sql
+SELECT chain, pool_state, count(*) FROM otc_temp_wallets
+WHERE pool_state IS NOT NULL GROUP BY chain, pool_state;
+SELECT id, chain, address, pool_state, pool_reference, pool_error, updated_at
+FROM otc_temp_wallets WHERE pool_error IS NOT NULL;
+```
+
+Investigate an unexpected token balance before releasing funds. Match
+`otc_p2p_attempts.temp_wallet_id`, receipt identities and actual transfers.
+Never use an old payment address to create a new order manually. Pending
+funding, deployment and return transactions live in `otc_temp_wallets`
+before a trade exists or after settlement. The worker replays the saved
+signature and stops rebroadcasting an ambiguous transfer after 30 minutes.
+Reconcile it on both readers before taking any manual action.
 
 ## 6. `SECRETS_KEY` handling
 
@@ -350,8 +384,8 @@ Before enabling `OTC_TEMP_WALLETS=1`, fund each treasury with native gas.
 | --- | --- |
 | Configured EVM | Twice `temp_gas_reserve` in the chain's native currency (0.0006 by default) |
 | Solana | Twice the greater of 0.003 SOL and the live account rent, ATA rent and fee buffer combined |
-| NEAR | 0.006 NEAR |
-| TON | 1 TON |
+| NEAR | 0.0364 NEAR |
+| TON | 1.55 TON |
 
 If the native balance is below the threshold, Accept returns HTTP 409. Maintain
 headroom for current fees and NEAR token storage costs. The stablecoin deposit

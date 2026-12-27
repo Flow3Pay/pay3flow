@@ -335,22 +335,24 @@ flowchart TD
   bal{"USD temp balance less than 1 USD"}
   reuse[Return the same USD temp to the pool]
   fee[Sweep the remaining balance to the treasury]
-  based[After confirmation, derive the next pool address]
-  markOld[Mark the swept USD temp recycled]
+  markOld[After confirmation retire the wallet and return native gas]
+  based[Soft-delete and prepare the replacement]
   done --> bal
   bal -->|yes| reuse
-  bal -->|no| fee --> based --> markOld
+  bal -->|no| fee --> markOld --> based
 ```
 
 ### Rules
 
 1. Measure USD temp liquid balance in six-decimal stablecoin units.
 2. Below $1, detach the USD wallet from the deal and keep the same address
-   available for reuse. Accept locks the pool slot while attaching it.
+   for the same token after rechecking its reserve. Both funding and
+   acceptance lock the slot while attaching it.
 3. At $1 or more, sweep the full remaining balance to the treasury. After the
-   sweep confirms, derive a wallet at `derivation_index + 1` from the same
-   seed, save it with a fresh salt and ciphertext and mark the old wallet
-   `recycled`. The child's `parent_wallet_id` points to the swept wallet.
+   sweep confirms, mark the address inactive, return recoverable native
+   gas and mark it deleted. Pool replacements can derive the next index
+   with a fresh salt and ciphertext. See the [activation and closure
+   runbook](otc-temp-wallet-runbook.md#5-recycle-pool-and-dust).
 4. Mark the EVER temporary wallet `deleted` once its payout verifies.
 5. Never log decrypted keys during lifecycle.
 
@@ -485,7 +487,7 @@ defined verification path before marking funded.
       Accept locks the slot with `FOR UPDATE SKIP LOCKED`, so simultaneous deals
       cannot share a deposit address
 - [x] At $1 accumulated token balance, sweep the full remaining balance and
-      derive a child address; the swept address is retained as `recycled`
+      derive a child address; the swept address is soft-deleted after gas recovery
 - [x] The withheld 3% is sent to the configured fee recipient; without one it is
       marked `fee_retained` for ops
 - [x] `usd_out` is deleted when the USD leg terminates, and `ever` is deleted

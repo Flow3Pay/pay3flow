@@ -1407,7 +1407,7 @@ const OPERATIONS: &[Operation] = &[
         "/api/otc/p2p/assets",
         "get",
         "List candidate OTC stablecoin routes",
-        "Return USDT/USDC routes available from the current token catalog and NEAR Intents provider; excludes TRON. Each paying asset lists its compatible destination_asset_ids. min_stablecoin_amount is the operator-configured min_usdt product floor; each asset includes effective_minimum and swap_minimums reports route technical floors. custody.readiness reports native balance thresholds and treasury readiness for configured EVM, NEAR, Solana, and TON networks. The worker funds only a deal wallet's native gas shortfall and persists the signed transfer before broadcast. On EVM the funding target covers the signed transfer's maximum gas cost. On TON the worker confirms the recipient's native credit through both indexers. A Solana replacement requires two finalized height and history checks against the stored expiry. A catalog match does not guarantee a current quote. The worker checks the deal wallet's token balance before payout and uses a fresh quote for an Intents deposit. If 1Click declines the pair before signing, the worker retries after two minutes.",
+        "Return USDT/USDC routes available from the current token catalog and NEAR Intents provider; excludes TRON. Each paying asset lists its compatible destination_asset_ids. min_stablecoin_amount is the operator-configured min_usdt product floor; each asset includes effective_minimum and swap_minimums reports route technical floors. custody.readiness reports native balance thresholds, treasury readiness and the number of ready_wallets for configured EVM, NEAR, Solana, and TON networks. The worker funds only a deal wallet's native gas shortfall and persists the signed transfer before broadcast. On EVM the funding target covers the signed transfer's maximum gas cost. Before handing out TON addresses the worker funds 1.05 TON, confirms credit and deploys V4R2. Solana and NEAR require verified native reserves. EVM accounts need no activation. A Solana replacement requires two finalized height and history checks against the stored expiry. A catalog match does not guarantee a current quote. The worker checks the deal wallet's token balance before payout and uses a fresh quote for an Intents deposit. If 1Click declines the pair before signing, the worker retries after two minutes.",
         "Catalogs",
         false,
         false,
@@ -1416,7 +1416,7 @@ const OPERATIONS: &[Operation] = &[
         "/api/otc/offers/funding",
         "post",
         "Prepare a background order",
-        "Reserve a single-use wallet and return the exact deposit including fees. Select a specific opposite offer with target_id. After finality and payout address validation, orders match automatically or enter the order book. If the selected offer disappears, the worker refunds the deposit.",
+        "Reserve a wallet exclusively for this order and return the exact deposit including fees. Pay once and only while the order is open for deposits. Select a specific opposite offer with target_id. After finality and payout address validation, orders match automatically or enter the order book. If the selected offer disappears, the worker refunds the deposit.",
         "OTC",
         true,
         true,
@@ -1506,7 +1506,7 @@ const OPERATIONS: &[Operation] = &[
         "/api/otc/offers/{id}/accept",
         "post",
         "Accept an OTC offer",
-        "Reserve a legacy unfunded offer and create a deal. Funded offers can only match through /offers/funding. A Buy offer requires a verified EVER wallet to send EVER. An explicit stablecoin_address is sufficient to receive stablecoin; non-Ethereum destinations also require stablecoin_asset_id. With no Ethereum receiving address, the taker's verified Ethereum address is the fallback. A Sell offer uses the offer's stablecoin receiving terms and accepts taker_ever as an EVER receiving address. The taker needs a verified Ethereum wallet when the booked payment source is EVM. For a non-EVM source, terms.usdt_payer may be null before transfer preparation. Cross-network temporary-wallet payments require a dry exact-output quote for the booked recipient and amount before the offer is reserved. The payer covers any quoted route cost in fee_policy.gross_units.",
+        "Reserve a legacy unfunded offer and create a deal. Custodial orders reserve verified wallets before payment. Funded offers can only match through /offers/funding. A Buy offer requires a verified EVER wallet to send EVER. An explicit stablecoin_address is sufficient to receive stablecoin; non-Ethereum destinations also require stablecoin_asset_id. With no Ethereum receiving address, the taker's verified Ethereum address is the fallback. A Sell offer uses the offer's stablecoin receiving terms and accepts taker_ever as an EVER receiving address. The taker needs a verified Ethereum wallet when the booked payment source is EVM. For a non-EVM source, terms.usdt_payer may be null before transfer preparation. Cross-network temporary-wallet payments require a dry exact-output quote for the booked recipient and amount before the offer is reserved. The payer covers any quoted route cost in fee_policy.gross_units.",
         "OTC",
         true,
         true,
@@ -2229,14 +2229,14 @@ fn add_operation(paths: &mut Map<String, Value>, operation: Operation) {
             "description": "Escrow action unavailable, unresolved wallet call or conflicting idempotency key"
         });
     }
-    if path == "/api/otc/offers/funding" && method == "post" {
-        operation["responses"]["409"] = json!({"description":"Selected offer unavailable, mismatched terms or conflicting idempotency key"});
-    }
     if matches!(
         path,
         "/api/otc/offers/{id}/accept" | "/api/otc/offers/funding"
     ) && method == "post"
     {
+        operation["responses"]["409"] = json!({
+            "description": "Offer unavailable, mismatched terms, conflicting idempotency key, insufficient treasury gas or no verified wallet available. For a warming wallet pool retry the same request later."
+        });
         operation["responses"]["503"] = json!({
             "description": "Payment route unavailable. The offer remains open if the dry quote is unavailable.",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
