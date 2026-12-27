@@ -153,7 +153,7 @@ test("search activity inspects time buckets with hover, touch and keyboard", asy
   });
   await openApp(page, "/#/swap/BYN/USDT?amount=300&from=by-byn-cash&to=global-usdt");
   await expect(page.locator(".sendCurrency img").first()).toHaveAttribute("src", "/icons/flags/by.svg");
-  await expect(page.locator(".sendCurrency img").last()).toHaveAttribute("src", "/icons/assets/usdt.webp");
+  await expect(page.locator(".sendCurrency img").last()).toHaveAttribute("src", "/icons/assets/usdt.png");
   await page.getByRole("button", { name: isMobile ? "Open search activity graph" : "Show search activity" }).click();
   const chart = page.getByTestId("search-activity");
   const interaction = chart.getByRole("slider", { name: "Searches for this exchange" });

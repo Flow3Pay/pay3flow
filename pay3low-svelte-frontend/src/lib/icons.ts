@@ -66,6 +66,7 @@ export function assetIcon(asset: string): string {
   if (key === "near") return "/icons/assets/near.png";
   if (key === "ever") return "/icons/assets/ever.svg";
   if (key === "avax") return "/icons/assets/avax.png";
+  if (key === "usdt" || key === "usdc") return `/icons/assets/${key}.png`;
   if (key === "tusd") return "/icons/assets/tusd.svg";
   // POL is Polygon's current ticker; it shares the MATIC mark.
   if (key === "pol") return "/icons/assets/matic.webp";
