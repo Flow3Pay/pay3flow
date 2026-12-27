@@ -248,14 +248,14 @@
   }
   function connectedLoginChain() {
     const chains = config?.wallet_login_chains ?? ["everscale", "ethereum"];
-    if (chains.includes("everscale") && $wallets.everscale) return "everscale";
+    if (chains.includes("everscale") && $wallets.everscale?.address) return "everscale";
     return chains.find(chain => {
       const family = walletFamily(chain);
       const wallet = family && $wallets[family];
-      if (!wallet) return false;
+      if (!wallet?.address) return false;
       if (wallet.family !== "evm") return true;
       return wallet.chainId === (chain === "ethereum" ? config?.ethereum_chain_id ?? 1 : chainIdForNetwork(chain));
-    }) ?? (chains.includes("ethereum") && $wallets.evm ? "ethereum" : null);
+    }) ?? (chains.includes("ethereum") && $wallets.evm?.address ? "ethereum" : null);
   }
   async function startOrderSession() {
     // A failed restore must never silently replace a saved account with a guest.
