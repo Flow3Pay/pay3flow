@@ -7,7 +7,7 @@
   import { locale, t } from "$lib/i18n";
   import { assetIcon } from "$lib/icons";
   import { sameWalletAddress } from "$lib/wallet-amount";
-  import { wallets, connectWallet, disconnectFamily } from "$lib/wallet-session";
+  import { wallets, connectWallet, disconnectFamily, restoreWallets } from "$lib/wallet-session";
   import { watchSessionWallets } from "$lib/otc/session";
   import { avatarRevision, resolveAvatarTarget, type AvatarTarget } from "$lib/avatar-profile";
   import { getAnonymousUserId } from "$lib/anonymous-user";
@@ -147,6 +147,7 @@
     mobile = matchMedia("(max-width: 980px)").matches
       && (navigator.maxTouchPoints > 0 || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent));
     if (mobile) appLinks = mobileWalletLinks(window.location.href);
+    void restoreWallets();
     const stopSessionWatch = watchSessionWallets();
     const resetWalletDialog = () => {
       if (get(walletDialogMode) === null) return;
