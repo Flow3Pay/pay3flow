@@ -67,11 +67,12 @@
     : !exactInput(input, direction) ? say("Enter a valid amount to request a quote.", "Укажите корректную сумму для запроса котировки.")
     : !listing ? say("No desk offers are available for this direction yet.", "Для этого направления пока нет предложений деска.") : "";
   $: if (mounted) otcWalletDialog.set({
-    session, bound, busy, error, progress: walletProgress, disconnectDisabled: accountLocked || offersBusy,
+    session: session?.guest ? null : session, bound, busy, error, progress: walletProgress, disconnectDisabled: accountLocked || offersBusy,
+    qrNetworks: config?.qr_funding ? ["everscale", ...(config.funding_networks ?? ["ethereum"])] : [],
     chains: config?.wallet_login_chains ?? ["ethereum", "everscale"],
     proofChains: config?.wallet_proof_chains ?? config?.wallet_login_chains ?? ["ethereum", "everscale"],
     custodyChains: config?.wallet_custody_chains ?? [],
-    enabled: !!(config?.wallet_login_available ?? config?.enabled), requestingQuote, quoteReady, quoteStatus: quote ? "" : quoteStatus,
+    enabled: !session?.guest && !!(config?.wallet_login_available ?? config?.enabled), requestingQuote, quoteReady, quoteStatus: quote ? "" : quoteStatus,
     onClose: closeIdentity,
     onConnect: (chain, connectorId) => run(() => connectAccount(chain, connectorId)),
     onVerify: (network, connectorId) => run(() => verify(network, connectorId)),
@@ -220,6 +221,13 @@
     sessionStorage.removeItem("pay3flow.otc.wallets");
     window.dispatchEvent(new CustomEvent("pay3flow:otc-session", { detail: current }));
   }
+  async function startGuestOrder() {
+    const version = accountVersion;
+    const current = await request<Session>("/session/guest", "", {});
+    if (!mounted || version !== accountVersion || session) return;
+    retainSession(current);
+    await tick();
+  }
   async function connectAccount(chain: "ethereum" | "everscale", connectorId?: string) {
     const version = ++accountVersion;
     const current = await signInWallet(chain, message => walletProgress = message, connectorId);
@@ -361,7 +369,7 @@
     return () => { closeWalletDialog(); otcWalletDialog.set(null); stopped = true; mounted = false; accountVersion++; clearInterval(timer); clearInterval(balanceTimer); clearInterval(clock); media.removeEventListener("change", motionChanged); viewport.removeEventListener("change", viewportChanged); window.removeEventListener("hashchange", restoreDirection); window.removeEventListener("popstate", restoreDirection); window.removeEventListener("pay3flow:otc-session", avatarSession); };
   });
 </script>
-<OtcOffers {config} onDirection={chooseSide} onVerifyPayer={() => run(() => verify("ethereum"))}
+<OtcOffers {config} {startGuestOrder} onDirection={chooseSide} onVerifyPayer={() => run(() => verify("ethereum"))}
   let:mirror let:fundingId let:closeFunding let:fundingUpdated let:showFunding let:depositPending enabled={!!config?.public_offers_available} {direction} {session} {busy} bind:posting={offersBusy} onConnect={() => run(() => session ? verify("everscale") : connectAccount("everscale"))} onPublished={side => { tab = mobile ? side : "trades"; }} let:ticket let:offers let:mine let:history={offerHistory} let:offerError let:onCancel>
 <section class="otcWorkspace" data-testid="otc-workspace" data-state={!loaded ? "connecting" : !healthy ? "unavailable" : "connected"}>
   <div class="pageIntro" class:localeLong={$locale !== "en"}><ScrambleHeadline phrases={copy.heroPhrases} active={introCompleted} /></div>

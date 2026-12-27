@@ -1,0 +1,122 @@
+<script lang="ts">
+  import { onDestroy, tick } from "svelte";
+  import { locale } from "$lib/i18n";
+  import { networkLabel } from "$lib/otc/network";
+  import { isValidWalletAddress } from "$lib/wallet-address";
+
+  export let network: string;
+  export let value = "";
+  export let valid = false;
+  export let label: string;
+  export let disabled = false;
+
+  let video: HTMLVideoElement;
+  let stream: MediaStream | undefined;
+  let scanning = false, generation = 0, timer = 0, error = "";
+  $: say = (en: string, ru: string) => $locale === "ru" ? ru : en;
+  $: valid = network === "everscale"
+    ? /^0:(?!0{64}$)[\da-f]{64}$/i.test(value.trim())
+    : isValidWalletAddress(network, value.trim());
+
+  function stop() {
+    generation++;
+    clearTimeout(timer);
+    stream?.getTracks().forEach(track => track.stop());
+    stream = undefined;
+    scanning = false;
+  }
+  onDestroy(stop);
+
+  // No image or video data leaves the browser. Never follow URLs from a code.
+  async function decode(source: CanvasImageSource, width: number, height: number, revision: number) {
+    const { default: jsQR } = await import("jsqr");
+    if (revision !== generation || !width || !height) return false;
+    const canvas = document.createElement("canvas");
+    const scale = Math.min(1, 960 / Math.max(width, height));
+    canvas.width = Math.round(width * scale);
+    canvas.height = Math.round(height * scale);
+    const ctx = canvas.getContext("2d")!;
+    ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+    const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const code = jsQR(pixels.data, pixels.width, pixels.height);
+    if (!code) return false;
+    value = code.data.trim();
+    stop();
+    return true;
+  }
+
+  async function scan() {
+    stop();
+    const revision = generation;
+    scanning = true;
+    error = "";
+    try {
+      const camera = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" } } });
+      if (generation !== revision) {
+        camera.getTracks().forEach(track => track.stop());
+        return;
+      }
+      stream = camera;
+      await tick();
+      if (generation !== revision) return;
+      video.srcObject = camera;
+      await video.play();
+      const frame = async () => {
+        if (revision !== generation) return;
+        try {
+          if (await decode(video, video.videoWidth, video.videoHeight, revision)) return;
+          if (revision === generation) timer = window.setTimeout(frame, 300);
+        } catch { failed(); }
+      };
+      await frame();
+    } catch { failed(); }
+    function failed() {
+      if (generation !== revision) return;
+      stop();
+      error = say("Camera unavailable. Choose an image or type the address.", "Камера недоступна. Выберите изображение или введите адрес.");
+    }
+  }
+
+  async function readImage(input: HTMLInputElement) {
+    const file = input.files?.[0];
+    if (!file) return;
+    input.value = "";
+    stop();
+    error = "";
+    const revision = generation;
+    try {
+      const bitmap = await createImageBitmap(file);
+      try { if (await decode(bitmap, bitmap.width, bitmap.height, revision)) return; }
+      finally { bitmap.close(); }
+    } catch { /* Show the same fallback for unreadable files and missing codes. */ }
+    if (revision === generation) error = say("Could not read a QR code.", "Не удалось прочитать QR-код.");
+  }
+</script>
+
+<div class="entry">
+  <label>{label}
+    <textarea rows="2" bind:value {disabled} autocomplete="off" spellcheck="false" placeholder={networkLabel(network)}
+      on:input={() => { stop(); error = ""; }}></textarea>
+  </label>
+  <div class="actions">
+    <button type="button" {disabled} on:click={scanning ? stop : scan}>{scanning ? say("Stop camera", "Остановить камеру") : say("Scan QR", "Сканировать QR")}</button>
+    <label class="file">{say("Open image", "Открыть фото")}
+      <input {disabled} type="file" accept="image/*" on:change={event => readImage(event.currentTarget)} />
+    </label>
+  </div>
+  {#if scanning}<video bind:this={video} muted playsinline></video>{/if}
+  {#if error || (value.trim() && !valid)}
+    <span role="alert">{error || say(`Enter a valid ${networkLabel(network)} address.`, `Введите корректный адрес ${networkLabel(network)}.`)}</span>
+  {/if}
+</div>
+
+<style>
+  .entry, label { display: grid; gap: 10px; min-width: 0; text-align: left; }
+  textarea { width: 100%; box-sizing: border-box; padding: 12px; border-radius: 10px; border: 1px solid var(--color-border-strong); font: 14px/1.5 var(--font-mono); background: transparent; color: inherit; overflow-wrap: anywhere; resize: vertical; }
+  .actions { display: flex; gap: 8px; }
+  button, .file { flex: 1; position: relative; display: grid; place-items: center; border: 1px solid var(--color-border); border-radius: 10px; background: transparent; color: inherit; cursor: pointer; padding: 12px 4px; }
+  .file:focus-within { outline: 2px solid var(--color-focus); }
+  input { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; }
+  video { width: 100%; max-height: 30dvh; border-radius: 12px; }
+  span { color: var(--color-danger); }
+</style>

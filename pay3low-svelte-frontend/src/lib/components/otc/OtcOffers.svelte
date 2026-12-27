@@ -4,7 +4,7 @@
   import { locale } from "$lib/i18n";
   import { getBalances, request, sendAttempt, type Config, type Session, type Direction, type WalletBalance } from "$lib/otc/service";
   import { wallets } from "$lib/wallet-session";
-  import { requestWalletConnection } from "$lib/wallet-dialog";
+  import { qrAddresses, requestWalletConnection } from "$lib/wallet-dialog";
   import { sameWalletAddress } from "$lib/wallet-amount";
   import { isValidWalletAddress, paymentUsesWalletConnect } from "$lib/wallet-address";
   import { walletFamily } from "$lib/wallet-execution";
@@ -13,6 +13,7 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
   import { saleRate, offerDecimal, offerTotal, offerEver, offerUnits, offerFloored, balanceUnits, offerShortfall, marketUsdtPerEver, marketUsdPerEver, walletNetworkBalance, MAX_OFFER_EVER_UNITS, MAX_OFFER_USDT_UNITS, type OfferFunding, type PublicOffer as Offer, type OfferHistoryPoint, type SaleTicketState, type Stablecoin } from "$lib/otc/public-offers";
   import { balanceInputValue, resolveWalletToken } from "$lib/token-catalog";
   import { readExtraTokenBalance } from "$lib/wallet-multichain";
+  export let startGuestOrder: () => Promise<void>;
   export let config: Config | null;
   export let onDirection: (side: Direction) => void;
   export let onVerifyPayer: () => void;
@@ -28,6 +29,7 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
   let stablecoin: Stablecoin = "USDT";
   let priceInput = "", priceMode = false, loadedDirection: Direction = "sell";
   let marketRate = "", marketUsdRate = "", marketPrice = true;
+  let savedQr: { deposit: boolean; ever_address: string } | undefined;
   let savedWalletConnect = false;
   let everAmount = "", usdtAmount = "", savedAddress = "", key = "";
   let stablecoinNetwork = "ethereum";
@@ -38,6 +40,7 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
   let mirrorId = "", fundingId = "", fundingState = "";
   $: depositPending = !!fundingId && ["", "prepared", "submitted", "confirming"].includes(fundingState);
   $: background = !!config?.background_offers;
+  $: qrFunding = background && !!config?.qr_funding;
   $: fundingKey = session ? `pay3flow.otc.funding.v1:${session.actor}` : "";
   let mounted = false, generation = 0, loadedActor = "";
   let marketAbort: AbortController | null = null;
@@ -55,13 +58,14 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
       const draft = JSON.parse(localStorage.getItem(draftKey) || "null");
       if (!mirrorId && draft && (draft.direction || "sell") === direction && [draft.ever_amount, draft.usdt_amount, draft.usdt_address, draft.key].every(value => typeof value === "string")) {
         mirrorId = typeof draft.target_id === "string" ? draft.target_id : "";
+        savedQr = draft.qr;
         savedWalletConnect = draft.payment_walletconnect === true;
         everAmount = draft.ever_amount; usdtAmount = draft.usdt_amount; savedAddress = draft.usdt_address; key = draft.key; priceMode = !!draft.price_mode; priceInput = typeof draft.price_input === "string" ? draft.price_input : ""; amountSource = draft.amount_source === "usdt" ? "usdt" : "ever";
         stablecoin = draft.stablecoin === "USDC" ? "USDC" : "USDT";
         const OTC_COMING_SOON = new Set(["avalanche-c", "polygon-pos", "aptos"]);
         const savedNetwork = typeof draft.stablecoin_network === "string" ? draft.stablecoin_network : "ethereum";
         stablecoinNetwork = OTC_COMING_SOON.has(savedNetwork) ? "ethereum" : savedNetwork;
-        if (stablecoinNetwork !== savedNetwork || !isValidWalletAddress(stablecoinNetwork, savedAddress)) key = "";
+        if (stablecoinNetwork !== savedNetwork || (!savedQr && !isValidWalletAddress(stablecoinNetwork, savedAddress))) key = "";
         if (typeof draft.market_price === "boolean") marketPrice = draft.market_price;
         else marketPrice = true;
       }
@@ -115,7 +119,13 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
   $: stablecoinPaysFromEthereum = stablecoinFamily === "evm";
   // An unresolved publication must retry the exact address associated with its key.
   $: connectedAddress = stablecoinFamily ? $wallets[stablecoinFamily]?.address ?? "" : "";
-  $: receivingAddress = key ? savedAddress : connectedAddress;
+  $: connectedEver = $wallets.everscale?.address || seller;
+  $: stableWallet = connectedAddress || (qrFunding && stablecoinPaysFromEthereum ? ethereumWallet : "");
+  $: external = direction === "buy" ? !stableWallet : !connectedEver;
+  $: receivingAddress = key ? savedAddress : stableWallet || (qrFunding && direction === "sell" ? $qrAddresses[stablecoinNetwork] || "" : "");
+  $: everAddress = connectedEver || (direction === "buy" ? $qrAddresses.everscale || "" : "");
+  $: qr = key ? savedQr : qrFunding && (external || !seller || seller !== connectedEver || !stableWallet || verifyPayer)
+    ? { deposit: external, ever_address: everAddress } : undefined;
   $: paymentWalletConnect = direction === "buy" && (key ? savedWalletConnect : paymentUsesWalletConnect(stablecoinNetwork, $wallets));
   $: verifyPayer = background && direction === "buy" && stablecoinPaysFromEthereum &&
     (!ethereumWallet || !sameWalletAddress("evm", receivingAddress, ethereumWallet));
@@ -214,7 +224,8 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
   }
   function requestOffer() {
     if (posting || busy || fundingId) return;
-    if (!seller) onConnect();
+    if (qrFunding) void createOrder();
+    else if (!seller) onConnect();
     else if (!walletReady) requestWalletConnection(stablecoinNetwork);
     else if (verifyPayer) onVerifyPayer();
     else void publish();
@@ -251,8 +262,18 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
       console.warn("Wallet balances unavailable", error);
     }
   }
+  async function createOrder() {
+    if (!enabled || !valid) return;
+    if (!session) {
+      posting = true;
+      try { await startGuestOrder(); }
+      catch (reason) { error = reason instanceof Error ? reason.message : "Request failed"; return; }
+      finally { posting = false; }
+    }
+    if (mounted && !fundingId) await publish();
+  }
   async function publish() {
-    if (!enabled || !session || !seller || posting || busy || !walletReady || !valid) return;
+    if (!enabled || !session || posting || busy || !valid || (!qrFunding && (!seller || !walletReady))) return;
     const selectedAsset = stablecoinAssets.find(item => item.symbol === stablecoin && item.network === stablecoinNetwork);
     if (stablecoinNetwork !== "ethereum" && !selectedAsset) {
       error = say("That network is no longer available. Select it again.", "Эта сеть больше недоступна. Выберите её снова.");
@@ -263,8 +284,9 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
     };
     const publicationKey = key || crypto.randomUUID();
     try {
-      localStorage.setItem(draftKey, JSON.stringify({ ...body, target_id: mirrorId, key: publicationKey, price_mode: priceMode, price_input: priceInput, amount_source: amountSource, market_price: marketPrice }));
+      localStorage.setItem(draftKey, JSON.stringify({ ...body, qr, target_id: mirrorId, key: publicationKey, price_mode: priceMode, price_input: priceInput, amount_source: amountSource, market_price: marketPrice }));
     } catch { error = say("Enable browser storage to publish and safely retry an offer.", "Разрешите хранение данных в браузере для безопасной публикации и повторной проверки."); return; }
+    savedQr = qr;
     savedWalletConnect = paymentWalletConnect;
     savedAddress = body.usdt_address;
     key = publicationKey;
@@ -273,13 +295,13 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
     try {
       if (background || mirrorId) {
         const order = await request<OfferFunding>("/offers/funding", owner.token,
-          { offer: body, target_id: mirrorId || null }, publicationKey);
+          { offer: body, qr, target_id: mirrorId || null }, publicationKey);
         if (!mounted || session?.token !== owner.token) return;
         const pending = `pay3flow.otc.sending.${order.id}`;
         const reference = `pay3flow.otc.reference.${order.attempt.id}`;
         // Only a deliberate Create Order click may open a wallet. A reload,
         // an idempotent replay or a lost provider response only resumes tracking.
-        if (order.state === "prepared" && !localStorage.getItem(pending) && !sessionStorage.getItem(reference)) {
+        if (!qr?.deposit && order.state === "prepared" && !localStorage.getItem(pending) && !sessionStorage.getItem(reference)) {
           try {
             await sendAttempt(owner.token, order.attempt, () => {
               if (!mounted || session?.token !== owner.token || localStorage.getItem(pending)) {
@@ -392,7 +414,7 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
     edited();
   }
   $: ticket = {
-    background, mirrorId, clearMirror, verifyPayer, direction, stablecoin, price, priceRounded, roundingAsset, amountFloored, shortfall, fundedBalance, blockingReason, belowMinimum, everAmount, usdtAmount, walletReady, stablecoinNetwork, swapMinimum, swapFee, swapOptions, supportedStablecoinAssets: stablecoinAssets.filter(asset => !background || !config?.funding_networks || config.funding_networks.includes(asset.network)).map(({ symbol, network }) => ({ symbol, network })), seller, askingRate, valid,
+    background, qrFunding, mirrorId, clearMirror, verifyPayer, direction, stablecoin, price, priceRounded, roundingAsset, amountFloored, shortfall, fundedBalance, blockingReason, belowMinimum, everAmount, usdtAmount, walletReady, stablecoinNetwork, swapMinimum, swapFee, swapOptions, supportedStablecoinAssets: stablecoinAssets.filter(asset => !background || !config?.funding_networks || config.funding_networks.includes(asset.network)).map(({ symbol, network }) => ({ symbol, network })), seller, askingRate, valid,
     marketPrice, marketRate, marketUsdRate, usdtApprox, everApprox, error,
     onPrice: changePrice,
     onEver: changeEver,

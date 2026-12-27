@@ -191,7 +191,8 @@
   }
   function changeReceive(value: string) { touched = true; sale?.onUsdt(value); }
   $: walletNetworkLabel = sale ? (networkNames[sale.stablecoinNetwork] ?? sale.stablecoinNetwork) : "";
-  $: offerAction = !sale?.seller
+  $: offerAction = sale?.qrFunding ? say("Create order", "Создать ордер")
+    : !sale?.seller
     ? say("Connect EVER Wallet to publish", "Подключить EVER Wallet для публикации")
     : !sale.walletReady
       ? say(`Connect ${walletNetworkLabel} wallet`, `Подключить кошелёк ${walletNetworkLabel}`)
@@ -275,9 +276,9 @@
   {/if}
   {#if quote}<p class="priceHint">{say("Quote expires", "Котировка истекает")}: {quote.terms.quote_by}</p>{/if}
   {#if status}<p class="priceHint" id="otc-ticket-status" role="status">{status}</p>{/if}
-  {#if sale && sale.blockingReason && touched && (sale.seller || sale.belowMinimum)}<p class="priceHint blockingHint" role="alert" data-testid="otc-offer-blocked">{sale.blockingReason}</p>{/if}
+  {#if sale && sale.blockingReason && touched && (sale.qrFunding || sale.seller || sale.belowMinimum)}<p class="priceHint blockingHint" role="alert" data-testid="otc-offer-blocked">{sale.blockingReason}</p>{/if}
   {#if pendingBooking}<p class="priceHint" role="status">{say("The original booking is awaiting its decision. Another selection is blocked.", "Ожидается решение по исходной сделке. Другое бронирование заблокировано.")}</p><button type="button" class="reconcileButton" disabled={busy || pendingBookingLocked} on:click={onReconcile}>{say("Reconcile original booking", "Проверить исходное бронирование")}</button>{/if}
-  <button aria-describedby={status ? "otc-ticket-status" : undefined} class="cta" type="submit" use:hotkey={{ keys: "shift+enter", allowInInputs: true }} disabled={busy || (sale ? !!sale.seller && sale.walletReady && !sale.valid : disabled)} data-testid={sale ? sale.seller && sale.walletReady ? "otc-publish-offer" : "otc-connect-offer" : "otc-review"}>{sale ? offerAction : quote ? say("Review fixed quote", "Проверить котировку") : say("Request exact quote", "Запросить котировку")}<span aria-hidden="true">↗</span></button>
+  <button aria-describedby={status ? "otc-ticket-status" : undefined} class="cta" type="submit" use:hotkey={{ keys: "shift+enter", allowInInputs: true }} disabled={busy || (sale ? (sale.qrFunding || !!sale.seller && sale.walletReady) && !sale.valid : disabled)} data-testid={sale ? sale.qrFunding || sale.seller && sale.walletReady ? "otc-publish-offer" : "otc-connect-offer" : "otc-review"}>{sale ? offerAction : quote ? say("Review fixed quote", "Проверить котировку") : say("Request exact quote", "Запросить котировку")}<span aria-hidden="true">↗</span></button>
 </form>
 {#if sale}<PaymentMethodPicker open={stablecoinPickerOpen} title={stablecoinPickerStage === "detail" ? say(`Choose ${sale.stablecoin} network`, `Выберите сеть для ${sale.stablecoin}`) : say("Choose token", "Выберите токен")} role="recipient" networks={stablecoinPickerNetworks} paymentMethods={stablecoinMethods} selected={selectedStablecoinMethod} selectedNetwork={selectedStablecoinNetwork} initialStage={stablecoinPickerStage} initialCurrency={sale.stablecoin} onClose={() => stablecoinPickerOpen = false} onSelect={selectStablecoin} />{/if}
 
