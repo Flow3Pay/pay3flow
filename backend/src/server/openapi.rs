@@ -391,7 +391,7 @@ fn components() -> Value {
             "additionalProperties": true,
             "properties": {
                 "background_offers": {"type":"boolean","description":"Public P2P orders require a finalized deposit."},
-                "qr_funding": {"type":"boolean","description":"Single-use order deposits and address entry are available without a wallet login."},
+                "qr_funding": {"type":"boolean","description":"Single-use order deposits and address entry are available without a wallet login. DApp pairing depends on the wallet connector and its runtime configuration."},
                 "funding_available": {"type":"boolean","description":"The P2P service and temporary wallets are enabled."},
                 "funding_networks": {"type":"array","items":{"type":"string"}},
                 "wallet_proof_chains": {
@@ -1595,7 +1595,7 @@ const OPERATIONS: &[Operation] = &[
         "/api/otc/wallet/qr",
         "post",
         "Suggest a public payout address from a phone",
-        "Start returns separate reader and writer keys for five minutes. Send accepts one address on the original network. Read returns null until submitted. This does not set the payout address or prove ownership.",
+        "For payout suggestions only. Start returns separate reader and writer keys for five minutes. Send accepts one address on the original network. Read returns null until submitted. This neither sets the payout address nor pairs a wallet. DApp connectors establish signing sessions independently. Ownership requires a signed challenge.",
         "OTC",
         true,
         false,

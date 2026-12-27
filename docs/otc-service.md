@@ -57,19 +57,34 @@ Images and video stay on the device. A valid address replaces the phone link
 with an address QR bearing the token and network icons. Check the full
 address before confirming, especially if other people could see the link.
 
-Choose a network in the OTC wallet menu, then select **QR code** from the
-connection methods alongside WalletConnect when available. The connection
-screen shows a QR with the network icon and has no address field. Scan it
-in a phone browser with a compatible wallet. Opening the link immediately
-opens the wallet connection request on the phone. Select a provider if
-prompted. A wallet with existing permissions still requires a choice so
-opening a link alone cannot disclose its address. A successful connection
-sends the public address automatically. Canceling sends nothing.
-The original page checks the address with FlowAML,
-displays it in the wallet menu and prefills the next payout prompt without
-opening the camera. Use the disconnect icon to forget the address. A locally
-connected wallet takes precedence. Signing stays on the phone. Sharing an
-address grants no signing or account privileges to the original page.
+### Connecting a wallet by QR
+
+Choose a network in the OTC wallet menu, then **QR code**. The connector
+opens its DApp pairing screen. Scan in the wallet app and approve the
+connection there. On mobile the SDK can offer to open the app on the same
+device. Check the site and network in the wallet before approving.
+
+| Network | QR provider | Required frontend configuration |
+| --- | --- | --- |
+| EVM and Solana | WalletConnect | `PUBLIC_REOWN_PROJECT_ID` |
+| TON | TON Connect | `PUBLIC_TONCONNECT_MANIFEST_URL` |
+| NEAR | HERE Wallet via NEAR Wallet Selector | Included in the selector |
+
+The original tab uses the approved wallet session for subsequent signing
+requests. OTC login and ownership verification still require their signed
+challenges. Canceling the pairing leaves the account disconnected. The menu
+only offers QR when a compatible connector is configured. For Everscale,
+use EVER Wallet in a browser that exposes its provider.
+
+### Sharing a payout address
+
+When QR funding is enabled, **Share payout address only** opens a separate
+phone link. On the phone, enter or scan the address and press **Share address**.
+The original tab checks the address with FlowAML and prefills the next payout.
+Review it before confirming the payout. Use **Remove payout address** to forget
+the suggestion. A connected wallet takes precedence. The suggestion grants
+no signing or account privileges. Old `/otc/receive#connect/…` links are
+rejected. Generate a fresh code for the intended action.
 
 The two devices use `POST /api/otc/wallet/qr` without an account token.
 The `start` action takes a funding `network` and returns separate random

@@ -169,7 +169,8 @@ Node server process, including when using a prebuilt Docker image:
 | Variable | Purpose |
 | --- | --- |
 | `PUBLIC_API_URL` | Backend origin; empty uses the site's same origin |
-| `PUBLIC_REOWN_PROJECT_ID` | Optional Reown project ID for WalletConnect on EVM and Solana |
+| `PUBLIC_REOWN_PROJECT_ID` | Optional Reown project ID for WalletConnect and QR pairing on EVM and Solana |
+| `PUBLIC_TONCONNECT_MANIFEST_URL` | Public HTTPS URL of the site's TON Connect manifest for TON wallets and QR pairing |
 | `PUBLIC_SOLANA_RPC_URL` | Browser-visible Solana mainnet RPC for SPL balances, associated token accounts and transfers. Deployment defaults to `https://solana-rpc.publicnode.com`. |
 | `PUBLIC_AURORA_INTENTS_API_KEY` | Aurora standalone NEAR Intents widget integration key |
 
@@ -217,7 +218,14 @@ injected wallet reports an unknown network, the picker asks it to add the
 chain, then checks the active chain and switches if necessary. To trace
 failed switches, set `localStorage.setItem("pay3flow.debug.wallet", "1")`
 in the browser console. This logs the connector ID, chain ID and error code.
+QR pairing also logs the selected network and connector ID with this flag.
 Remove the key to disable tracing.
+
+The OTC [QR connection method](otc-service.md#connecting-a-wallet-by-qr)
+uses the configured DApp connectors independently of `qr_funding`, which
+enables temporary deposits and payout address sharing. Configure the public
+site origin in the Reown project and serve the TON Connect manifest at a
+URL reachable by the phone.
 
 TON offers Trust Wallet directly when its TON Connect bridge is injected.
 NEAR Wallet Selector also lists an injected provider at `trustwallet.near`
