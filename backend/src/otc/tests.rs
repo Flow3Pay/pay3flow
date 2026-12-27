@@ -24,6 +24,7 @@ fn rpc_test_service() -> Service {
         secrets_key: Arc::from("fixture-key"),
         jwt: crate::core::jwt::Jwt::new("fixture-jwt"),
         http: reqwest::Client::new(),
+        ton_pace: Arc::new(super::chain::ton::TonPacer::new(std::time::Duration::ZERO)),
         near_intents: None,
         telegram: None,
         chat_rate: Default::default(),
@@ -202,6 +203,81 @@ async fn ton_treasury_uses_the_wallet_method_and_confirms_the_stored_boc() {
             confirmation
         );
     }
+    task.abort();
+}
+
+#[tokio::test]
+async fn ton_reads_retry_throttling_and_authenticate_each_provider() {
+    use axum::http::{header, HeaderMap, StatusCode};
+    use axum::{extract::Path, routing::get, Json, Router};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let tonapi_calls = Arc::new(AtomicUsize::new(0));
+    let tonapi_count = tonapi_calls.clone();
+    let app = Router::new()
+        .route(
+            "/v2/accounts/:owner",
+            get(move |Path(owner): Path<String>, headers: HeaderMap| {
+                let calls = tonapi_count.clone();
+                async move {
+                    assert_eq!(owner, "owner");
+                    assert_eq!(
+                        headers
+                            .get(header::AUTHORIZATION)
+                            .and_then(|value| value.to_str().ok()),
+                        Some("Bearer tonapi-key")
+                    );
+                    if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                        return (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            [(header::RETRY_AFTER, "0")],
+                            Json(json!({"error": "rate limit: anonymous tier"})),
+                        );
+                    }
+                    (
+                        StatusCode::OK,
+                        [(header::RETRY_AFTER, "0")],
+                        Json(json!({"balance": "42"})),
+                    )
+                }
+            }),
+        )
+        .route(
+            "/toncenter/api/v3/accountStates",
+            get(move |headers: HeaderMap| async move {
+                assert_eq!(
+                    headers
+                        .get("x-api-key")
+                        .and_then(|value| value.to_str().ok()),
+                    Some("toncenter-key")
+                );
+                Json(json!({"accounts": [{"balance": "7"}]}))
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut service = rpc_test_service();
+    {
+        let cfg = Arc::make_mut(&mut service.cfg);
+        cfg.ton_api_key = Some("tonapi-key".into());
+        cfg.toncenter_api_key = Some("toncenter-key".into());
+    }
+    assert_eq!(
+        service
+            .ton_native_balance(&[base.clone()], "owner")
+            .await
+            .unwrap(),
+        42
+    );
+    assert_eq!(tonapi_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        service
+            .ton_native_balance(&[format!("{base}/toncenter")], "owner")
+            .await
+            .unwrap(),
+        7
+    );
     task.abort();
 }
 
@@ -727,6 +803,7 @@ pub(super) async fn fixture() -> (Service, tokio::task::JoinHandle<()>, String) 
         secrets_key: Arc::from("fixture-key"),
         jwt: crate::core::jwt::Jwt::new("fixture-jwt"),
         http: reqwest::Client::new(),
+        ton_pace: Arc::new(super::chain::ton::TonPacer::new(std::time::Duration::ZERO)),
         near_intents: Some(fixture_intents(&base)),
         telegram: None,
         chat_rate: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
@@ -1535,6 +1612,7 @@ async fn p2p_fixture() -> (Service, tokio::task::JoinHandle<()>, String, String)
         secrets_key: Arc::from("fixture-key"),
         jwt: crate::core::jwt::Jwt::new("fixture-jwt"),
         http: reqwest::Client::new(),
+        ton_pace: Arc::new(super::chain::ton::TonPacer::new(std::time::Duration::ZERO)),
         near_intents: Some(fixture_intents(&base)),
         telegram: None,
         chat_rate: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
@@ -1773,6 +1851,189 @@ async fn trade_state(service: &Service, id: Uuid) -> String {
         .await
         .unwrap()
         .get::<_, String>(0)
+}
+
+#[tokio::test]
+#[ignore = "requires OTC_TEST_DATABASE_URL"]
+async fn solana_receipt_can_only_verify_one_otc_attempt() {
+    let (service, task, owner, taker) = p2p_fixture().await;
+    let first = service
+        .accept_offer(
+            &taker,
+            published_offer(&service, &owner, Direction::Sell).await,
+            "first",
+            acceptance(),
+        )
+        .await
+        .unwrap();
+    let second = service
+        .accept_offer(
+            &taker,
+            published_offer(&service, &owner, Direction::Sell).await,
+            "second",
+            acceptance(),
+        )
+        .await
+        .unwrap();
+    let a = Uuid::new_v4();
+    let b = Uuid::new_v4();
+    let client = service.pool.get().await.unwrap();
+    let instructions = json!({
+        "leg":{"sender":"source","recipient":"recipient","transfer_amount":"1000000"},
+        "call":{"mint":"mint"},
+    });
+    for (attempt, trade) in [(a, deal_id(&first).await), (b, deal_id(&second).await)] {
+        client
+            .execute(
+                "INSERT INTO otc_p2p_attempts(id,trade_id,kind,payer_actor,chain,instructions,idempotency_key)
+                 VALUES($1,$2,'payment',$3,'solana',$4,'prepare')",
+                &[&attempt, &trade, &taker, &instructions],
+            )
+            .await
+            .unwrap();
+    }
+    let other = service.pool.get().await.unwrap();
+    assert!(
+        super::repo::p2p::has_competing_attempt(&other, &a, "solana", &instructions)
+            .await
+            .unwrap()
+    );
+    let evidence = json!({
+        "identity":bs58::encode([7; 64]).into_string(),
+        "raw":{"transfer":{"sender":"source","destination":"first-destination","mint":"mint","amount":"1000000"}}
+    });
+    let signature = evidence["identity"].as_str().unwrap();
+    assert!(matches!(
+        service.p2p_solana_expiry(&owner, a, signature, 100).await,
+        Err(super::error::Error::NotFound)
+    ));
+    assert!(matches!(
+        service
+            .p2p_solana_expiry(&taker, Uuid::new_v4(), signature, 100)
+            .await,
+        Err(super::error::Error::NotFound)
+    ));
+    assert!(
+        super::repo::p2p::payer_has_solana_attempt(&client, &a, &taker)
+            .await
+            .unwrap()
+    );
+    assert!(matches!(
+        service
+            .p2p_reserve_solana_broadcast(&owner, a, signature, 100)
+            .await,
+        Err(super::error::Error::NotFound)
+    ));
+    let another_signature = bs58::encode([8; 64]).into_string();
+    let (a_reserved, b_reserved) = tokio::join!(
+        super::repo::p2p::reserve_solana_broadcast(&client, &a, signature, 100, None),
+        super::repo::p2p::reserve_solana_broadcast(&other, &a, &another_signature, 100, None),
+    );
+    assert_ne!(a_reserved.unwrap(), b_reserved.unwrap());
+    let reserved = super::repo::p2p::solana_broadcast_reservation(&client, &a)
+        .await
+        .unwrap();
+    assert_eq!(reserved.1, Some(100));
+    assert!(service
+        .p2p_reserve_solana_broadcast(&taker, a, reserved.0.as_deref().unwrap(), 100)
+        .await
+        .unwrap());
+    for attempt in [a, b] {
+        assert!(
+            super::repo::p2p::submit_attempt(&client, &attempt, signature, None)
+                .await
+                .unwrap()
+        );
+    }
+    assert!(
+        !super::repo::p2p::set_attempt_reference(&other, &a, "stale-discovery")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !super::repo::p2p::submit_attempt(&other, &a, "stale-submit", None)
+            .await
+            .unwrap()
+    );
+    let (first, second) = tokio::join!(
+        super::repo::p2p::verify_attempt(&client, &a, &evidence),
+        super::repo::p2p::verify_attempt(&other, &b, &evidence),
+    );
+    let (uncredited, winner, duplicate) = if first.is_ok() {
+        (b, first, second)
+    } else {
+        (a, second, first)
+    };
+    let (Ok(()), Err(super::error::Error::Database(error))) = (winner, duplicate) else {
+        panic!("a duplicate receipt must leave exactly one attempt verified");
+    };
+    assert_eq!(
+        error.as_db_error().unwrap().constraint(),
+        Some("otc_solana_evidence_once")
+    );
+    let mut other_transfer = evidence;
+    other_transfer["raw"]["transfer"]["destination"] = json!("second-destination");
+    super::repo::p2p::verify_attempt(&client, &uncredited, &other_transfer)
+        .await
+        .unwrap();
+    drop((client, other));
+    cleanup(service, task).await;
+}
+
+#[tokio::test]
+#[ignore = "requires OTC_TEST_DATABASE_URL; run cargo test otc::tests -- --include-ignored"]
+async fn ever_receipt_migration_preserves_history_and_rejects_reuse() {
+    let (service, task, owner, taker) = p2p_fixture().await;
+    let deal = service
+        .accept_offer(
+            &taker,
+            published_offer(&service, &owner, Direction::Sell).await,
+            "accept",
+            acceptance(),
+        )
+        .await
+        .unwrap();
+    let client = service.pool.get().await.unwrap();
+    let migration = include_str!("../../migrations/otc_p2p_unique_evidence.sql");
+    client
+        .batch_execute("DROP INDEX otc_ever_evidence_once")
+        .await
+        .unwrap();
+    let trade = deal_id(&deal).await;
+    let evidence = json!({"identity":"one-message"});
+    let insert = "INSERT INTO otc_p2p_attempts(id,trade_id,kind,payer_actor,chain,instructions,idempotency_key,state,evidence)
+                  VALUES($1,$2,'payout',$3,'everscale','{}',$4,'verified',$5)";
+    for key in ["historical-a", "historical-b"] {
+        client
+            .execute(insert, &[&Uuid::new_v4(), &trade, &owner, &key, &evidence])
+            .await
+            .unwrap();
+    }
+    for _ in 0..2 {
+        client.batch_execute(migration).await.unwrap();
+    }
+    let counts = client
+        .query_one(
+            "SELECT count(*), count(*) FILTER (WHERE ever_receipt_historical_duplicate)
+         FROM otc_p2p_attempts WHERE trade_id=$1 AND state='verified' AND evidence=$2",
+            &[&trade, &evidence],
+        )
+        .await
+        .unwrap();
+    assert_eq!((counts.get::<_, i64>(0), counts.get::<_, i64>(1)), (2, 1));
+    let duplicate = client
+        .execute(
+            insert,
+            &[&Uuid::new_v4(), &trade, &owner, &"new-attempt", &evidence],
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        duplicate.as_db_error().unwrap().constraint(),
+        Some("otc_ever_evidence_once")
+    );
+    drop(client);
+    cleanup(service, task).await;
 }
 
 #[tokio::test]
@@ -3083,6 +3344,7 @@ async fn solana_usdt_to_ton_checks_delivery_before_accept_and_retries_before_sig
             wallets::settlement_phase(&client, &trade)
                 .await
                 .unwrap()
+                .map(|(phase, _)| phase)
                 .as_deref(),
             Some(expected)
         );
@@ -3271,6 +3533,7 @@ async fn ever_forwarding_recovers_without_paying_twice_or_releasing_usd_early() 
     );
     let detail = &service.p2p_deal(&owner, trade).await.unwrap()["deal"];
     assert_eq!(detail["settlement_phase"], "ever_underfunded");
+    assert_eq!(detail["ever_delivered"], false);
     assert!(detail.get("ever_error").is_none());
     assert_eq!(
         service.p2p_trades(&taker).await.unwrap()["deals"][0]["settlement_phase"],
@@ -3639,6 +3902,65 @@ fn qr_request(buy: bool) -> super::funding::FundingRequest {
 
 #[tokio::test]
 #[ignore = "requires OTC_TEST_DATABASE_URL"]
+async fn only_the_proven_deposit_sender_recovers_a_guests_published_order() {
+    let (mut service, task, sender, receiver) = p2p_fixture().await;
+    Arc::make_mut(&mut service.cfg).temp_wallets = true;
+    let db = service.pool.get().await.unwrap();
+    let ever = format!("0:{}", "b".repeat(64));
+    let stable = format!("0x{}", "d".repeat(40));
+    let guest = "guest:lost-tab";
+    let mut request = qr_request(false);
+    request.offer.usdt_address = stable.clone();
+    let order = service.fund_offer(guest, "sale", request).await.unwrap();
+    let (attempt, id, mut proof) = deposit_proof(&order);
+    proof.leg.sender = ever.clone();
+    super::login::attach_wallet(&db, &receiver, "ethereum", &stable)
+        .await
+        .unwrap();
+    service
+        .credit_funding(attempt, id, &proof, Some(&"a".repeat(64)))
+        .await
+        .unwrap();
+    // A payout address and an unrelated account cannot recover a guest order.
+    for actor in [&receiver, &sender] {
+        assert_eq!(service.public_offers(Some(actor)).await.unwrap(), json!([]));
+        assert!(super::repo::funding::view(&db, actor, id).await.is_err());
+        assert!(service.cancel_public_offer(actor, id).await.is_err());
+    }
+    super::login::attach_wallet(&db, &sender, "everscale", &ever)
+        .await
+        .unwrap();
+    let mut other = qr_request(false);
+    other.offer.usdt_address = stable;
+    let other = service.fund_offer(guest, "other", other).await.unwrap();
+    let (attempt, other_id, mut proof) = deposit_proof(&other);
+    proof.leg.sender = format!("0:{}", "c".repeat(64));
+    service
+        .credit_funding(attempt, other_id, &proof, Some(&"b".repeat(64)))
+        .await
+        .unwrap();
+    let mine = service.public_offers(Some(&sender)).await.unwrap();
+    assert_eq!(mine.as_array().unwrap().len(), 1);
+    assert_eq!(mine[0]["id"], order["id"]);
+    assert!(service
+        .cancel_public_offer(&sender, other_id)
+        .await
+        .is_err());
+    service.cancel_public_offer(&sender, id).await.unwrap();
+    assert!(service.cancel_public_offer(guest, id).await.is_err());
+    assert_eq!(
+        super::repo::funding::view(&db, &sender, id).await.unwrap()["state"],
+        "refunding"
+    );
+    assert_eq!(
+        service.public_offers(Some(&sender)).await.unwrap()[0]["state"],
+        "cancelled"
+    );
+    task.abort();
+}
+
+#[tokio::test]
+#[ignore = "requires OTC_TEST_DATABASE_URL"]
 async fn qr_deposit_requires_finality_an_immutable_destination_and_both_aml_scores() {
     use super::funding::FundingAddress;
     let (mut service, task, owner, _) = p2p_fixture().await;
@@ -3768,6 +4090,15 @@ async fn qr_deposit_requires_finality_an_immutable_destination_and_both_aml_scor
     assert_eq!(trade["usdt_payee"], stable);
     assert_eq!(trade["usdt_payer"], payment.leg.sender);
     assert_eq!(trade["ever_payer"], ever);
+    // The matched bid is recoverable through the stablecoin sender only.
+    super::login::attach_wallet(&db, &owner, "ethereum", &payment.leg.sender)
+        .await
+        .unwrap();
+    let recovered = service.public_offers(Some(&owner)).await.unwrap();
+    assert_eq!(recovered.as_array().unwrap().len(), 1);
+    assert_eq!(recovered[0]["id"], order["id"]);
+    assert_eq!(recovered[0]["state"], "taken");
+    assert!(service.cancel_public_offer(&owner, id).await.is_err());
     task.abort();
 }
 

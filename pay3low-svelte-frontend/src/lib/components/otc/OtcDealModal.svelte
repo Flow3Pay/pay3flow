@@ -220,11 +220,9 @@
   $: {
     $avatarRevision;
     const storedWallet = readOtcSession()?.wallets.find(wallet => wallet.chain === "everscale") ?? null;
-    selfAvatar = (selfEver ? loadCurrentAvatar(selfEver) : "")
+    selfAvatar = selfWallet?.avatar || storedWallet?.avatar || deal?.my_avatar
+      || (selfEver ? loadCurrentAvatar(selfEver) : "")
       || (anonId ? loadCurrentAvatar(anonId) : "")
-      || deal?.my_avatar
-      || selfWallet?.avatar
-      || storedWallet?.avatar
       || browserAvatar
       || (selfEver ? identiconDataUri(selfEver) : "");
   }

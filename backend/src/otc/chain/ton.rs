@@ -3,7 +3,8 @@
 //! The wallet returns the hash of the signed external message. The reader walks
 //! the wallet -> jetton wallet -> recipient jetton wallet trace, checks the
 //! exact jetton amount and owner pair, and only credits once the trace is older
-//! than the finality window on two independent TonAPI endpoints.
+//! than the finality window on two independent TON HTTP endpoints (TonAPI and
+//! toncenter dialects).
 use super::{
     super::{
         amount,
@@ -16,8 +17,71 @@ use super::{
 use base64::Engine;
 use chrono::{TimeZone, Utc};
 use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::Duration;
 
 const FINALITY_SECONDS: i64 = 300;
+/// Public TON HTTP providers throttle aggressively (TonAPI's anonymous tier
+/// allows roughly one request per second). Reads are paced per endpoint and
+/// transient throttling is retried instead of turning into an unreadable
+/// transfer that leaves an attempt confirming forever.
+const TON_HTTP_ATTEMPTS: u32 = 5;
+const TON_RETRY_BASE_MS: u64 = 500;
+const TON_RETRY_MAX_MS: u64 = 8_000;
+
+pub(crate) struct TonPacer {
+    interval: Duration,
+    next: Mutex<HashMap<String, tokio::time::Instant>>,
+}
+
+impl TonPacer {
+    pub(crate) fn new(interval: Duration) -> Self {
+        Self {
+            interval,
+            next: Mutex::new(HashMap::new()),
+        }
+    }
+
+    async fn wait(&self, endpoint: &str) {
+        if self.interval.is_zero() {
+            return;
+        }
+        let key = endpoint.trim_end_matches('/').to_string();
+        let now = tokio::time::Instant::now();
+        let scheduled = {
+            let mut next = self
+                .next
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let scheduled = next.get(&key).copied().map_or(now, |at| at.max(now));
+            next.insert(key, scheduled + self.interval);
+            scheduled
+        };
+        if scheduled > now {
+            tokio::time::sleep_until(scheduled).await;
+        }
+    }
+}
+
+fn ton_retry_after(value: &str) -> Option<Duration> {
+    let value = value.trim();
+    if let Ok(seconds) = value.parse::<u64>() {
+        return Some(Duration::from_secs(seconds));
+    }
+    let when = chrono::DateTime::parse_from_rfc2822(value)
+        .ok()?
+        .with_timezone(&Utc);
+    Some((when - Utc::now()).to_std().unwrap_or(Duration::ZERO))
+}
+
+fn ton_retry_delay(attempt: u32, retry_after: Option<&str>) -> Duration {
+    if let Some(delay) = retry_after.and_then(ton_retry_after) {
+        return delay.clamp(Duration::from_millis(100), Duration::from_secs(30));
+    }
+    let exponent = attempt.saturating_sub(1).min(4);
+    Duration::from_millis((TON_RETRY_BASE_MS * (1u64 << exponent)).min(TON_RETRY_MAX_MS))
+}
 
 pub(crate) fn call(leg: &Leg, jetton: &str) -> Value {
     json!({
@@ -121,6 +185,58 @@ impl Service {
         endpoint.trim_end_matches('/')
     }
 
+    /// Sends one TON HTTP request through the per-endpoint pacer and retries
+    /// throttling or provider 5xx responses. TonAPI accepts a bearer token;
+    /// toncenter expects `X-API-Key`. Without keys both still work at the
+    /// anonymous pacing interval.
+    async fn ton_request(
+        &self,
+        endpoint: &str,
+        build: impl Fn() -> reqwest::RequestBuilder,
+    ) -> Result<reqwest::Response> {
+        let center = Self::is_toncenter(endpoint);
+        let api_key = if center {
+            self.cfg.toncenter_api_key.as_deref()
+        } else {
+            self.cfg.ton_api_key.as_deref()
+        }
+        .map(str::trim)
+        .filter(|key| !key.is_empty());
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            self.ton_pace.wait(endpoint).await;
+            let mut request = build();
+            if let Some(key) = api_key {
+                request = if center {
+                    request.header("X-API-Key", key)
+                } else {
+                    request.header(reqwest::header::AUTHORIZATION, format!("Bearer {key}"))
+                };
+            }
+            let response = request.send().await?;
+            let status = response.status();
+            if super::transient(status) && attempt < TON_HTTP_ATTEMPTS {
+                let retry_after = response
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|value| value.to_str().ok());
+                let delay = ton_retry_delay(attempt, retry_after);
+                tracing::warn!(
+                    endpoint = Self::ton_base(endpoint),
+                    status = %status,
+                    attempt,
+                    delay_ms = delay.as_millis() as u64,
+                    "otc.chain.ton_http_retry"
+                );
+                drop(response);
+                tokio::time::sleep(delay).await;
+                continue;
+            }
+            return Ok(response);
+        }
+    }
+
     fn toncents_receipt(tx: &Value) -> bool {
         tx["description"]["aborted"].as_bool() != Some(true)
             && tx["description"]["compute_ph"]["success"].as_bool() != Some(false)
@@ -129,10 +245,11 @@ impl Service {
 
     async fn toncenter_balance(&self, endpoint: &str, owner: &str) -> Result<u128> {
         let body: Value = self
-            .http
-            .get(format!("{}/api/v3/accountStates", Self::ton_base(endpoint)))
-            .query(&[("address", owner), ("include_boc", "false")])
-            .send()
+            .ton_request(endpoint, || {
+                self.http
+                    .get(format!("{}/api/v3/accountStates", Self::ton_base(endpoint)))
+                    .query(&[("address", owner), ("include_boc", "false")])
+            })
             .await?
             .error_for_status()?
             .json()
@@ -147,21 +264,24 @@ impl Service {
     }
 
     async fn toncenter_seqno(&self, endpoint: &str, owner: &str) -> Result<u32> {
+        let query = json!({"address": owner, "method": "seqno", "stack": []});
         let body: Value = self
-            .http
-            .post(format!("{}/api/v3/runGetMethod", Self::ton_base(endpoint)))
-            .json(&json!({"address": owner, "method": "seqno", "stack": []}))
-            .send()
+            .ton_request(endpoint, || {
+                self.http
+                    .post(format!("{}/api/v3/runGetMethod", Self::ton_base(endpoint)))
+                    .json(&query)
+            })
             .await?
             .error_for_status()?
             .json()
             .await?;
         if body["exit_code"].as_i64() != Some(0) {
             let state: Value = self
-                .http
-                .get(format!("{}/api/v3/accountStates", Self::ton_base(endpoint)))
-                .query(&[("address", owner), ("include_boc", "false")])
-                .send()
+                .ton_request(endpoint, || {
+                    self.http
+                        .get(format!("{}/api/v3/accountStates", Self::ton_base(endpoint)))
+                        .query(&[("address", owner), ("include_boc", "false")])
+                })
                 .await?
                 .error_for_status()?
                 .json()
@@ -179,17 +299,18 @@ impl Service {
         master: &str,
     ) -> Result<Option<String>> {
         let body: Value = self
-            .http
-            .get(format!(
-                "{}/api/v3/jetton/wallets",
-                Self::ton_base(endpoint)
-            ))
-            .query(&[
-                ("owner_address", owner),
-                ("jetton_address", master),
-                ("limit", "1"),
-            ])
-            .send()
+            .ton_request(endpoint, || {
+                self.http
+                    .get(format!(
+                        "{}/api/v3/jetton/wallets",
+                        Self::ton_base(endpoint)
+                    ))
+                    .query(&[
+                        ("owner_address", owner),
+                        ("jetton_address", master),
+                        ("limit", "1"),
+                    ])
+            })
             .await?
             .error_for_status()?
             .json()
@@ -208,17 +329,18 @@ impl Service {
         master: &str,
     ) -> Result<u128> {
         let body: Value = self
-            .http
-            .get(format!(
-                "{}/api/v3/jetton/wallets",
-                Self::ton_base(endpoint)
-            ))
-            .query(&[
-                ("owner_address", owner),
-                ("jetton_address", master),
-                ("limit", "1"),
-            ])
-            .send()
+            .ton_request(endpoint, || {
+                self.http
+                    .get(format!(
+                        "{}/api/v3/jetton/wallets",
+                        Self::ton_base(endpoint)
+                    ))
+                    .query(&[
+                        ("owner_address", owner),
+                        ("jetton_address", master),
+                        ("limit", "1"),
+                    ])
+            })
             .await?
             .error_for_status()?
             .json()
@@ -233,11 +355,13 @@ impl Service {
     }
 
     async fn toncenter_send_boc(&self, endpoint: &str, boc: &str) -> Result<()> {
+        let payload = json!({"boc": boc});
         let body: Value = self
-            .http
-            .post(format!("{}/api/v2/sendBoc", Self::ton_base(endpoint)))
-            .json(&json!({"boc": boc}))
-            .send()
+            .ton_request(endpoint, || {
+                self.http
+                    .post(format!("{}/api/v2/sendBoc", Self::ton_base(endpoint)))
+                    .json(&payload)
+            })
             .await?
             .json()
             .await?;
@@ -264,13 +388,14 @@ impl Service {
         hash: &str,
     ) -> Result<Vec<Value>> {
         let body: Value = self
-            .http
-            .get(format!(
-                "{}/api/v3/transactionsByMessage",
-                Self::ton_base(endpoint)
-            ))
-            .query(&[(hash_field, hash), ("direction", "in"), ("limit", "8")])
-            .send()
+            .ton_request(endpoint, || {
+                self.http
+                    .get(format!(
+                        "{}/api/v3/transactionsByMessage",
+                        Self::ton_base(endpoint)
+                    ))
+                    .query(&[(hash_field, hash), ("direction", "in"), ("limit", "8")])
+            })
             .await?
             .error_for_status()?
             .json()
@@ -286,19 +411,20 @@ impl Service {
         transaction_lt: &str,
     ) -> Result<Vec<Value>> {
         let body: Value = self
-            .http
-            .get(format!(
-                "{}/api/v3/jetton/transfers",
-                Self::ton_base(endpoint)
-            ))
-            .query(&[
-                ("jetton_wallet", sender_wallet),
-                ("jetton_master", master),
-                ("start_lt", transaction_lt),
-                ("end_lt", transaction_lt),
-                ("limit", "16"),
-            ])
-            .send()
+            .ton_request(endpoint, || {
+                self.http
+                    .get(format!(
+                        "{}/api/v3/jetton/transfers",
+                        Self::ton_base(endpoint)
+                    ))
+                    .query(&[
+                        ("jetton_wallet", sender_wallet),
+                        ("jetton_master", master),
+                        ("start_lt", transaction_lt),
+                        ("end_lt", transaction_lt),
+                        ("limit", "16"),
+                    ])
+            })
             .await?
             .error_for_status()?
             .json()
@@ -455,9 +581,9 @@ impl Service {
 
     async fn ton_get(&self, endpoint: &str, path: &str) -> Result<Option<Value>> {
         let response = self
-            .http
-            .get(format!("{}{path}", endpoint.trim_end_matches('/')))
-            .send()
+            .ton_request(endpoint, || {
+                self.http.get(format!("{}{path}", Self::ton_base(endpoint)))
+            })
             .await?;
         if response.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
@@ -513,12 +639,16 @@ impl Service {
                     }
                 }
             }
-            let url = format!("{}/v2/blockchain/message", Self::ton_base(endpoint));
+            let payload = json!({"boc": encoded});
             match self
-                .http
-                .post(&url)
-                .json(&json!({"boc": encoded}))
-                .send()
+                .ton_request(endpoint, || {
+                    self.http
+                        .post(format!(
+                            "{}/v2/blockchain/message",
+                            Self::ton_base(endpoint)
+                        ))
+                        .json(&payload)
+                })
                 .await
             {
                 Ok(response) if response.status().is_success() => return Ok(()),
@@ -678,14 +808,21 @@ impl Service {
         owner: &str,
         hash: Option<&str>,
     ) -> Result<Vec<Value>> {
-        let mut request = self
-            .http
-            .get(format!("{}/api/v3/transactions", Self::ton_base(endpoint)))
-            .query(&[("account", owner), ("limit", "32")]);
-        if let Some(hash) = hash {
-            request = request.query(&[("hash", hash)]);
-        }
-        let body: Value = request.send().await?.error_for_status()?.json().await?;
+        let body: Value = self
+            .ton_request(endpoint, || {
+                let mut request = self
+                    .http
+                    .get(format!("{}/api/v3/transactions", Self::ton_base(endpoint)))
+                    .query(&[("account", owner), ("limit", "32")]);
+                if let Some(hash) = hash {
+                    request = request.query(&[("hash", hash)]);
+                }
+                request
+            })
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
         Ok(body["transactions"].as_array().cloned().unwrap_or_default())
     }
 
@@ -1221,5 +1358,32 @@ mod tests {
             Service::finalized_ton_wallet_receipt(&skipped, false, 1300),
             Some((1000, false))
         );
+    }
+
+    #[test]
+    fn ton_retry_delay_honors_retry_after_and_caps_backoff() {
+        assert_eq!(ton_retry_after("2"), Some(Duration::from_secs(2)));
+        assert_eq!(ton_retry_delay(1, Some("3")), Duration::from_secs(3));
+        assert_eq!(ton_retry_delay(1, Some("0")), Duration::from_millis(100));
+        assert_eq!(ton_retry_delay(1, None), Duration::from_millis(500));
+        assert_eq!(
+            ton_retry_delay(20, None),
+            Duration::from_millis(TON_RETRY_MAX_MS)
+        );
+    }
+
+    #[tokio::test]
+    async fn ton_pacer_spaces_one_endpoint_without_blocking_another() {
+        let pacer = TonPacer::new(Duration::from_millis(60));
+        let started = tokio::time::Instant::now();
+        tokio::join!(
+            pacer.wait("https://ton.example"),
+            pacer.wait("https://ton.example"),
+            pacer.wait("https://ton.example")
+        );
+        assert!(started.elapsed() >= Duration::from_millis(100));
+        let other = tokio::time::Instant::now();
+        pacer.wait("https://other.example").await;
+        assert!(other.elapsed() < Duration::from_millis(50));
     }
 }

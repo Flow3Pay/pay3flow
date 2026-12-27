@@ -182,7 +182,7 @@ impl Service {
             && !self.cfg.demo
             && self.cfg.p2p_offers_mainnet()
             && self.wallet_login_available()
-            && self.wallet_login_chain_available("everscale")
+            && self.wallet_proof_chain_available("everscale")
     }
     pub(crate) async fn public_offers(&self, owner: Option<&str>) -> Result<Value> {
         let client = self.pool.get().await?;

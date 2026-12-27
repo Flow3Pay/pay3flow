@@ -3,6 +3,7 @@
   import { networkIcon } from "$lib/icons";
   import { amlBand } from "$lib/otc/aml";
   import { networkLabel } from "$lib/otc/network";
+  import { displayWalletAddress } from "$lib/wallet-address";
   import Spinner from "./Spinner.svelte";
 
   export let network: string;
@@ -11,9 +12,9 @@
 
   $: band = amlBand(score);
   $: assessment = band
-    ? `AML ${score}/10 · ${t(band, {}, $locale)}. ${t("Higher scores indicate a safer wallet.", {}, $locale)}`
+    ? `AML ${score}/10 · ${t(band, {}, $locale)}. ${t("Higher scores indicate a safer wallet.", {}, $locale)} ${t("AML data is indicative and may be inaccurate.", {}, $locale)}`
     : t("Awaiting AML assessment", {}, $locale);
-  $: label = `${networkLabel(network)} · ${address} · ${assessment}`;
+  $: label = `${networkLabel(network)} · ${displayWalletAddress(network, address)} · ${assessment}`;
 </script>
 
 <button type="button" class="aml" data-band={band} aria-label={label}

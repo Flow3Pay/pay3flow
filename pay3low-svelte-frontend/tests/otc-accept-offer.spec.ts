@@ -64,6 +64,20 @@ async function setup(page: Page, options: Fixture) {
     if (!sessionStorage.getItem("accept-offer-fixture-initialized")) {
       sessionStorage.setItem("pay3flow.otc.session.v1", JSON.stringify(session));
       sessionStorage.setItem("accept-offer-fixture-initialized", "1");
+      const family = session.signing_wallet.chain === "ethereum" ? "evm" : "everscale";
+      localStorage.setItem("pay3flow.wallet-families", JSON.stringify([family]));
+    }
+    const address = session.signing_wallet.address;
+    if (session.signing_wallet.chain === "everscale") {
+      Reflect.set(window, "__ever", {
+        request: async () => ({ selectedConnection: "mainnet", networkId: 42, permissions: { accountInteraction: { address } } }),
+        addListener() {}, removeListener() {},
+      });
+    } else if (!Reflect.get(window, "ethereum")) {
+      Reflect.set(window, "ethereum", {
+        isMetaMask: true, on() {}, removeListener() {},
+        request: async ({method}: {method: string}) => method === "eth_chainId" ? "0x1" : [address],
+      });
     }
   }, { session });
   await page.route("**/api/**", async route => {

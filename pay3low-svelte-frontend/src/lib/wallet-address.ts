@@ -95,22 +95,43 @@ function tonCrc16(bytes: Uint8Array): number {
 }
 
 /** TON addresses are either `workchain:hex` or a 36-byte URL-safe base64 user-friendly form with a CRC16. */
-export function isTonAddress(address: string): boolean {
+export function canonicalTonAddress(address: string): string | null {
   if (address.includes(":")) {
-    const [workchain, hash] = address.split(":");
-    return (workchain === "0" || workchain === "-1") && /^[0-9a-fA-F]{64}$/.test(hash);
+    const [workchain, hash, extra] = address.split(":");
+    return extra === undefined && (workchain === "0" || workchain === "-1") && /^[0-9a-fA-F]{64}$/.test(hash) ? address.toLowerCase() : null;
   }
-  if (!/^[A-Za-z0-9_-]{48}$/.test(address)) return false;
+  if (!/^[A-Za-z0-9_-]{48}$/.test(address)) return null;
   let bytes: Uint8Array;
   try {
     const base64 = address.replace(/-/g, "+").replace(/_/g, "/");
     const binary = atob(base64);
     bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
   } catch {
-    return false;
+    return null;
   }
-  if (bytes.length !== 36 || (bytes[0] !== 0x11 && bytes[0] !== 0x51)) return false;
-  return tonCrc16(bytes.slice(0, 34)) === ((bytes[34] << 8) | bytes[35]);
+  if (bytes.length !== 36 || (bytes[0] !== 0x11 && bytes[0] !== 0x51)) return null;
+  if (tonCrc16(bytes.slice(0, 34)) !== ((bytes[34] << 8) | bytes[35])) return null;
+  const hash = Array.from(bytes.slice(2, 34), byte => byte.toString(16).padStart(2, "0")).join("");
+  return `${new DataView(bytes.buffer).getInt8(1)}:${hash}`;
+}
+
+/** Present raw TON account IDs as user-friendly non-bounceable wallet addresses.
+ * Keep the canonical ID for signing, ownership checks and AML queries. */
+export function displayWalletAddress(network: string, address: string): string {
+  if (network !== "ton" || !address.includes(":")) return address;
+  const raw = canonicalTonAddress(address);
+  if (!raw) return address;
+  const [workchain, hash] = raw.split(":");
+  const bytes = new Uint8Array(36);
+  bytes[0] = 0x51;
+  bytes[1] = Number(workchain);
+  for (let i = 0; i < 32; i++) bytes[i + 2] = parseInt(hash.slice(i * 2, i * 2 + 2), 16);
+  new DataView(bytes.buffer).setUint16(34, tonCrc16(bytes.slice(0, 34)));
+  return btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_");
+}
+
+export function isTonAddress(address: string): boolean {
+  return canonicalTonAddress(address) !== null;
 }
 
 /** Mirror the backend's per-network OTC receiving-address validation. */

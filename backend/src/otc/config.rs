@@ -106,6 +106,9 @@ fn default_temp_gas_target() -> String {
 fn default_connection_fee_usdt() -> String {
     "0.50".into()
 }
+fn default_ton_request_interval_ms() -> u64 {
+    1_100
+}
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Config {
@@ -152,6 +155,20 @@ pub(crate) struct Config {
     /// Legacy direct non-EVM contours, keyed by `ton` or `solana`.
     #[serde(default)]
     pub p2p_chain_rpcs: BTreeMap<String, Vec<String>>,
+    /// Optional TonAPI key, sent as a bearer token. Prefer the
+    /// `OTC_TON_API_KEY` environment variable so the key stays out of the
+    /// mounted JSON ConfigMap.
+    #[serde(default)]
+    pub ton_api_key: Option<String>,
+    /// Optional toncenter API key, sent as `X-API-Key`. Prefer the
+    /// `OTC_TONCENTER_API_KEY` environment variable.
+    #[serde(default)]
+    pub toncenter_api_key: Option<String>,
+    /// Minimum spacing between TON HTTP requests to one endpoint. The default
+    /// stays below the anonymous provider quotas; lower it only when both
+    /// endpoints have paid keys with a higher allowance.
+    #[serde(default = "default_ton_request_interval_ms")]
+    pub ton_request_interval_ms: u64,
     pub origin: String,
     pub relay_origin: String,
     pub matcher_actor: String,
@@ -224,6 +241,9 @@ impl Default for Config {
             p2p_ethereum_rpc: Vec::new(),
             p2p_evm_rpcs: BTreeMap::new(),
             p2p_chain_rpcs: BTreeMap::new(),
+            ton_api_key: None,
+            toncenter_api_key: None,
+            ton_request_interval_ms: default_ton_request_interval_ms(),
             origin: String::new(),
             relay_origin: String::new(),
             matcher_actor: String::new(),
@@ -291,6 +311,23 @@ impl Config {
         cfg.connection_fee_usdt = match std::env::var("OTC_CONNECTION_FEE_USDT") {
             Ok(value) => value,
             Err(std::env::VarError::NotPresent) => cfg.connection_fee_usdt,
+            Err(error) => return Err(error.into()),
+        };
+        cfg.ton_api_key = match std::env::var("OTC_TON_API_KEY") {
+            Ok(value) => non_empty(value),
+            Err(std::env::VarError::NotPresent) => cfg.ton_api_key,
+            Err(error) => return Err(error.into()),
+        };
+        cfg.toncenter_api_key = match std::env::var("OTC_TONCENTER_API_KEY") {
+            Ok(value) => non_empty(value),
+            Err(std::env::VarError::NotPresent) => cfg.toncenter_api_key,
+            Err(error) => return Err(error.into()),
+        };
+        cfg.ton_request_interval_ms = match std::env::var("OTC_TON_REQUEST_INTERVAL_MS") {
+            Ok(value) => value.trim().parse().map_err(|error| {
+                anyhow::anyhow!("OTC_TON_REQUEST_INTERVAL_MS must be an integer: {error}")
+            })?,
+            Err(std::env::VarError::NotPresent) => cfg.ton_request_interval_ms,
             Err(error) => return Err(error.into()),
         };
         cfg.usdt_contract = cfg.usdt_contract.to_ascii_lowercase();
@@ -414,6 +451,11 @@ pub(crate) fn evm_chain_id(network: &str) -> Option<u64> {
         "sei" => Some(1329),
         _ => None,
     }
+}
+
+fn non_empty(value: String) -> Option<String> {
+    let value = value.trim();
+    (!value.is_empty()).then(|| value.to_string())
 }
 
 fn parse_flag(name: &str, raw: &str) -> anyhow::Result<bool> {

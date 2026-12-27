@@ -151,6 +151,10 @@ RPC health and the transaction hash. If a wallet reply was lost, EVM
 lookup uses the prepared `call.nonce` and transfer logs from the stored
 checkpoint. A successful poll clears the delay. An observed Intents deposit
 keeps a confirming attempt open even if the status API later goes offline.
+For TON `429 Too Many Requests` errors, confirm the backend image includes
+per-endpoint pacing and retries, then set `OTC_TON_API_KEY` and/or
+`OTC_TONCENTER_API_KEY` if the providers still throttle. Never mark a confirmed
+transfer verified by hand; wait for both readers to agree.
 
 The settlement worker (`otc::temp_settle`) only picks rows whose trade is
 `delivery_pending` or `completed` and whose settlement can still advance. It

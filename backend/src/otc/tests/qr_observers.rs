@@ -1,10 +1,13 @@
 //! Local JSON-RPC and HTTP fixtures for deposits without connected wallets.
 use super::{cleanup, deposit_proof, p2p_fixture, qr_request, rpc_test_service};
 use crate::otc::{funding::FundingAddress, model::Leg, repo::funding};
-use axum::{routing::post, Json, Router};
+use axum::{extract::Path, routing::post, Json, Router};
 use chrono::Utc;
 use serde_json::{json, Value};
-use std::sync::Arc;
+use std::sync::{
+    atomic::{AtomicU8, Ordering},
+    Arc,
+};
 
 async fn readers(app: Router) -> ([String; 2], tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -147,14 +150,22 @@ async fn qr_solana_finds_the_payer_and_verifies_the_transfer_on_both_readers() {
         "meta":{"err":null,"postTokenBalances":[{"accountIndex":1,"mint":mint,"owner":leg.recipient}]},
         "transaction":{"signatures":[sig],"message":{"accountKeys":[payer,ata],"instructions":[transfer]}}
     });
+    let chain_state = Arc::new(AtomicU8::new(0));
+    let reader_state = chain_state.clone();
     let app = Router::new().route(
         "/:reader",
-        post(move |Json(req): Json<Value>| {
+        post(move |Path(reader): Path<String>, Json(req): Json<Value>| {
+            let state = reader_state.load(Ordering::Relaxed);
             let result = match req["method"].as_str().unwrap() {
                 "getSignaturesForAddress" => {
                     assert_eq!(req["params"][0], ata);
+                    assert_eq!(req["params"][1]["commitment"], "confirmed");
                     json!([{"signature":sig,"blockTime":1_700_000_005}])
                 }
+                "getTransaction" if state < 2 && req["params"][1]["commitment"] == "finalized" => {
+                    Value::Null
+                }
+                "getTransaction" if state == 1 && reader == "b" => Value::Null,
                 "getTransaction" => tx.clone(),
                 "getSlot" => json!(43),
                 _ => unreachable!(),
@@ -173,6 +184,18 @@ async fn qr_solana_finds_the_payer_and_verifies_the_transfer_on_both_readers() {
     assert_eq!(sender, payer);
     assert_eq!(reference, signature);
     leg.sender = sender;
+    let pending = service
+        .solana_evidence(&reference, &leg, mint, &endpoints)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(pending.successful && !pending.finalized);
+    chain_state.store(1, Ordering::Relaxed);
+    assert!(service
+        .solana_evidence(&reference, &leg, mint, &endpoints)
+        .await
+        .is_err());
+    chain_state.store(2, Ordering::Relaxed);
     let evidence = service
         .solana_evidence(&reference, &leg, mint, &endpoints)
         .await

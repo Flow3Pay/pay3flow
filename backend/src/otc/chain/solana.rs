@@ -54,6 +54,15 @@ fn transfer(tx: &Value, leg: &Leg, mint: &str) -> Result<Value> {
         .as_array()
         .cloned()
         .unwrap_or_default();
+    let failed_destination = if !tx["meta"]["err"].is_null() {
+        // A failed transaction can roll back creation of the recipient ATA.
+        let recipient =
+            Pubkey::from_str(&leg.recipient).map_err(|_| invalid("invalid recipient"))?;
+        let mint = Pubkey::from_str(mint).map_err(|_| invalid("invalid SPL token mint"))?;
+        Some(get_associated_token_address(&recipient, &mint).to_string())
+    } else {
+        None
+    };
     let mut matches = Vec::new();
     for instruction in instructions {
         if instruction["program"].as_str() != Some("spl-token")
@@ -86,7 +95,7 @@ fn transfer(tx: &Value, leg: &Leg, mint: &str) -> Result<Value> {
                     && balance["mint"].as_str() == Some(mint)
             })
             .and_then(|balance| balance["owner"].as_str());
-        if owner != Some(&leg.recipient) {
+        if owner != Some(&leg.recipient) && failed_destination.as_deref() != Some(destination) {
             continue;
         }
         matches.push(json!({
@@ -414,6 +423,39 @@ impl Service {
         Ok(true)
     }
 
+    pub(crate) async fn solana_sighting_expiry_height(
+        &self,
+        endpoints: &[String],
+        included_slot: u64,
+    ) -> Result<i64> {
+        if endpoints.len() < 2 {
+            return Err(invalid("two independent Solana endpoints required"));
+        }
+        let mut height = 0;
+        for endpoint in endpoints.iter().take(2) {
+            let current = self
+                .solana_read(
+                    endpoint,
+                    "getBlockHeight",
+                    json!([{
+                        "commitment":"confirmed",
+                        "minContextSlot":included_slot,
+                    }]),
+                )
+                .await?;
+            height = height.max(
+                current
+                    .as_i64()
+                    .ok_or_else(|| invalid("invalid Solana block height"))?,
+            );
+        }
+        // A normal recent blockhash was already in use at the observed slot.
+        // Wait beyond its 150-block processing window before checking absence.
+        height
+            .checked_add(150)
+            .ok_or_else(|| invalid("invalid Solana block height"))
+    }
+
     pub(crate) async fn solana_evidence(
         &self,
         reference: &str,
@@ -435,7 +477,7 @@ impl Service {
         }
         let mut readings = Vec::new();
         for endpoint in endpoints.iter().take(2) {
-            let tx = self
+            let finalized_tx = self
                 .solana_read(
                     endpoint,
                     "getTransaction",
@@ -446,31 +488,54 @@ impl Service {
                     }]),
                 )
                 .await?;
+            let finalized = !finalized_tx.is_null();
+            let tx = if finalized {
+                finalized_tx
+            } else {
+                self.solana_read(
+                    endpoint,
+                    "getTransaction",
+                    json!([reference, {
+                        "encoding": "jsonParsed",
+                        "commitment": "confirmed",
+                        "maxSupportedTransactionVersion": 0,
+                    }]),
+                )
+                .await?
+            };
             if tx.is_null() {
-                return Ok(None);
+                continue;
             }
             let signature = tx["transaction"]["signatures"][0]
                 .as_str()
                 .filter(|signature| *signature == reference)
                 .ok_or_else(|| invalid("Solana transaction signature mismatch"))?;
             let slot = number(&tx["slot"])?;
-            let finalized = number(
-                &self
-                    .solana_read(endpoint, "getSlot", json!([{"commitment":"finalized"}]))
-                    .await?,
-            )?;
-            if slot > finalized {
-                return Ok(None);
+            if finalized {
+                let finalized_slot = number(
+                    &self
+                        .solana_read(endpoint, "getSlot", json!([{"commitment":"finalized"}]))
+                        .await?,
+                )?;
+                if slot > finalized_slot {
+                    return Err(invalid("Solana finalized slot is behind the receipt"));
+                }
             }
             let block_time = tx["blockTime"]
                 .as_i64()
                 .ok_or_else(|| invalid("Solana block time is missing"))?;
-            readings.push(observed(&tx, slot, block_time, leg, mint, signature)?);
+            let mut evidence = observed(&tx, slot, block_time, leg, mint, signature)?;
+            evidence.finalized = finalized;
+            readings.push(evidence);
         }
-        let first = readings.remove(0);
-        if readings.iter().any(|reading| core(reading) != core(&first)) {
+        if readings.is_empty() {
+            return Ok(None);
+        }
+        if readings.len() != 2 || core(&readings[0]) != core(&readings[1]) {
             return Err(invalid("independent Solana readings disagree"));
         }
+        let mut first = readings.remove(0);
+        first.finalized &= readings[0].finalized;
         Ok(Some(first))
     }
 
@@ -480,11 +545,24 @@ impl Service {
         instructions: &Value,
         endpoints: &[String],
     ) -> Result<Option<(String, String)>> {
-        let discover = leg.sender.is_empty() && instructions["qr_deposit"] == true;
-        if endpoints.is_empty() {
-            return Err(invalid("no Solana observer available"));
+        if endpoints.len() < 2 {
+            return Err(invalid("two independent Solana endpoints required"));
         }
-        let endpoint = &endpoints[0];
+        for endpoint in endpoints.iter().take(2) {
+            if let Some(deposit) = self.locate_solana_on(endpoint, leg, instructions).await? {
+                return Ok(Some(deposit));
+            }
+        }
+        Ok(None)
+    }
+
+    async fn locate_solana_on(
+        &self,
+        endpoint: &str,
+        leg: &Leg,
+        instructions: &Value,
+    ) -> Result<Option<(String, String)>> {
+        let discover = leg.sender.is_empty() && instructions["qr_deposit"] == true;
         let mint = instructions["call"]["mint"]
             .as_str()
             .or_else(|| instructions["call"]["contract"].as_str())
@@ -503,7 +581,7 @@ impl Service {
             .solana_read(
                 endpoint,
                 "getSignaturesForAddress",
-                json!([ata_str, {"limit": 20, "commitment": "finalized"}]),
+                json!([ata_str, {"limit": 20, "commitment": "confirmed"}]),
             )
             .await?;
         let mut references = Vec::new();
@@ -520,19 +598,24 @@ impl Service {
                     continue;
                 }
             }
+            if !sig_info["err"].is_null() {
+                continue;
+            }
             let tx = self
                 .solana_read(
                     endpoint,
                     "getTransaction",
                     json!([signature, {
                         "encoding": "jsonParsed",
-                        "commitment": "finalized",
+                        "commitment": "confirmed",
                         "maxSupportedTransactionVersion": 0,
                     }]),
                 )
                 .await?;
             if tx.is_null() {
-                continue;
+                return Err(invalid(
+                    "a recent Solana deposit receipt is not yet readable",
+                ));
             }
             let message = &tx["transaction"]["message"];
             let instructions_arr = message["instructions"]
@@ -559,7 +642,7 @@ impl Service {
                 if info["tokenAmount"]["amount"].as_str() != Some(&leg.transfer_amount) {
                     continue;
                 }
-                if discover && (info["destination"] != ata_str || !tx["meta"]["err"].is_null()) {
+                if info["destination"] != ata_str || !tx["meta"]["err"].is_null() {
                     continue;
                 }
                 references.push((signature.to_string(), sender.to_string()));
@@ -568,11 +651,10 @@ impl Service {
         }
         references.sort();
         references.dedup();
-        if references.len() == 1 {
-            Ok(references.pop())
-        } else {
-            Ok(None)
+        if references.len() > 1 {
+            return Err(invalid("multiple Solana deposits match the attempt"));
         }
+        Ok(references.pop())
     }
 }
 
@@ -653,6 +735,27 @@ mod tests {
             &"5".repeat(64),
         )
         .is_err());
+    }
+
+    #[test]
+    fn a_failed_ata_creation_can_still_prove_the_booked_transfer_failed() {
+        let value = leg();
+        let mint = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB";
+        let ata =
+            get_associated_token_address(&value.recipient.parse().unwrap(), &mint.parse().unwrap());
+        let mut tx = transaction();
+        tx["meta"]["err"] = json!({"InstructionError":[0,"InsufficientFunds"]});
+        tx["meta"]["postTokenBalances"] = json!([]);
+        tx["transaction"]["message"]["accountKeys"][2]["pubkey"] = json!(ata.to_string());
+        tx["transaction"]["message"]["instructions"][0]["parsed"]["info"]["destination"] =
+            json!(ata.to_string());
+        assert!(
+            !observed(&tx, 42, 1_700_000_000, &value, mint, &"5".repeat(64))
+                .unwrap()
+                .successful
+        );
+        tx["meta"]["err"] = Value::Null;
+        assert!(observed(&tx, 42, 1_700_000_000, &value, mint, &"5".repeat(64)).is_err());
     }
 
     #[test]

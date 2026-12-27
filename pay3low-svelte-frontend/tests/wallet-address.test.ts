@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isTonAddress, isValidWalletAddress, paymentUsesWalletConnect } from "../src/lib/wallet-address.ts";
+import { canonicalTonAddress, displayWalletAddress, isTonAddress, isValidWalletAddress, paymentUsesWalletConnect } from "../src/lib/wallet-address.ts";
 
 test("OTC receiving addresses are validated per network", () => {
   const valid: Array<[string, string]> = [
@@ -16,7 +16,10 @@ test("OTC receiving addresses are validated per network", () => {
     ["sui", "0x561148c7d7ed5dc33f2134beb38736a15d866b221e43c8671c58493c681c6183"],
     ["aptos", "0xa60f23997ab5853d18d340d8a4a46cb4917ae54316d2fe8827b08069e07e57d5"],
   ];
-  for (const [network, address] of valid) assert.equal(isValidWalletAddress(network, address), true, `${network} ${address}`);
+  for (const [network, address] of valid) {
+    assert.equal(isValidWalletAddress(network, address), true, `${network} ${address}`);
+    if (network !== "ton") assert.equal(displayWalletAddress(network, address), address);
+  }
 
   const invalid: Array<[string, string]> = [
     ["ethereum", "0x0000000000000000000000000000000000000000"],
@@ -34,6 +37,15 @@ test("OTC receiving addresses are validated per network", () => {
 });
 
 test("TON accepts both the raw and the user-friendly form with a valid checksum", () => {
+  const friendly = "UQC4PWxCucg-jsDID6jHrvaEFQL0CY9N3Nq4jpLSBXanotqc";
+  const raw = "0:b83d6c42b9c83e8ec0c80fa8c7aef6841502f4098f4ddcdab88e92d20576a7a2";
+  assert.equal(canonicalTonAddress(friendly), raw);
+  assert.equal(displayWalletAddress("ton", raw), friendly);
+  assert.equal(displayWalletAddress("ton", friendly), friendly);
+  assert.equal(displayWalletAddress("everscale", raw), raw);
+  const masterchain = `-1:${"b".repeat(64)}`;
+  assert.equal(canonicalTonAddress(displayWalletAddress("ton", masterchain)), masterchain);
+  assert.equal(canonicalTonAddress(`0:${"A".repeat(64)}`), `0:${"a".repeat(64)}`);
   assert.equal(isTonAddress(`-1:${"b".repeat(64)}`), true);
   assert.equal(isTonAddress(`-1:${"b".repeat(63)}`), false);
   assert.equal(isTonAddress(`2:${"b".repeat(64)}`), false);

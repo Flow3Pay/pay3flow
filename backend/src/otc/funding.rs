@@ -320,7 +320,11 @@ impl Service {
                 .save_address(&tx, attempt, &mut instructions, network, &address)
                 .await?;
             let reference = reference.ok_or_else(|| invalid("missing deposit reference"))?;
-            repo::p2p::set_attempt_reference(&tx, &attempt, reference).await?;
+            if !repo::p2p::set_attempt_reference(&tx, &attempt, reference).await? {
+                return Err(crate::otc::Error::Conflict(
+                    "deposit reference changed".into(),
+                ));
+            }
         }
         if !evidence.canonical
             || !evidence.finalized

@@ -4,6 +4,7 @@
   import { otcCopy } from "$lib/otc/copy";
   import type { OtcPreview } from "$lib/share-links";
   import { parseOtcHash } from "$lib/otc/link";
+  import { OTC_SESSION_KEY as sessionKey, hasSessionWallet, readOtcSession, restoreSessionWallets, revokeSession, sessionFamilies } from "$lib/otc/session";
   import { request, signInWallet, OtcRequestError, proveWalletOwnership, sendAttempt, decimal, rate, setOtcNetwork, getBalances, type Config, type Session, type Proposal, type Trade, type Rfq, type Attempt, type Direction, type WalletBalance } from "$lib/otc/service";
   import type { PublicOffer } from "$lib/otc/public-offers";
   import type { P2pDeal } from "$lib/otc/p2p";
@@ -16,7 +17,8 @@
   import OtcTradeDetails from "./OtcTradeDetails.svelte";
   import OtcDeskConsole from "./OtcDeskConsole.svelte";
   import { otcWalletDialog, openWalletDialog, closeWalletDialog } from "$lib/wallet-dialog";
-  import { disconnectFamily, wallets } from "$lib/wallet-session";
+  import { chainIdForNetwork, walletFamily } from "$lib/wallet-execution";
+  import { disconnectFamily, wallets, restoreLoginWallets } from "$lib/wallet-session";
   import OtcTransferReview from "./OtcTransferReview.svelte";
   import OtcOffers from "./OtcOffers.svelte";
   import OtcTerminal from "./OtcTerminal.svelte";
@@ -41,13 +43,19 @@
   let offersBusy = false;
   let balances: WalletBalance[] = [], balanceToken = "", balanceGeneration = 0;
   let p2pActiveDeals: P2pDeal[] = [];
-  $: p2pActiveCount = p2pActiveDeals.length;
+  // A recovered guest deposit can be settling without giving the new login
+  // access to the guest's P2P session. Show its funding status exactly once.
+  function activeOffers(mine: PublicOffer[], deals: P2pDeal[]) {
+    const matched = new Set(deals.map(deal => deal.role === "taker" ? deal.terms.mirror_offer_id : deal.offer_id));
+    return mine.filter(offer => offer.state === "open" ||
+      (offer.terms.background && offer.state === "taken" && !matched.has(offer.id)));
+  }
   let offerBook: OtcDeskBook;
   let walletDealId = "";
   let dealModal: OtcDealModal | null = null;
   $: saleEnabled = !!config?.public_offers_available && (config.public_offer_directions ?? ["sell"]).includes(direction) && !listingId && !quote;
   $: bookTitle = config?.public_offers_available ? say("Orderbook", "Стакан") : say("Desk offers", "Предложения деска");
-  const sessionKey = "pay3flow.otc.session.v1";
+  let restoreToken = "", depositPending = false;
   $: copy = otcCopy($locale);
   $: say = (en: string, ru: string) => $locale === "ru" ? ru : en;
   $: listing = listings.find(p => p.id === listingId && proposalDirection(p, config) === direction) || listings.find(p => proposalDirection(p, config) === direction);
@@ -67,12 +75,12 @@
     : !exactInput(input, direction) ? say("Enter a valid amount to request a quote.", "Укажите корректную сумму для запроса котировки.")
     : !listing ? say("No desk offers are available for this direction yet.", "Для этого направления пока нет предложений деска.") : "";
   $: if (mounted) otcWalletDialog.set({
-    session: session?.guest ? null : session, bound, busy, error, progress: walletProgress, disconnectDisabled: accountLocked || offersBusy,
+    session: session?.guest ? null : session, guest: session?.guest, guestDepositPending: depositPending, bound, busy, error, progress: walletProgress, disconnectDisabled: accountLocked || offersBusy,
     qrNetworks: config?.qr_funding ? ["everscale", ...(config.funding_networks ?? ["ethereum"])] : [],
     chains: config?.wallet_login_chains ?? ["ethereum", "everscale"],
     proofChains: config?.wallet_proof_chains ?? config?.wallet_login_chains ?? ["ethereum", "everscale"],
     custodyChains: config?.wallet_custody_chains ?? [],
-    enabled: !session?.guest && !!(config?.wallet_login_available ?? config?.enabled), requestingQuote, quoteReady, quoteStatus: quote ? "" : quoteStatus,
+    enabled: !(session?.guest && depositPending) && !!(config?.wallet_login_available ?? config?.enabled), requestingQuote, quoteReady, quoteStatus: quote ? "" : quoteStatus,
     onClose: closeIdentity,
     onConnect: (chain, connectorId) => run(() => connectAccount(chain, connectorId)),
     onVerify: (network, connectorId) => run(() => verify(network, connectorId)),
@@ -133,18 +141,29 @@
       } else error = e instanceof Error ? e.message : "Request failed";
     } finally { busy = false; accountLocked = false; walletProgress = ""; }
   }
+  function checkStoredSession() {
+    const token = session?.token || restoreToken;
+    if (token && (session ? readOtcSession()?.token !== token : !sessionStorage.getItem(sessionKey))) {
+      clearAccount(false);
+      revokeSession(token);
+    }
+  }
   async function refresh() {
-    const refreshToken = session?.token;
+    checkStoredSession();
+    const refreshToken = session?.token || restoreToken;
     try {
       const [route, proposals] = await Promise.all([request<Config>("/config"), request<Proposal[]>("/listings")]);
       if (!mounted) return;
       config = route; listings = proposals; healthy = true; loaded = true;
       try { setOtcNetwork(route); void dealModal?.refresh(); } catch (e) { error = e instanceof Error ? e.message : "Unsupported OTC network"; }
-      if (!session) return;
-      const owner = session, previousSelection = selected?.id, previousVersion = selectionVersion;
-      const current = await request<Session>("/session", owner.token);
-      if (!mounted || session?.token !== owner.token) return;
-      retainSession(current);
+      if (!refreshToken || refreshToken !== (session?.token || restoreToken)) return;
+      const previousSelection = selected?.id, previousVersion = selectionVersion;
+      const current = await request<Session>("/session", refreshToken);
+      await restoreSessionWallets(current);
+      if (mounted) checkStoredSession();
+      if (!mounted || refreshToken !== (session?.token || restoreToken)) return;
+      if (!retainSession(current)) return;
+      const owner = current;
       const page = await request<{ trades: Trade[]; rfqs: Rfq[] }>("/trades", owner.token);
       if (!mounted || session?.token !== owner.token) return;
       trades = page.trades; rfqs = page.rfqs;
@@ -154,7 +173,7 @@
     } catch (e) {
       if (!mounted) return;
       loaded = true;
-      if (e instanceof OtcRequestError && e.status === 401) { if (session?.token !== refreshToken) return; clearAccount(); error = say("Session expired. Connect your wallet again.", "Сессия истекла. Подключите кошелёк снова."); return; }
+      if (e instanceof OtcRequestError && e.status === 401) { if ((session?.token || restoreToken) !== refreshToken) return; clearAccount(); error = say("Session expired. Connect your wallet again.", "Сессия истекла. Подключите кошелёк снова."); return; }
       healthy = false; throw e;
     }
   }
@@ -186,13 +205,11 @@
     paymentSource?: string,
   ) {
     notice = "";
-    // A connected browser wallet is not an OTC session: accepting needs the
-    // signed-in account. Sign in with an already connected Everscale or
-    // Ethereum wallet, or open the wallet dialog to collect one.
+    // A provider connection still needs a signed OTC session.
     if (!session) {
-      const chain: "everscale" | "ethereum" | null = $wallets.everscale ? "everscale" : $wallets.evm ? "ethereum" : null;
+      const chain = connectedLoginChain();
       if (!chain) {
-        error = say("Sign in with an Everscale or Ethereum wallet to accept an offer.", "Войдите с кошельком Everscale или Ethereum, чтобы принять оффер.");
+        error = say("Sign in with a wallet to accept an offer.", "Войдите с кошельком, чтобы принять оффер.");
         openWalletDialog("otc");
         return;
       }
@@ -211,6 +228,13 @@
     await refresh();
   }
   function retainSession(current: Session) {
+    if (!hasSessionWallet(current)) {
+      clearAccount(false);
+      revokeSession(current.token);
+      return false;
+    }
+    if (restoreToken) error = "";
+    restoreToken = "";
     if (session?.actor !== current.actor && sessionStorage.getItem("pay3flow.otc.recovery.actor") === current.actor) {
       try { handoff = JSON.parse(sessionStorage.getItem("pay3flow.otc.handoff") || "null"); } catch { handoff = null; }
       bookingUnknown = sessionStorage.getItem("pay3flow.otc.booking") || "";
@@ -220,19 +244,44 @@
     sessionStorage.setItem(sessionKey, JSON.stringify(current));
     sessionStorage.removeItem("pay3flow.otc.wallets");
     window.dispatchEvent(new CustomEvent("pay3flow:otc-session", { detail: current }));
+    return true;
   }
-  async function startGuestOrder() {
+  function connectedLoginChain() {
+    const chains = config?.wallet_login_chains ?? ["everscale", "ethereum"];
+    if (chains.includes("everscale") && $wallets.everscale?.address) return "everscale";
+    return chains.find(chain => {
+      const family = walletFamily(chain);
+      const wallet = family && $wallets[family];
+      if (!wallet?.address) return false;
+      if (wallet.family !== "evm") return true;
+      return wallet.chainId === (chain === "ethereum" ? config?.ethereum_chain_id ?? 1 : chainIdForNetwork(chain));
+    }) ?? (chains.includes("ethereum") && $wallets.evm?.address ? "ethereum" : null);
+  }
+  async function startOrderSession() {
+    // A failed restore must never silently replace a saved account with a guest.
+    if (restoreToken) { await refresh(); await tick(); return; }
+    await restoreLoginWallets(config?.wallet_login_chains ?? ["everscale", "ethereum"], () => !!connectedLoginChain());
+    const chain = connectedLoginChain();
+    if (chain && (config?.wallet_login_available ?? config?.enabled)) {
+      try { await connectAccount(chain); await tick(); }
+      finally { walletProgress = ""; }
+      return;
+    }
     const version = accountVersion;
     const current = await request<Session>("/session/guest", "", {});
     if (!mounted || version !== accountVersion || session) return;
     retainSession(current);
     await tick();
   }
-  async function connectAccount(chain: "ethereum" | "everscale", connectorId?: string) {
+  async function connectAccount(chain: string, connectorId?: string) {
     const version = ++accountVersion;
     const current = await signInWallet(chain, message => walletProgress = message, connectorId);
     if (!mounted || version !== accountVersion) { await request("/session/revoke", current.token, {}); return; }
-    clearAccount(false); retainSession(current);
+    const guest = session?.guest ? session : null;
+    if (guest && !hasSessionWallet(current)) { revokeSession(current.token); return; }
+    clearAccount(false);
+    if (!retainSession(current)) return;
+    if (guest) revokeSession(guest.token);
     await refresh();
   }
   async function verify(network: string, connectorId?: string) {
@@ -297,6 +346,7 @@
   }
   function clearAccount(closeDialog = true) {
     if (closeDialog) closeWalletDialog();
+    restoreToken = ""; p2pActiveDeals = []; balances = []; notice = "";
     selectionVersion++; accountVersion++; session = null; selected = null; attempts = []; trades = []; rfqs = []; receipts = []; updates = []; bound = []; dashboard = null; transferReview = null; rfqKey = ""; handoff = null; bookingUnknown = "";
     for (const key of [sessionKey, "pay3flow.otc.selected", "pay3flow.otc.wallets"]) sessionStorage.removeItem(key);
     window.dispatchEvent(new CustomEvent("pay3flow:otc-session", { detail: null }));
@@ -306,8 +356,7 @@
     const owner = session;
     clearAccount();
     const results = await Promise.allSettled([
-      disconnectFamily("evm"),
-      disconnectFamily("everscale"),
+      ...Array.from(owner ? sessionFamilies(owner) : [], disconnectFamily),
       ...(owner ? [request("/session/revoke", owner.token, {})] : []),
     ]);
     const failed = results.find(result => result.status === "rejected");
@@ -333,7 +382,6 @@
     const viewport = matchMedia("(max-width: 640px)"); mobile = viewport.matches; const viewportChanged = () => mobile = viewport.matches; viewport.addEventListener("change", viewportChanged);
     const restoreDirection = () => { const shared = parseOtcHash(location.hash); if (shared.marketId === "GNK-USDT") return; if (shared.side) direction = shared.side; edited(); syncLink(); };
     const shared = parseOtcHash(location.hash); direction = shared.side || "buy"; if (shared.amount && exactInput(shared.amount, direction)) input = shared.amount;
-    let restoreToken = "";
     try {
       const saved = JSON.parse(sessionStorage.getItem(sessionKey) || "null");
       if (typeof saved?.token === "string") restoreToken = saved.token;
@@ -342,42 +390,43 @@
 
     if (mobile) tab = "buy";
     mounted = true; syncLink(); let stopped = false, polling = false;
-    const restoreVersion = accountVersion;
     void run(async () => {
-      if (restoreToken) {
-        try {
-          const restored = await request<Session>("/session", restoreToken);
-          if (!mounted || accountVersion !== restoreVersion) return;
-          retainSession(restored);
-        } catch (e) {
-          if (!mounted || accountVersion !== restoreVersion) return;
-          if (e instanceof OtcRequestError && e.status === 401) clearAccount(); else throw e;
-        }
-      }
-      await refresh(); const id = sessionStorage.getItem("pay3flow.otc.selected"); if (id && session) { tab = "orders"; await selectTrade(id, true); } }, false);
-    const timer = setInterval(async () => { if (stopped || busy || polling) return; polling = true; try { await refresh(); } finally { polling = false; } }, 5000);
+      await refresh();
+      const id = sessionStorage.getItem("pay3flow.otc.selected");
+      if (id && session) { tab = "orders"; await selectTrade(id, true); }
+    }, false);
+    window.addEventListener("focus", checkStoredSession);
+    const timer = setInterval(async () => {
+      if (stopped || busy || polling) return;
+      polling = true;
+      try { await refresh(); }
+      catch { /* The next poll retries transient failures, including a saved session. */ }
+      finally { polling = false; }
+    }, 5000);
     const balanceTimer = setInterval(() => { if (!stopped && session && !busy) void refreshBalances(); }, 20_000);
     const clock = setInterval(() => now = Date.now(), 1000);
     const avatarSession = (event: Event) => {
-      const next = (event as CustomEvent<Session>).detail;
+      const next = (event as CustomEvent<Session | null>).detail;
+      if (!next && (session || restoreToken)) { clearAccount(false); return; }
       if (!next?.token || session?.token !== next.token) return;
       session = next;
       bound = next.wallets.map(wallet => `${wallet.chain}: ${wallet.address}`);
     };
     window.addEventListener("hashchange", restoreDirection); window.addEventListener("popstate", restoreDirection);
     window.addEventListener("pay3flow:otc-session", avatarSession);
-    return () => { closeWalletDialog(); otcWalletDialog.set(null); stopped = true; mounted = false; accountVersion++; clearInterval(timer); clearInterval(balanceTimer); clearInterval(clock); media.removeEventListener("change", motionChanged); viewport.removeEventListener("change", viewportChanged); window.removeEventListener("hashchange", restoreDirection); window.removeEventListener("popstate", restoreDirection); window.removeEventListener("pay3flow:otc-session", avatarSession); };
+    return () => { window.removeEventListener("focus", checkStoredSession); closeWalletDialog(); otcWalletDialog.set(null); stopped = true; mounted = false; accountVersion++; clearInterval(timer); clearInterval(balanceTimer); clearInterval(clock); media.removeEventListener("change", motionChanged); viewport.removeEventListener("change", viewportChanged); window.removeEventListener("hashchange", restoreDirection); window.removeEventListener("popstate", restoreDirection); window.removeEventListener("pay3flow:otc-session", avatarSession); };
   });
 </script>
-<OtcOffers {config} {startGuestOrder} onDirection={chooseSide} onVerifyPayer={() => run(() => verify("ethereum"))}
-  let:mirror let:fundingId let:closeFunding let:fundingUpdated let:showFunding let:depositPending enabled={!!config?.public_offers_available} {direction} {session} {busy} bind:posting={offersBusy} onConnect={() => run(() => session ? verify("everscale") : connectAccount("everscale"))} onPublished={side => { tab = mobile ? side : "trades"; }} let:ticket let:offers let:mine let:history={offerHistory} let:offerError let:onCancel>
+<OtcOffers {config} {startOrderSession} bind:depositPending onDirection={chooseSide} onVerifyPayer={() => run(() => verify("ethereum"))}
+  let:mirror let:fundingId let:closeFunding let:fundingUpdated let:showFunding enabled={!!config?.public_offers_available} {direction} {session} {busy} bind:posting={offersBusy} onConnect={() => run(() => session ? verify("everscale") : connectAccount("everscale"))} onPublished={side => { tab = mobile ? side : "trades"; }} let:ticket let:offers let:mine let:history={offerHistory} let:offerError let:onCancel>
+{@const liveOffers = activeOffers(mine, p2pActiveDeals)}
 <section class="otcWorkspace" data-testid="otc-workspace" data-state={!loaded ? "connecting" : !healthy ? "unavailable" : "connected"}>
   <div class="pageIntro" class:localeLong={$locale !== "en"}><ScrambleHeadline phrases={copy.heroPhrases} active={introCompleted} /></div>
   {#if error}<p class="otcError" role="alert" data-testid="otc-error">{error}</p>{/if}
   <OtcTerminal chartPanel={false} bookPanel={false} chartWide selectedRate={saleEnabled ? ticket.askingRate : selected ? rate(selected.terms) : "—"} rateLabel={saleEnabled ? say("Your offer price", "Цена вашего оффера") : ""} {bookTitle} stats={[
     {label:say("Desk","Деск"),value:config?.desk_name || "Pay3Flow OTC Desk"},
     {label:config?.public_offers_available ? say("Open offers","Открытые офферы") : say("Desk offers","Предложения деска"),value:String(listings.length + offers.length),secondary:true},
-    {label:config?.public_offers_available ? say("Your open orders","Ваши открытые ордера") : say("Your open trades","Ваши открытые сделки"),value:session ? String(activeTrades.length + mine.filter(o => o.state === "open").length) : "—",secondary:true},
+    {label:config?.public_offers_available ? say("Your open orders","Ваши открытые ордера") : say("Your open trades","Ваши открытые сделки"),value:session ? String(activeTrades.length + liveOffers.length + p2pActiveDeals.length) : "—",secondary:true},
     {label:say("Your completed volume","Ваш завершённый объём"),value:session ? decimal(completedVolume(trades),6) : "—",unit:"USDT"},
   ]}>
     <svelte:fragment slot="ticket">
@@ -393,13 +442,19 @@
     <OtcMarketChart slot="chart" {trades} publicOffers={config?.public_offers_available && (saleEnabled || !trades.length) ? offerHistory : null} />
     <svelte:fragment slot="book">
       <section class="activityCard" id="otc-activity" aria-label={say("Trade activity", "Активность сделок")}>
-        <div class="activityTabs" role="tablist" aria-label={say("Trade activity", "Активность сделок")} use:activityIndicator={`${tab}:${$locale}:${activeTrades.length}`} style:--activity-motion={`${motionDuration}ms`}>{#each visibleTabs as item, index}<button type="button" role="tab" id={`otc-${item}-tab`} aria-selected={tab === item} tabindex={tab === item ? 0 : -1} aria-controls={`otc-${item}-content`} class:active={tab === item} use:hotkey={{ keys: `shift+${index + 1}`, allowInInputs: true }} on:keydown={navigateTab} on:click={() => setTab(item)}>{item === "trades" ? (config?.public_offers_available ? say("Orderbook", "Стакан") : say("Desk offers", "Предложения деска")) : item === "buy" ? say("Buy EVER", "Купить EVER") : item === "sell" ? say("Sell EVER", "Продать EVER") : item === "orders" ? (config?.public_offers_available ? say("My orders", "Мои заявки") : say("My trades", "Мои сделки")) : say("History", "История")}{#if item === "orders" && activeTrades.length + mine.filter(o => o.state === "open").length + p2pActiveCount}<span class="orderCount">{activeTrades.length + mine.filter(o => o.state === "open").length + p2pActiveCount}</span>{/if}</button>{/each}<span class="tabIndicator" aria-hidden="true"></span></div>
+        <div class="activityTabs" role="tablist" aria-label={say("Trade activity", "Активность сделок")} use:activityIndicator={`${tab}:${$locale}:${activeTrades.length}`} style:--activity-motion={`${motionDuration}ms`}>{#each visibleTabs as item, index}<button type="button" role="tab" id={`otc-${item}-tab`} aria-selected={tab === item} tabindex={tab === item ? 0 : -1} aria-controls={`otc-${item}-content`} class:active={tab === item} use:hotkey={{ keys: `shift+${index + 1}`, allowInInputs: true }} on:keydown={navigateTab} on:click={() => setTab(item)}>{item === "trades" ? (config?.public_offers_available ? say("Orderbook", "Стакан") : say("Desk offers", "Предложения деска")) : item === "buy" ? say("Buy EVER", "Купить EVER") : item === "sell" ? say("Sell EVER", "Продать EVER") : item === "orders" ? (config?.public_offers_available ? say("My orders", "Мои заявки") : say("My trades", "Мои сделки")) : say("History", "История")}{#if item === "orders" && activeTrades.length + liveOffers.length + p2pActiveDeals.length}<span class="orderCount">{activeTrades.length + liveOffers.length + p2pActiveDeals.length}</span>{/if}</button>{/each}<span class="tabIndicator" aria-hidden="true"></span></div>
         <OtcActivityContent activeKey={tab} duration={motionDuration}>
         <div class="activityContent" role="tabpanel" id={`otc-${tab}-content`} aria-labelledby={`otc-${tab}-tab`} tabindex="0">
           {#if tab === "trades" || tab === "buy" || tab === "sell"}
             <OtcDeskBook publicOffers={offers} ownIds={mine.map(o => o.id)} onMirror={mirror} {depositPending} onCancel={onCancel} onAccept={acceptOffer} busy={busy || offersBusy} {config} {balances} evmAddress={evmWalletAddress} everAddress={everWalletAddress} wallets={$wallets} {listings} selectedId={listing?.id || ""} onSelect={selectListing} viewSide={tab === "buy" ? "buy" : tab === "sell" ? "sell" : "all"} />
           {:else}
-            <OtcTradeTables {walletDealId} deals={tab === "orders" ? p2pActiveDeals : null} onDealSelect={item => item.terms.background ? showFunding(item.role === "taker" && item.terms.mirror_offer_id || item.offer_id) : void dealModal?.openDeal(item.id)} trades={tab === "orders" ? activeTrades : history} offers={tab === "orders" ? mine.filter(o => o.state === "open") : mine.filter(o => o.state !== "open")} selectedId={selected?.id || ""} busy={busy || offersBusy} onSelect={id => run(() => selectTrade(id, true), false)} onOfferSelect={item => item.terms.background && item.state !== "open" ? showFunding(item.id) : openOffer(item)} emptyTitle={tab === "orders" ? say("No open orders", "Открытых ордеров нет") : say("No history yet", "Истории пока нет")} emptyHint={session ? say("Quotes, offers and accepted trades appear here.", "Здесь появятся котировки, офферы и принятые сделки.") : say("Connect your wallet to see private quotes and trades.", "Подключите кошелёк для доступа к приватным котировкам и сделкам.")} />
+            {#if session?.guest}
+              <div class="accountNotice">
+                {say("Guest session in this tab", "Гостевая сессия в этой вкладке")}
+                <button type="button" disabled={accountLocked || offersBusy} on:click={() => openIdentity()}>{say("Manage session", "Управление сессией")}</button>
+              </div>
+            {/if}
+            <OtcTradeTables {walletDealId} deals={tab === "orders" ? p2pActiveDeals : null} onDealSelect={item => item.terms.background ? showFunding(item.role === "taker" && item.terms.mirror_offer_id || item.offer_id) : void dealModal?.openDeal(item.id)} trades={tab === "orders" ? activeTrades : history} offers={tab === "orders" ? liveOffers : mine.filter(o => o.state !== "open")} selectedId={selected?.id || ""} busy={busy || offersBusy} onSelect={id => run(() => selectTrade(id, true), false)} onOfferSelect={item => item.terms.background && item.state !== "open" ? showFunding(item.id) : openOffer(item)} emptyTitle={tab === "orders" ? say("No open orders", "Открытых ордеров нет") : say("No history yet", "Истории пока нет")} emptyHint={session ? say("Quotes, offers and accepted trades appear here.", "Здесь появятся котировки, офферы и принятые сделки.") : say("Connect your wallet to see private quotes and trades.", "Подключите кошелёк для доступа к приватным котировкам и сделкам.")} />
             {#if tab === "orders"}{#each rfqs.filter(r => r.state === "waiting") as r}<p class="waiting">{say("Waiting for desk quote", "Ожидается котировка деска")} · {r.direction} · {r.input} · {r.id}</p>{/each}{/if}
             {#if selected}<div class="tradeDetail">{#if handoffUnknown}<p class="waiting">{say("Saved outgoing attempt is unresolved. Another send is blocked.", "Сохранённая попытка перевода не завершена. Повторная отправка заблокирована.")}</p>{/if}<OtcTradeDetails {selected} {session} {config} {attempts} {receipts} {updates} busy={busy || !healthy} {unresolvedBooking} {handoffUnknown} {now} onApply={() => run(apply)} onDecide={accept => run(() => decide(accept))} onBusyChange={value => { busy = value; accountLocked = value; }} onRefresh={refresh} onTransfer={kind => run(() => prepareReview(kind))} onTrack={(attempt, reference) => run(() => track(attempt, reference))} onRetry={(attempt, evidence) => run(async () => { await request(`/attempts/${attempt.id}/retry`, session!.token, { evidence: { note: evidence } }); await refresh(); })} /></div>{/if}
           {/if}
@@ -412,7 +467,9 @@
   <p class="risk">{config?.background_offers ? say("Funds are held in temporary wallets. After confirmation you can leave the page. Unmatched orders can be cancelled for a refund.", "Средства хранятся на временных кошельках. После подтверждения можно закрыть страницу. Открытый ордер можно отменить и вернуть средства.") : config?.p2p_available ? say("Accepting an offer creates two direct transfers between the wallets of both parties. There is no escrow and no automatic rollback: whoever sends first relies on the counterparty delivering afterwards.", "Принятие оффера создаёт два прямых перевода между кошельками сторон. Эскроу и автоматического отката нет: кто отправляет первым, полагается на то, что контрагент выполнит свой перевод следом.") : config?.public_offers_available && !config.available ? say("Publication does not move or reserve funds. Buyer acceptance and settlement through this site are not available yet.", "Публикация не переводит и не резервирует средства. Принятие предложения покупателем и расчёты через сайт пока недоступны.") : config?.escrow ? say("Each trade uses a 2-of-3 USDT escrow for four hours from creation, capped at 100,000 EVER. USDT is funded first. Native EVER delivery is separate and is not reversed by a USDT refund.", "Каждая сделка использует эскроу USDT с 2 из 3 подписей на 4 часа с момента создания, до 100 000 EVER. Сначала вносится USDT. Перевод EVER выполняется отдельно и не отменяется возвратом USDT.") : say("Two separate transfers: the customer pays first; the desk delivers or refunds. No atomic swap or automatic rollback.", "Два отдельных перевода: клиент платит первым, деск выполняет выплату или возврат. Атомарного обмена и автоматического отката нет.")}</p>
   {#if session?.desk}<div class="console"><OtcDeskConsole {session} {config} {selected} {rfqs} {dashboard} {busy} {run} onRefresh={refresh} onSelect={selectTrade} /></div>{/if}
 </section>
+{#key session?.actor}
 <OtcDeskBook bind:this={offerBook} dialogOnly publicOffers={offers} ownIds={mine.map(o => o.id)} onMirror={mirror} {depositPending} onCancel={onCancel} onAccept={acceptOffer} onSelect={() => {}} busy={busy || offersBusy} {config} {balances} evmAddress={evmWalletAddress} everAddress={everWalletAddress} wallets={$wallets} />
+{/key}
 </OtcOffers>
 
 {#if transferReview}<OtcTransferReview trade={transferReview.trade} kind={transferReview.kind} instructions={transferReview.attempt.instructions} disabled={busy || !!config?.demo || transferReview.trade.terms.demo || (transferReview.attempt.instructions.escrow && now >= Date.parse(transferReview.attempt.instructions.expires_at!) - 1800000) || (!transferReview.trade.terms.escrow && transferReview.kind === "payment" && now > Date.parse(transferReview.trade.terms.pay_by))} onClose={() => transferReview = null} onConfirm={() => run(confirmTransfer)} />{/if}
@@ -442,6 +499,8 @@
   .activityTabs button.active { color: var(--color-text); font-weight: 650; }
   .tabIndicator { position: absolute; z-index: 0; top: 4px; left: 0; width: var(--active-tab-width, 0px); height: calc(100% - 8px); border-radius: 7px; background: var(--color-paper); box-shadow: 0 1px 4px rgb(0 0 0 / .08); transform: translateX(var(--active-tab-left, 0px)); transition: transform var(--activity-motion) cubic-bezier(.22, 1, .36, 1), width var(--activity-motion) cubic-bezier(.22, 1, .36, 1); pointer-events: none; }
   .orderCount { display: grid; flex: 0 0 auto; min-width: 20px; height: 20px; padding: 0 4px; place-items: center; border-radius: 4px; background: var(--color-accent-soft); font-family: var(--font-mono); font-size: 11px; }
+  .accountNotice { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; padding: 8px var(--otc-panel-padding); color: var(--color-text-soft); }
+  .accountNotice button { min-height: 36px; padding: 6px 12px; border: 1px solid var(--color-border-strong); border-radius: 8px; color: var(--color-text); }
   .activityContent { min-height: 240px; }
   .activityContent:focus-visible { outline-offset: -3px; }
   .tradeList { display: grid; gap: 8px; padding: var(--otc-panel-padding); }

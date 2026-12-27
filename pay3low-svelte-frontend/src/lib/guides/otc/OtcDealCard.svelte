@@ -2,13 +2,14 @@
   import { onMount, onDestroy, tick } from "svelte";
   import { locale } from "$lib/i18n";
   import type { TutorialStep } from "$lib/route-tutorial";
+  import { hasSessionWallet, readOtcSession } from "$lib/otc/session";
   import { request, type Config, type Session } from "$lib/otc/service";
   import { compareOfferRates, offerDirection, type PublicOffer } from "$lib/otc/public-offers";
   import OtcDeskBook from "$lib/components/otc/OtcDeskBook.svelte";
   import { otcOfferCovers, otcSide, otcTerminalHash } from "./frames";
 
   export let step: TutorialStep;
-  const sessionKey = "pay3flow.otc.session.v1";
+
   let offers: PublicOffer[] = [], config: Config | null = null;
   let state: "loading" | "ready" | "unavailable" = "loading";
   let busy = false, notice = "", failure = "";
@@ -29,10 +30,8 @@
     } catch { offers = []; config = null; state = "unavailable"; }
   }
   function signedIn(): Session | null {
-    try {
-      const saved = JSON.parse(sessionStorage.getItem(sessionKey) || "null") as Session | null;
-      return saved?.token && Date.parse(saved.expires_at) > Date.now() ? saved : null;
-    } catch { return null; }
+    const saved = readOtcSession();
+    return saved && hasSessionWallet(saved) && Date.parse(saved.expires_at) > Date.now() ? saved : null;
   }
   function toTerminal() { location.hash = otcTerminalHash(step).replace(/^#/, ""); }
   async function accept(id: string, destination?: {

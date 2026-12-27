@@ -39,10 +39,9 @@
     $avatarRevision;
     const sessionWallet = readOtcSession()?.wallets.find(wallet => wallet.chain === "everscale") ?? null;
     const ever = deal?.my_ever || sessionWallet?.address || "";
-    selfAvatar = (ever ? loadCurrentAvatar(ever) : "")
+    selfAvatar = sessionWallet?.avatar || deal?.my_avatar
+      || (ever ? loadCurrentAvatar(ever) : "")
       || (anonId ? loadCurrentAvatar(anonId) : "")
-      || sessionWallet?.avatar
-      || deal?.my_avatar
       || browserAvatar
       || (ever ? identiconDataUri(ever) : "");
   }
