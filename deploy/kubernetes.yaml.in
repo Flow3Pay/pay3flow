@@ -348,6 +348,18 @@ spec:
                   name: pay3flow-secrets
                   key: OTC_TREASURY_KEY_TON
                   optional: true
+            - name: OTC_TON_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: pay3flow-secrets
+                  key: OTC_TON_API_KEY
+                  optional: true
+            - name: OTC_TONCENTER_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: pay3flow-secrets
+                  key: OTC_TONCENTER_API_KEY
+                  optional: true
             - name: HEX_TRADING_ENABLED
               value: "$PAY3FLOW_HEX_TRADING_ENABLED"
             - name: BESTCHANGE_API_KEY

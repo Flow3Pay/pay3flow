@@ -544,8 +544,15 @@ operated HTTPS RPC URLs. Ethereum uses `p2p_ethereum_rpc`; other networks with
 no configured pair remain unavailable for direct settlement. TRON, TON, NEAR
 and Solana use `p2p_chain_rpcs`, a JSON object mapping `tron`, `ton`, `near` or
 `solana` to two independently operated HTTPS endpoints (TronGrid-compatible
-solidity API, TonAPI v2, NEAR JSON-RPC, and Solana JSON-RPC respectively). The
-backend checks each EVM pair's chain ID before preparing a transfer and observes
+solidity API, TonAPI v2/Toncenter v3, NEAR JSON-RPC, and Solana JSON-RPC
+respectively). TON requests to each endpoint are paced by
+`ton_request_interval_ms` (default `1100`) and transient HTTP 429/5xx responses
+are retried with `Retry-After` or exponential backoff, so an anonymous quota
+does not leave a confirmed deposit unread. For higher quotas, set
+`OTC_TON_API_KEY` (sent to TonAPI as a bearer token) and
+`OTC_TONCENTER_API_KEY` (sent as `X-API-Key`) in `pay3flow-secrets`, or the
+matching JSON fields. Lower the pacing interval only when both providers grant
+the higher rate. The backend checks each EVM pair's chain ID before preparing a transfer and observes
 the exact token transfer on the booked network; a NEAR handoff is credited only
 when the finalized `ft_transfer` names the booked payer, token, recipient and
 amount. NEAR Intents is used for supported routed cross-network payments; direct
