@@ -479,7 +479,8 @@ impl Service {
         leg: &Leg,
         instructions: &Value,
         endpoints: &[String],
-    ) -> Result<Option<String>> {
+    ) -> Result<Option<(String, String)>> {
+        let discover = leg.sender.is_empty() && instructions["qr_deposit"] == true;
         if endpoints.is_empty() {
             return Err(invalid("no Solana observer available"));
         }
@@ -538,7 +539,6 @@ impl Service {
                 .as_array()
                 .cloned()
                 .unwrap_or_default();
-            let mut matched = false;
             for instruction in instructions_arr {
                 if instruction["program"].as_str() != Some("spl-token") {
                     continue;
@@ -547,7 +547,10 @@ impl Service {
                     continue;
                 }
                 let info = &instruction["parsed"]["info"];
-                if info["authority"].as_str() != Some(&leg.sender) {
+                let Some(sender) = info["authority"].as_str() else {
+                    continue;
+                };
+                if !discover && sender != leg.sender {
                     continue;
                 }
                 if info["mint"].as_str() != Some(mint) {
@@ -556,11 +559,11 @@ impl Service {
                 if info["tokenAmount"]["amount"].as_str() != Some(&leg.transfer_amount) {
                     continue;
                 }
-                matched = true;
+                if discover && (info["destination"] != ata_str || !tx["meta"]["err"].is_null()) {
+                    continue;
+                }
+                references.push((signature.to_string(), sender.to_string()));
                 break;
-            }
-            if matched {
-                references.push(signature.to_string());
             }
         }
         references.sort();

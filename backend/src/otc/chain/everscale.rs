@@ -127,7 +127,8 @@ impl Service {
         &self,
         leg: &Leg,
         instructions: &Value,
-    ) -> Result<Option<String>> {
+    ) -> Result<Option<(String, String)>> {
+        let discover = leg.sender.is_empty() && instructions["qr_deposit"] == true;
         let at = chrono::DateTime::parse_from_rfc3339(
             instructions["prepared_at"]
                 .as_str()
@@ -145,14 +146,18 @@ impl Service {
             .ok_or_else(|| invalid("missing EVER transaction list"))?
             .iter()
             .filter(|tx| {
-                tx["in_message"]["src"].as_str() == Some(&leg.sender)
+                (discover || tx["in_message"]["src"].as_str() == Some(&leg.sender))
                     && tx["in_message"]["dst"].as_str() == Some(&leg.recipient)
                     && number(&tx["in_message"]["value"]).ok()
                         == super::super::amount::integer(&leg.transfer_amount).ok()
             })
             .collect();
         if candidates.len() == 1 {
-            Ok(candidates[0]["id"].as_str().map(str::to_string))
+            let tx = candidates[0];
+            Ok(tx["id"]
+                .as_str()
+                .zip(tx["in_message"]["src"].as_str())
+                .map(|(id, sender)| (id.to_owned(), sender.to_owned())))
         } else {
             Ok(None)
         }

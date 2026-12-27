@@ -3591,6 +3591,7 @@ fn funding_request(buy: bool, target_id: Option<Uuid>) -> super::funding::Fundin
         (Direction::Sell, "b")
     };
     super::funding::FundingRequest {
+        qr: None,
         target_id,
         offer: draft(direction, &format!("0x{}", address.repeat(40))),
     }
@@ -3617,8 +3618,188 @@ fn deposit_proof(order: &Value) -> (Uuid, Uuid, Evidence) {
 
 async fn deposit(service: &Service, order: &Value) -> Uuid {
     let (attempt, id, proof) = deposit_proof(order);
-    service.credit_funding(attempt, id, &proof).await.unwrap();
+    service
+        .credit_funding(attempt, id, &proof, None)
+        .await
+        .unwrap();
     id
+}
+
+fn qr_request(buy: bool) -> super::funding::FundingRequest {
+    let mut request = funding_request(buy, None);
+    request.qr = Some(super::funding::QrFunding {
+        deposit: true,
+        ever_address: String::new(),
+    });
+    request.offer.usdt_address.clear();
+    request
+}
+
+#[tokio::test]
+#[ignore = "requires OTC_TEST_DATABASE_URL"]
+async fn qr_deposit_requires_finality_an_immutable_destination_and_both_aml_scores() {
+    use super::funding::FundingAddress;
+    let (mut service, task, owner, _) = p2p_fixture().await;
+    let cfg = Arc::make_mut(&mut service.cfg);
+    cfg.temp_wallets = true;
+    cfg.temp_gas_reserve = "0.000000000000000001".into();
+    let db = service.pool.get().await.unwrap();
+    let actor = "guest:external";
+    assert!(service
+        .fund_offer(actor, "legacy", funding_request(false, None))
+        .await
+        .is_err());
+    let sell = service
+        .fund_offer(actor, "sale", qr_request(false))
+        .await
+        .unwrap();
+    assert_eq!(sell["destination_pending"], true);
+    assert_eq!(sell["attempt"]["instructions"]["qr_deposit"], true);
+    let (attempt, id, mut proof) = deposit_proof(&sell);
+    let hash = "a".repeat(64);
+    assert!(service.p2p_submit(actor, attempt, &hash).await.is_err());
+    let ever = format!("0:{}", "a".repeat(64));
+    let stable = format!("0x{}", "e".repeat(40));
+    proof.leg.sender = ever.clone();
+    proof.leg.amount = "1".into();
+    assert!(service
+        .credit_funding(attempt, id, &proof, Some(&hash))
+        .await
+        .is_err());
+    assert_eq!(
+        service
+            .fund_offer(actor, "sale", qr_request(false))
+            .await
+            .unwrap(),
+        sell
+    );
+    proof.leg.amount = sell["attempt"]["instructions"]["leg"]["amount"]
+        .as_str()
+        .unwrap()
+        .into();
+    service
+        .credit_funding(attempt, id, &proof, Some(&hash))
+        .await
+        .unwrap();
+    assert_eq!(service.public_offers(None).await.unwrap(), json!([]));
+    let address = |network: &str, address: &str| FundingAddress {
+        network: network.into(),
+        address: address.into(),
+    };
+    for (account, network, value) in [
+        (&owner[..], "ethereum", &stable[..]),
+        (actor, "base", &stable),
+        (actor, "ethereum", &ever),
+        (actor, "everscale", &ever),
+        (
+            actor,
+            "ethereum",
+            "0x0000000000000000000000000000000000000000",
+        ),
+    ] {
+        assert!(service
+            .funding_address(account, id, address(network, value))
+            .await
+            .is_err());
+    }
+    let saved = service
+        .funding_address(actor, id, address("ethereum", &stable))
+        .await
+        .unwrap();
+    assert_eq!(saved["state"], "confirming");
+    assert_eq!(saved["destination_pending"], false);
+    assert_eq!(saved["attempt"]["instructions"]["leg"]["sender"], ever);
+    assert!(service
+        .funding_address(
+            actor,
+            id,
+            address("ethereum", &format!("0x{}", "c".repeat(40)))
+        )
+        .await
+        .is_err());
+    service
+        .credit_funding(attempt, id, &proof, None)
+        .await
+        .unwrap();
+    let book = service.public_offers(None).await.unwrap();
+    assert_eq!(book[0]["seller_ever"], ever);
+    assert_eq!(book[0]["terms"]["usdt_address"], stable);
+    assert!(book[0]["terms"].get("qr").is_none());
+    assert_eq!(book[0]["ever_aml_score"], 0);
+    assert_eq!(book[0]["stablecoin_aml_score"], 0);
+    assert_eq!(
+        db.query(
+            "SELECT * FROM otc_wallet_aml WHERE address IN ($1,$2)",
+            &[&stable, &ever]
+        )
+        .await
+        .unwrap()
+        .len(),
+        2
+    );
+    assert!(service.wallet(actor, "everscale").await.is_err());
+
+    let mut buy = qr_request(true);
+    buy.target_id = Some(id);
+    let buyer = "guest:buyer";
+    let order = service.fund_offer(buyer, "bid", buy).await.unwrap();
+    let (attempt, id, mut payment) = deposit_proof(&order);
+    let destination = format!("0:{}", "f".repeat(64));
+    service
+        .funding_address(buyer, id, address("everscale", &destination))
+        .await
+        .unwrap();
+    payment.leg.sender = format!("0x{}", "9".repeat(40));
+    service
+        .credit_funding(attempt, id, &payment, Some(&format!("0x{hash}")))
+        .await
+        .unwrap();
+    let trade: Value = db
+        .query_one(
+            "SELECT body FROM otc_p2p_trades WHERE mirror_offer_id=$1",
+            &[&id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(trade["ever_payee"], destination);
+    assert_eq!(trade["usdt_payee"], stable);
+    assert_eq!(trade["usdt_payer"], payment.leg.sender);
+    assert_eq!(trade["ever_payer"], ever);
+    task.abort();
+}
+
+#[tokio::test]
+#[ignore = "requires OTC_TEST_DATABASE_URL"]
+async fn qr_expiry_without_a_destination_refunds_the_observed_sender() {
+    let (mut service, task, _, _) = p2p_fixture().await;
+    Arc::make_mut(&mut service.cfg).temp_wallets = true;
+    let db = service.pool.get().await.unwrap();
+    let order = service
+        .fund_offer("guest:test", "expiry", qr_request(false))
+        .await
+        .unwrap();
+    let (attempt, id, mut proof) = deposit_proof(&order);
+    proof.leg.sender = format!("0:{}", "a".repeat(64));
+    db.execute(
+        "UPDATE otc_offer_funding SET expires_at=now() WHERE id=$1",
+        &[&id],
+    )
+    .await
+    .unwrap();
+    service
+        .credit_funding(attempt, id, &proof, Some(&"a".repeat(64)))
+        .await
+        .unwrap();
+    let refund: Value = db
+        .query_one("SELECT body FROM otc_p2p_trades WHERE offer_id=$1", &[&id])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(refund["ever_payee"], proof.leg.sender);
+    assert_eq!(refund["offer_refund"], "ever");
+    assert_eq!(service.public_offers(None).await.unwrap(), json!([]));
+    task.abort();
 }
 
 #[tokio::test]
@@ -3659,7 +3840,7 @@ async fn background_publication_and_selected_mirror_are_atomic() {
     assert_eq!(poll[0].1, first);
     proof.finalized = false;
     assert!(service
-        .credit_funding(attempt, first, &proof)
+        .credit_funding(attempt, first, &proof, None)
         .await
         .is_err());
     assert!(db

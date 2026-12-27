@@ -46,6 +46,7 @@ pub(crate) fn router() -> Router<AppState> {
         .route("/api/otc/offers/mine", get(my_public_offers))
         .route("/api/otc/offers/funding", post(fund_offer))
         .route("/api/otc/offers/funding/:id", get(offer_funding))
+        .route("/api/otc/offers/funding/:id/address", post(funding_address))
         .route("/api/otc/offers/history", get(public_offer_history))
         .route("/api/otc/offers/:id/cancel", post(cancel_public_offer))
         .route("/api/otc/offers/:id/accept", post(accept_offer))
@@ -299,6 +300,15 @@ async fn fund_offer(
     Ok(Json(
         state.otc.fund_offer(&actor, key(&headers)?, input).await?,
     ))
+}
+async fn funding_address(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(input): Json<super::funding::FundingAddress>,
+) -> Result<Json<Value>> {
+    let (_, actor) = state.otc.order_session(bearer(&headers)?).await?;
+    Ok(Json(state.otc.funding_address(&actor, id, input).await?))
 }
 async fn offer_funding(
     State(state): State<AppState>,

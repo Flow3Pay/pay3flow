@@ -254,11 +254,13 @@ impl Service {
         leg: &Leg,
         instructions: &Value,
         net: &EvmNet,
-    ) -> Result<Option<String>> {
+    ) -> Result<Option<(String, String)>> {
+        let discover = leg.sender.is_empty() && instructions["qr_deposit"] == true;
         let from = instructions["checkpoint"]["block"]
             .as_str()
             .ok_or_else(|| invalid("missing payment checkpoint"))?;
-        let logs=self.evm_agree(net, "eth_getLogs",json!([{"address":net.usdt,"fromBlock":from,"toBlock":"finalized","topics":[TRANSFER,topic_address(&leg.sender),topic_address(&leg.recipient)]}])).await?;
+        let sender_topic = (!discover).then(|| topic_address(&leg.sender));
+        let logs=self.evm_agree(net, "eth_getLogs",json!([{"address":net.usdt,"fromBlock":from,"toBlock":"finalized","topics":[TRANSFER,sender_topic,topic_address(&leg.recipient)]}])).await?;
         let mut references = Vec::new();
         for log in logs
             .as_array()
@@ -271,13 +273,27 @@ impl Service {
                 let tx = self
                     .evm_agree(net, "eth_getTransactionByHash", json!([hash]))
                     .await?;
-                if number(&tx["nonce"]).ok()
+                if instructions["qr_deposit"] == true {
+                    let from = wallet::address("ethereum", tx["from"].as_str().unwrap_or(""))?;
+                    let expected = transfer_data(leg)?;
+                    if (discover || from.eq_ignore_ascii_case(&leg.sender))
+                        && log["topics"][1] == topic_address(&from)
+                        && tx["to"]
+                            .as_str()
+                            .is_some_and(|to| to.eq_ignore_ascii_case(&net.usdt))
+                        && tx["input"]
+                            .as_str()
+                            .is_some_and(|data| data.eq_ignore_ascii_case(&expected))
+                    {
+                        references.push((hash.to_string(), from));
+                    }
+                } else if number(&tx["nonce"]).ok()
                     == instructions["call"]["nonce"]
                         .as_str()
                         .or_else(|| instructions["nonce"].as_str())
                         .and_then(|n| u128::from_str_radix(n.trim_start_matches("0x"), 16).ok())
                 {
-                    references.push(hash.to_string());
+                    references.push((hash.to_string(), leg.sender.clone()));
                 }
             }
         }
