@@ -171,6 +171,15 @@ impl Service {
                         "wallet transfer unconfirmed for 30 minutes; reconcile the saved envelope",
                     ));
                 }
+                if token == Some(TokenChain::Ton)
+                    && temp_wallet::ton::message_validity(signed)?.0 <= unix_now()
+                {
+                    // A TON receipt may still be inside the finality window.
+                    return Ok(());
+                }
+                if !temp_pool::claim_replay(db, job).await? {
+                    return Ok(());
+                }
                 return self
                     .broadcast_pool_transfer(job, token, endpoints, signed)
                     .await;
@@ -257,15 +266,16 @@ impl Service {
         let Some(chain) = token else {
             return temp_pool::advance(db, job, "ready", None).await;
         };
-        let active = chain != TokenChain::Ton || self.ton_active(endpoints, &job.address).await?;
+        let balance = self
+            .pool_native_balance(chain, endpoints, &job.address)
+            .await?;
+        let active = chain != TokenChain::Ton
+            || (balance > 0 && self.ton_active(endpoints, &job.address).await?);
         let required = if active {
             self.token_native_requirement(chain, endpoints).await?
         } else {
             TON_ACTIVATION
         };
-        let balance = self
-            .pool_native_balance(chain, endpoints, &job.address)
-            .await?;
         if balance < required {
             if job.state == "funded" {
                 return Err(invalid(

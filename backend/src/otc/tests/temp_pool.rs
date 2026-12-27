@@ -137,11 +137,13 @@ async fn ton_deploys_before_accepting_usdt_and_can_sign_a_cancelled_order_refund
     let app=Router::new()
         .route("/:reader/v2/accounts/:owner",get(|State(l):State<Ledger>,Path((_,owner)):Path<(String,String)>|async move{
             let l=l.lock().unwrap();
-            Json(json!({"balance":if owner==l.treasury {5_000_000_000} else {l.balance}}))
+            Json(json!({"balance":if owner==l.treasury {5_000_000_000} else {l.balance},
+                "status":if owner==l.treasury || l.active {"active"} else {"uninit"}}))
         }))
         .route("/:reader/v2/blockchain/accounts/:owner/methods/seqno",get(|State(l):State<Ledger>,Path((_,owner)):Path<(String,String)>|async move{
             let l=l.lock().unwrap();
-            Json(json!({"success":true,"decoded":{"seqno":if owner==l.treasury {10} else {u32::from(l.active)}}}))
+            if owner!=l.treasury && !l.active {return Err(StatusCode::BAD_REQUEST)}
+            Ok(Json(json!({"success":true,"decoded":{"seqno":if owner==l.treasury {10} else {1}}})))
         }))
         .route("/:reader/v2/blockchain/accounts/:owner/transactions",get(||async{Json(json!({"transactions":[]}))}))
         .route("/:reader/v2/blockchain/messages/:hash/transaction",get(receipt))
@@ -176,7 +178,13 @@ async fn ton_deploys_before_accepting_usdt_and_can_sign_a_cancelled_order_refund
     let address = row.get::<_, String>(0);
     let funding = row.get::<_, Vec<u8>>(3);
     native_boc(&funding, 1_050_000_000, &address, false);
-    // An unindexed transaction must replay the original signature.
+    let status = service.temp_custody_readiness().await;
+    assert_eq!(status["networks"]["ton"]["ready"], false);
+    assert_eq!(status["networks"]["ton"]["ready_wallets"], 0);
+    // An unindexed transaction must replay the original signature with backoff.
+    service.temp_pool_tick().await.unwrap();
+    assert_eq!(ledger.lock().unwrap().sent.len(), 1);
+    db.execute("UPDATE otc_temp_wallets SET pool_last_sent_at=now()-interval '31 seconds' WHERE pool_state='funding'",&[]).await.unwrap();
     service.temp_pool_tick().await.unwrap();
     {
         let mut l = ledger.lock().unwrap();
@@ -215,6 +223,9 @@ async fn ton_deploys_before_accepting_usdt_and_can_sign_a_cancelled_order_refund
         "{:?}",
         row.get::<_, Option<String>>(4)
     );
+    let status = service.temp_custody_readiness().await;
+    assert_eq!(status["networks"]["ton"]["ready"], true);
+    assert_eq!(status["networks"]["ton"]["ready_wallets"], 1);
     let tx = db.transaction().await.unwrap();
     let (id, wallet) = service
         .reserve_input(&tx, "usd", Chain::Ton, &master)
@@ -231,6 +242,20 @@ async fn ton_deploys_before_accepting_usdt_and_can_sign_a_cancelled_order_refund
         .unwrap();
     wallets::insert_settlement(&tx, &trade, &id).await.unwrap();
     tx.commit().await.unwrap();
+    let credit = "INSERT INTO otc_p2p_attempts(id,trade_id,kind,payer_actor,chain,instructions,idempotency_key,
+        temp_wallet_id,state,evidence) VALUES($1,$2,'payment','buyer','ton','{}',$3,$4,'verified',$5)";
+    let proof = json!({"identity":"same-deposit"});
+    db.execute(credit, &[&Uuid::new_v4(), &trade, &"first", &id, &proof])
+        .await
+        .unwrap();
+    let duplicate = db
+        .execute(credit, &[&Uuid::new_v4(), &trade, &"second", &id, &proof])
+        .await
+        .unwrap_err();
+    assert_eq!(
+        duplicate.as_db_error().unwrap().constraint(),
+        Some("otc_temp_wallet_receipts")
+    );
     service.temp_settlement_tick().await.unwrap();
     let refund=db.query_one("SELECT state,payout_signed_transaction,last_error FROM otc_temp_settlements WHERE trade_id=$1",&[&trade]).await.unwrap();
     assert_eq!(

@@ -2971,6 +2971,18 @@ mod tests {
     fn documents_background_offer_handoff() {
         let doc = api_document(false);
         let post = &doc["paths"]["/api/otc/offers/funding"]["post"];
+        for path in ["/api/otc/offers/funding", "/api/otc/offers/{id}/accept"] {
+            assert!(
+                doc["paths"][path]["post"]["responses"]["409"]["description"]
+                    .as_str()
+                    .unwrap()
+                    .contains("no verified wallet")
+            );
+        }
+        assert!(doc["paths"]["/api/otc/p2p/assets"]["get"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("ready_wallets"));
         let props = &post["requestBody"]["content"]["application/json"]["schema"]["properties"];
         assert_eq!(props["target_id"]["format"], "uuid");
         assert!(props["offer"]["properties"]["ever_amount"].is_object());

@@ -353,7 +353,9 @@ Investigate an unexpected token balance before releasing funds. Match
 Never use an old payment address to create a new order manually. Pending
 funding, deployment and return transactions live in `otc_temp_wallets`
 before a trade exists or after settlement. The worker replays the saved
-signature and stops rebroadcasting an ambiguous transfer after 30 minutes.
+signature at most once per 30 seconds and stops rebroadcasting an ambiguous
+transfer after 30 minutes. An expired TON envelope is only monitored until
+the finality window and sequence-number checks rule out execution.
 Both readers must agree before the worker advances. A token mismatch that
 persists for 30 minutes or three conclusively failed sends isolate the key
 in `blocked`. Check the saved reference, reader results, original funding

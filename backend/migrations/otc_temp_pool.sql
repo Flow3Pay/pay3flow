@@ -9,15 +9,31 @@ ALTER TABLE otc_temp_wallets
  ADD COLUMN IF NOT EXISTS pool_signed BYTEA,
  ADD COLUMN IF NOT EXISTS pool_treasury TEXT,
  ADD COLUMN IF NOT EXISTS pool_error TEXT,
+ ADD COLUMN IF NOT EXISTS pool_last_sent_at TIMESTAMPTZ,
  ADD COLUMN IF NOT EXISTS pool_failures SMALLINT NOT NULL DEFAULT 0,
  ADD COLUMN IF NOT EXISTS pool_polled_at TIMESTAMPTZ;
 CREATE INDEX IF NOT EXISTS otc_temp_pool_work ON otc_temp_wallets(chain,pool_state,pool_polled_at)
  WHERE pool_state IS NOT NULL AND pool_state <> 'closed';
 -- Protect reissued addresses even if two spellings of a transfer reference
 -- are submitted. Keep pre-migration verified attempts in the replay boundary.
+ALTER TABLE otc_p2p_attempts ADD COLUMN IF NOT EXISTS temp_receipt_historical_duplicate BOOLEAN NOT NULL DEFAULT FALSE;
+DO $$ BEGIN
+    IF to_regclass('otc_temp_wallet_receipts') IS NULL THEN
+        WITH ranked AS (
+            SELECT id, row_number() OVER (
+                PARTITION BY temp_wallet_id,evidence->>'identity' ORDER BY updated_at,id
+            ) AS receipt_rank
+            FROM otc_p2p_attempts WHERE state='verified' AND temp_wallet_id IS NOT NULL
+              AND chain NOT IN ('solana','everscale') AND evidence->>'identity' IS NOT NULL
+        )
+        UPDATE otc_p2p_attempts a SET temp_receipt_historical_duplicate=TRUE
+        FROM ranked r WHERE a.id=r.id AND r.receipt_rank>1;
+    END IF;
+END $$;
 CREATE UNIQUE INDEX IF NOT EXISTS otc_temp_wallet_receipts
  ON otc_p2p_attempts(temp_wallet_id, (evidence->>'identity')) WHERE state='verified'
- AND temp_wallet_id IS NOT NULL AND chain NOT IN ('solana','everscale');
+ AND temp_wallet_id IS NOT NULL AND chain NOT IN ('solana','everscale')
+ AND NOT temp_receipt_historical_duplicate;
 
 -- Detached children made by the previous recycling worker have never
 -- received a deposit. Check them just like new keys before first use.

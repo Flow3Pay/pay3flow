@@ -86,6 +86,7 @@ pub(crate) async fn advance(
     if db.execute("UPDATE otc_temp_wallets SET pool_state=$3,pool_treasury=$4,pool_reference=$5,pool_signed=$6,
         status=CASE WHEN $3='closed' THEN 'deleted' WHEN $3='blocked' THEN 'recycled' ELSE status END,
         pool_token=CASE WHEN $3='ready' AND pool_dust=0 THEN NULL ELSE pool_token END,
+        pool_last_sent_at=CASE WHEN $5::text IS NOT NULL THEN now() END,
         pool_failures=CASE WHEN $3 IN ('ready','funded') THEN 0 ELSE pool_failures END,
         pool_error=NULL,updated_at=now()
         WHERE id=$1 AND pool_state=$2 AND pool_reference IS NOT DISTINCT FROM $7
@@ -95,6 +96,18 @@ pub(crate) async fn advance(
     }
     tracing::debug!(id=%job.id,chain=job.chain,from=job.state,state,?reference,"otc.temp.pool_transition");
     Ok(())
+}
+
+pub(crate) async fn claim_replay(db: &(impl GenericClient + Sync), job: &Job) -> Result<bool> {
+    Ok(db
+        .execute(
+            "UPDATE otc_temp_wallets SET pool_last_sent_at=now()
+        WHERE id=$1 AND pool_state=$2 AND pool_reference=$3
+        AND (pool_last_sent_at IS NULL OR pool_last_sent_at<now()-interval '30 seconds')",
+            &[&job.id, &job.state, &job.reference],
+        )
+        .await?
+        == 1)
 }
 
 /// Re-sign only after both readers rule out execution. Retain the final

@@ -275,12 +275,28 @@ impl Service {
             else {
                 continue;
             };
-            if let Ok(row) = client.query_one("SELECT count(*) FROM otc_temp_wallets WHERE chain=$1 AND status='active' AND pool_state='ready'", &[chain]).await {
-                let ready:i64 = row.get(0);
-                entry.insert("ready_wallets".into(),json!(ready));
-                if ready==0 && TokenChain::parse(chain).is_some() && entry.get("ready")==Some(&Value::Bool(true)) {
-                    entry.insert("ready".into(),json!(false));
-                    entry.insert("reason".into(),json!("no verified temporary wallet is available yet"));
+            let ready = client.query_one(
+                "SELECT count(*) FROM otc_temp_wallets WHERE chain=$1 AND status='active' AND pool_state='ready'",
+                &[chain],
+            ).await;
+            match ready {
+                Ok(row) => {
+                    let count: i64 = row.get(0);
+                    entry.insert("ready_wallets".into(), json!(count));
+                    if count == 0
+                        && TokenChain::parse(chain).is_some()
+                        && entry.get("ready") == Some(&Value::Bool(true))
+                    {
+                        entry.insert("ready".into(), json!(false));
+                        entry.insert(
+                            "reason".into(),
+                            json!("no verified temporary wallet is available yet"),
+                        );
+                    }
+                }
+                Err(_) => {
+                    entry.insert("ready".into(), json!(false));
+                    entry.insert("reason".into(), json!("temporary wallet pool unavailable"));
                 }
             }
             let fee_recipient = self.cfg.fee_recipients.get(chain.as_str());
