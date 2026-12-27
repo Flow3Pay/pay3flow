@@ -5,7 +5,8 @@
   import AddressQr from "./AddressQr.svelte";
 
   export let network: string;
-  export let token: string;
+  export let token = "";
+  export let connect = false;
   export let onAddress: (address: string) => void;
 
   let link = "", failed = false, closed = false, timer = 0;
@@ -17,7 +18,7 @@
       const { reader, writer } = await request<{ reader: string; writer: string }>("/wallet/qr", "", { action: "start", network });
       if (closed) return;
       // The fragment is not sent in the page request. Keep the reader in this tab.
-      link = `${location.origin}/otc/receive#${network}/${writer}`;
+      link = `${location.origin}/otc/receive#${connect ? "connect/" : ""}${network}/${writer}`;
       const expires = Date.now() + 300_000;
       async function poll() {
         if (closed) return;
@@ -47,7 +48,9 @@
     <button type="button" on:click={() => { link = ""; void start(); }}>{say("Get a new QR code", "Получить новый QR-код")}</button>
   {:else if link}
     <AddressQr address={link} {network} {token} />
-    {say("Scan with your phone to share your address", "Отсканируйте телефоном, чтобы передать адрес")}
+    {connect
+      ? say("Scan with your phone to connect a wallet for payouts", "Отсканируйте телефоном, чтобы подключить кошелёк для получения")
+      : say("Scan with your phone to share your address", "Отсканируйте телефоном, чтобы передать адрес")}
   {:else}
     {say("Preparing QR code…", "Подготовка QR-кода…")}
   {/if}

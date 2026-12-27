@@ -14,7 +14,7 @@
   import { request, getWalletCustody, otcEvmNetwork, otcP2pNetwork, setWalletCustody, walletNetwork, type WalletCustodyPreference } from "$lib/otc/service";
   import { mobileWalletLinks, type MobileWalletLink } from "$lib/mobile-wallet-links";
   import { qrAddresses, walletDialogMode, otcWalletDialog, walletConnectionNetwork, walletConnectionRequest, completeWalletConnection, venueWalletMenu, openWalletDialog, closeWalletDialog } from "$lib/wallet-dialog";
-  import QrAddressInput from "./QrAddressInput.svelte";
+  import PhoneQr from "./PhoneQr.svelte";
   import { networkLabel } from "$lib/otc/network";
   import PickerOptionCard from "./PickerOptionCard.svelte";
   import AvatarStudio from "./AvatarStudio.svelte";
@@ -22,6 +22,8 @@
   import { amlBand } from "$lib/otc/aml";
   import Toggle from "./Toggle.svelte";
   import WalletButton from "./WalletButton.svelte";
+
+  export let dialogOnly = false;
 
   const choices: { family: WalletFamily; network: string; label: string; icon: string; keywords: string }[] = [
     { family: "evm", network: "", label: "EVM", icon: "/icons/assets/eth.png", keywords: "ETH EVM эфир этериум" },
@@ -44,9 +46,10 @@
     const family = walletFamily(network);
     if (family) void selectChoice(family, network);
   }
-  let qrNetwork = "", qrValue = "", qrValid = false;
+  let qrNetwork = "";
   function saveQr(address: string) {
-    if (address) void request("/wallet/aml", "", { network: qrNetwork, address }).catch(() => {});
+    if (!open || !qrNetwork) return;
+    void request("/wallet/aml", "", { network: qrNetwork, address }).catch(() => {});
     $qrAddresses[qrNetwork] = address;
     closeWalletDialog();
   }
@@ -402,8 +405,6 @@
   function selectConnector(step: ConnectorStep, option: ConnectorOption) {
     if (!option.qr) return connect(step.family, step.network, option.id || undefined);
     qrNetwork = step.network;
-    qrValue = $qrAddresses[step.network] || "";
-    qrValid = false;
     error = "";
     void tick().then(() => dialog?.querySelector<HTMLElement>(".backButton")?.focus());
   }
@@ -478,6 +479,7 @@
     <path d="M5.85 8.65039L2.5 12.0004L5.85 15.3504" />
   </svg>
 {/snippet}
+{#if !dialogOnly}
 <div class="walletMenu">
   <div class="walletControls">
     {#if avatar}
@@ -497,6 +499,7 @@
     />
   </div>
 </div>
+{/if}
 {#if avatarStudioOpen && avatarTarget}
   <AvatarStudio
     identity={avatarTarget.identity}
@@ -534,9 +537,7 @@
           <section class="section">
             {#if qrNetwork}
               <div class="qrEntry">
-                <QrAddressInput autoScan payout network={qrNetwork} label={$locale === "ru" ? "Адрес получения без подключения кошелька" : "Payout address without connecting a wallet"} bind:value={qrValue} bind:valid={qrValid} />
-                <button type="button" disabled={!qrValid} on:click={() => saveQr(qrValue.trim())}>{$locale === "ru" ? "Использовать для получения" : "Use for payouts"}</button>
-                {#if $qrAddresses[qrNetwork]}<button type="button" on:click={() => saveQr("")}>{$locale === "ru" ? "Удалить адрес" : "Remove address"}</button>{/if}
+                <PhoneQr connect network={qrNetwork} onAddress={saveQr} />
               </div>
             {:else if connectorStep}
               {@const step = connectorStep}
@@ -562,6 +563,8 @@
                 {@const wallet = $wallets[choice.family]}
                 {@const address = wallet?.address}
                 {@const network = choice.network || activeEvmChoice?.network || ""}
+                {@const mobileAddress = !address && account?.qrNetworks?.includes(network) ? $qrAddresses[network] : ""}
+                {@const shownAddress = address || mobileAddress}
                 {@const proof = provenAddress(account, network)}
                 {@const verified = !!(address && proof && sameWalletAddress(choice.family, proof, address))}
                 {@const active = !!wallet && (choice.family !== "evm" || !choice.network || activeEvmChoice?.network === choice.network)}
@@ -579,13 +582,19 @@
                       iconUrl={choice.icon}
                       initials={choice.label.slice(0, 2).toUpperCase()}
                       category={busy === choice.family ? copy("Connecting…") : action}
-                      meta={address && address.length > 20 ? `${address.slice(0, 7)}…${address.slice(-6)}` : address}
-                      metaTitle={address}
+                      meta={shownAddress && shownAddress.length > 20 ? `${shownAddress.slice(0, 7)}…${shownAddress.slice(-6)}` : shownAddress}
+                      metaTitle={shownAddress}
                       disabled={working}
                       ariaLabel={busy === choice.family ? copy("Connecting…") : label}
                       onSelect={() => selectChoice(choice.family, choice.network)}
                     />
-                    {#if connected}
+                    {#if mobileAddress}
+                      <button type="button" class="cardAction" disabled={working}
+                        aria-label={$locale === "ru" ? "Удалить адрес получения" : "Remove payout address"}
+                        on:click={() => $qrAddresses[network] = ""}>
+                        {@render disconnectIcon()}
+                      </button>
+                    {:else if connected}
                       {@const amlNetwork = wallet?.family === "evm" ? evmNetwork(wallet.chainId) : network}
                       {#if address && amlNetwork}
                         <WalletAml network={amlNetwork} {address} score={amlScores[walletKey(amlNetwork, address)]} />
@@ -666,8 +675,6 @@
   .walletRow :global(.optionCard) { min-width: 0; flex: 1; }
   .qrTitle { margin: 0; flex: 1; }
   .qrEntry { display: grid; gap: 12px; padding: 12px; }
-  .qrEntry button { background: transparent; padding: 12px; color: inherit; border: 1px solid var(--color-border); border-radius: 12px; cursor: pointer; }
-  .qrEntry button:disabled { opacity: .5; cursor: default; }
   .cardAction, .info, .payoutToggle { display: grid; place-items: center; flex: none; padding: 0; border: 0; background: transparent; color: var(--color-text-soft); }
   .cardAction, .payoutToggle { width: 44px; margin-right: 6px; }
   .cardAction:hover, .info:hover { color: var(--color-text); }
