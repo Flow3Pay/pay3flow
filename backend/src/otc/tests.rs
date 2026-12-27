@@ -10,6 +10,8 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use uuid::Uuid;
 
+mod qr_observers;
+
 fn config() -> Config {
     Config { enabled:true, demo:true, origin:"https://app.example".into(), relay_origin:"https://relay.example".into(),matcher_actor:"https://relay.example/actors/matcher".into(),desk_actor:"https://relay.example/actors/desk".into(),desk_name:"Fixture desk".into(),ever_resource:"https://assets.example/native-ever-everscale-42".into(),usdt_resource:"https://assets.example/usdt-ethereum-1-dac17f958d2ee523a2206206994597c13d831ec7".into(),ever_wallet:format!("0:{}","a".repeat(64)),usdt_wallet:format!("0x{}","a".repeat(40)),ever_gas_reserve:"1".into(),eth_gas_reserve:"0.01".into(),min_usdt:"1".into(),max_usdt:"100000".into(),quote_seconds:120,payment_seconds:300,payout_seconds:600,staffed_utc_start:0,staffed_utc_end:24,support_owner:"support".into(),incident_owner:"engineer".into(),incident_backup:"backup".into(),refund_policy:"Return verified payment to the booked proved customer wallet after original payout is resolved.".into(),net_delivery_policy:"Verify exact balance increase; quoted receiving allowance covers recipient transaction cost.".into(),..Config::default() }
 }
@@ -51,76 +53,6 @@ fn fixture_intents(endpoint: &str) -> crate::route_engine::NearIntentsProvider {
     });
     provider.set_supported_tokens(tokens);
     provider
-}
-
-#[tokio::test]
-async fn qr_ton_resolves_the_sender_transaction_hash_on_both_readers() {
-    use axum::{extract::Path, routing::get, Json, Router};
-    use base64::Engine;
-
-    let owner = format!("0:{}", "b".repeat(64));
-    let hash = "ab".repeat(32);
-    let timestamp = Utc::now().timestamp() - 301;
-    let tx = json!({
-        "hash":hash, "account":{"address":owner}, "utime":timestamp, "success":true,
-        "in_msg":{"hash":"cd".repeat(32),"msg_type":"ext_in_msg"}, "out_msgs":[{}]
-    });
-    let indexed = json!({
-        "hash":base64::engine::general_purpose::STANDARD.encode([0xab;32]),
-        "account":owner, "now":timestamp, "description":{"aborted":false},
-        "in_msg":{"hash":"cd".repeat(32)}, "out_msgs":[{}]
-    });
-    let empty = || async { Json(json!({"transactions":[]})) };
-    let app = Router::new()
-        .route(
-            "/v2/blockchain/transactions/:hash",
-            get(move |Path(id): Path<String>| {
-                let tx = tx.clone();
-                async move {
-                    assert_eq!(id.len(), 64);
-                    Json(tx)
-                }
-            }),
-        )
-        .route(
-            "/toncenter/api/v3/transactions",
-            get(
-                move |axum::extract::Query(query): axum::extract::Query<
-                    std::collections::HashMap<String, String>,
-                >| {
-                    let tx = indexed.clone();
-                    async move {
-                        let rows = if query.contains_key("hash") {
-                            vec![tx]
-                        } else {
-                            vec![]
-                        };
-                        Json(json!({"transactions":rows}))
-                    }
-                },
-            ),
-        )
-        .route("/v2/blockchain/accounts/:owner/transactions", get(empty))
-        .route("/toncenter/api/v3/transactionsByMessage", get(empty));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    let endpoints = [base.clone(), format!("{base}/toncenter")];
-    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let service = rpc_test_service();
-    for (reference, account, expected) in [
-        ("ff".repeat(32), owner.clone(), None),
-        (hash.clone(), format!("0:{}", "e".repeat(64)), None),
-        (hash, owner, Some(true)),
-    ] {
-        assert_eq!(
-            service
-                .ton_message_confirmed(&endpoints, &reference, &account, None, None)
-                .await
-                .unwrap(),
-            expected
-        );
-    }
-    task.abort();
 }
 
 #[tokio::test]
