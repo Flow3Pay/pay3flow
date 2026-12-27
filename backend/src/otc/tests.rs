@@ -4062,20 +4062,39 @@ async fn background_expiry_returns_both_late_and_unmatched_deposits_once() {
 #[tokio::test]
 #[ignore = "requires OTC_TEST_DATABASE_URL"]
 async fn background_worker_finds_and_finalizes_ever_without_a_browser_reference() {
+    check_background_ever(false).await;
+}
+
+#[tokio::test]
+#[ignore = "requires OTC_TEST_DATABASE_URL"]
+async fn qr_worker_discovers_ever_sender_only_after_finality() {
+    check_background_ever(true).await;
+}
+
+async fn check_background_ever(external: bool) {
     use super::repo::funding;
     use axum::{routing::post, Json, Router};
     use std::sync::atomic::{AtomicBool, Ordering};
 
     let (mut service, task, owner, _) = p2p_fixture().await;
     Arc::make_mut(&mut service.cfg).temp_wallets = true;
+    let mut request = funding_request(false, None);
+    if external {
+        request.qr = qr_request(false).qr;
+    }
     let sale = service
-        .fund_offer(&owner, "offline", funding_request(false, None))
+        .fund_offer(&owner, "offline", request)
         .await
         .unwrap();
     let (_, id, proof) = deposit_proof(&sale);
     let finalized = Arc::new(AtomicBool::new(false));
     let observed = finalized.clone();
-    let leg = proof.leg;
+    let mut leg = proof.leg;
+    if external {
+        assert!(leg.sender.is_empty());
+        leg.sender = format!("0:{}", "7".repeat(64));
+    }
+    let sender = leg.sender.clone();
     let at = Utc::now().timestamp() + 2;
     let app = Router::new().route(
         "/:reader",
@@ -4104,7 +4123,12 @@ async fn background_worker_finds_and_finalizes_ever_without_a_browser_reference(
     let db = service.pool.get().await.unwrap();
     service.p2p_tick().await.unwrap();
     let seen = funding::view(&db, &owner, id).await.unwrap();
-    assert_eq!(seen["attempt"]["reference"], "3".repeat(64));
+    if external {
+        assert!(seen["attempt"]["reference"].is_null());
+        assert_eq!(seen["attempt"]["instructions"]["leg"]["sender"], "");
+    } else {
+        assert_eq!(seen["attempt"]["reference"], "3".repeat(64));
+    }
     assert_eq!(seen["state"], "confirming");
     assert!(db
         .query("SELECT id FROM otc_public_offers", &[])
@@ -4113,9 +4137,12 @@ async fn background_worker_finds_and_finalizes_ever_without_a_browser_reference(
         .is_empty());
     finalized.store(true, Ordering::SeqCst);
     service.p2p_tick().await.unwrap();
+    let published = funding::view(&db, &owner, id).await.unwrap();
+    assert_eq!(published["state"], "open");
+    assert_eq!(published["attempt"]["reference"], "3".repeat(64));
     assert_eq!(
-        funding::view(&db, &owner, id).await.unwrap()["state"],
-        "open"
+        published["attempt"]["instructions"]["leg"]["sender"],
+        sender
     );
     rpc.abort();
     drop(db);
