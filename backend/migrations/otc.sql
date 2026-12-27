@@ -123,6 +123,7 @@ CREATE TABLE IF NOT EXISTS otc_login_wallets (
  actor TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
  PRIMARY KEY(chain,address)
 );
+CREATE INDEX IF NOT EXISTS otc_login_wallets_actor ON otc_login_wallets(actor);
 -- Only the original two networks need the legacy case-insensitive backfill.
 -- Multichain proofs already bind their canonical (potentially case-sensitive) address.
 INSERT INTO otc_login_wallets(chain,address,actor)

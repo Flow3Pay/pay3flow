@@ -179,7 +179,7 @@ impl Service {
     pub(crate) fn p2p_available(&self) -> bool {
         self.cfg.p2p_enabled
             && self.public_offers_available()
-            && self.wallet_login_chain_available("ethereum")
+            && self.wallet_proof_chain_available("ethereum")
             && self.cfg.p2p_rpc().len() >= 2
     }
     pub(crate) fn p2p_direct_network_available(&self, network: &str) -> bool {

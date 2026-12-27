@@ -252,7 +252,7 @@ fn near_nep413_payload(message: &str, nonce: &[u8], recipient: &str) -> Result<V
     Ok(Sha256::digest(payload).to_vec())
 }
 
-fn ton_sign_data_digest(
+pub(super) fn ton_sign_data_digest(
     address: &str,
     domain: &str,
     timestamp: u64,
@@ -388,13 +388,21 @@ impl Service {
         let id = Uuid::new_v4();
         let expires = Utc::now() + Duration::minutes(5);
         let message=format!("Pay3flow OTC wallet ownership\nOrigin: {}\nActor: {actor}\nChain: {chain}\nAddress: {address}\nNonce: {id}\nExpires: {expires}\nThis authorizes no transfer.",self.cfg.origin);
-        let near_nonce = STANDARD.encode(Sha256::digest(id.as_bytes()));
-        let near_recipient = origin_host(&self.cfg.origin)?;
         let client = self.pool.get().await?;
         repo::login::insert_wallet_challenge(
             &client, &id, &session, &chain, &address, &message, &expires,
         )
         .await?;
+        self.wallet_challenge_response(id, &message, expires)
+    }
+    pub(super) fn wallet_challenge_response(
+        &self,
+        id: Uuid,
+        message: &str,
+        expires: chrono::DateTime<Utc>,
+    ) -> Result<Value> {
+        let near_nonce = STANDARD.encode(Sha256::digest(id.as_bytes()));
+        let near_recipient = origin_host(&self.cfg.origin)?;
         Ok(
             json!({"id":id,"message":message,"expires_at":expires,"everscale_data":STANDARD.encode(message.as_bytes()),"withSignatureId":false,"near_nonce":near_nonce,"near_recipient":near_recipient,"ton_network":"-239"}),
         )
@@ -423,7 +431,7 @@ impl Service {
         }
         super::login::attach_wallet(&tx, actor, &chain, &address).await?;
         repo::login::verify_wallet(&tx, &actor, &chain, &address).await?;
-        super::avatar::record(&tx, &chain, &address, request.public_key.as_deref()).await?;
+        super::avatar::record(&tx, actor, &chain, &address, request.public_key.as_deref()).await?;
         tx.commit().await?;
         self.queue_wallet_aml(&chain, &address);
         Ok(json!({"chain":chain,"address":address,"verified":true}))
@@ -658,7 +666,12 @@ impl Service {
     }
     pub(crate) fn wallet_proof_chain_available(&self, chain: &str) -> bool {
         match chain {
-            "ethereum" | "everscale" => self.wallet_login_chain_available(chain),
+            "ethereum" => self.cfg.ethereum_rpc.len() >= 2,
+            "everscale" => {
+                super::everwallet::approved(&self.cfg.everwallet_code_hashes)
+                    || (self.cfg.everscale_graphql.len() >= 2
+                        && !self.cfg.everwallet_code_hashes.is_empty())
+            }
             "near" => self.cfg.p2p_chain_endpoints("near").is_some(),
             "tron" | "solana" | "sui" | "aptos" | "ton" => true,
             _ => super::config::evm_chain_id(chain).is_some_and(|_| {
@@ -669,11 +682,8 @@ impl Service {
         }
     }
     pub(crate) fn wallet_proof_chains(&self) -> Vec<&'static str> {
-        let mut chains = Vec::new();
-        if self.wallet_login_chain_available("ethereum") {
-            chains.push("ethereum");
-        }
-        for chain in [
+        [
+            "ethereum",
             "gnosis",
             "arbitrum-one",
             "base",
@@ -682,20 +692,17 @@ impl Service {
             "bnb-smart-chain",
             "optimism",
             "sei",
-        ] {
-            if self.wallet_proof_chain_available(chain) {
-                chains.push(chain);
-            }
-        }
-        if self.wallet_login_chain_available("everscale") {
-            chains.push("everscale");
-        }
-        for chain in ["near", "tron", "solana", "sui", "aptos", "ton"] {
-            if self.wallet_proof_chain_available(chain) {
-                chains.push(chain);
-            }
-        }
-        chains
+            "everscale",
+            "near",
+            "tron",
+            "solana",
+            "sui",
+            "aptos",
+            "ton",
+        ]
+        .into_iter()
+        .filter(|chain| self.wallet_proof_chain_available(chain))
+        .collect()
     }
     pub(super) async fn verify_ever_key(&self, address: &str, key: &[u8; 32]) -> Result<()> {
         // This exact immutable wallet's address commits to its signing key.
