@@ -4,7 +4,7 @@
   import { otcCopy } from "$lib/otc/copy";
   import type { OtcPreview } from "$lib/share-links";
   import { parseOtcHash } from "$lib/otc/link";
-  import { OTC_SESSION_KEY as sessionKey, hasSessionWallet, readOtcSession, revokeSession } from "$lib/otc/session";
+  import { OTC_SESSION_KEY as sessionKey, hasSessionWallet, readOtcSession, restoreSessionWallets, revokeSession, sessionFamilies } from "$lib/otc/session";
   import { request, signInWallet, OtcRequestError, proveWalletOwnership, sendAttempt, decimal, rate, setOtcNetwork, getBalances, type Config, type Session, type Proposal, type Trade, type Rfq, type Attempt, type Direction, type WalletBalance } from "$lib/otc/service";
   import type { PublicOffer } from "$lib/otc/public-offers";
   import type { P2pDeal } from "$lib/otc/p2p";
@@ -17,6 +17,7 @@
   import OtcTradeDetails from "./OtcTradeDetails.svelte";
   import OtcDeskConsole from "./OtcDeskConsole.svelte";
   import { otcWalletDialog, openWalletDialog, closeWalletDialog } from "$lib/wallet-dialog";
+  import { chainIdForNetwork, walletFamily } from "$lib/wallet-execution";
   import { disconnectFamily, wallets, restoreLoginWallets } from "$lib/wallet-session";
   import OtcTransferReview from "./OtcTransferReview.svelte";
   import OtcOffers from "./OtcOffers.svelte";
@@ -158,7 +159,7 @@
       if (!refreshToken || refreshToken !== (session?.token || restoreToken)) return;
       const previousSelection = selected?.id, previousVersion = selectionVersion;
       const current = await request<Session>("/session", refreshToken);
-      if (current.signing_wallet) await restoreLoginWallets();
+      await restoreSessionWallets(current);
       if (mounted) checkStoredSession();
       if (!mounted || refreshToken !== (session?.token || restoreToken)) return;
       if (!retainSession(current)) return;
@@ -204,13 +205,11 @@
     paymentSource?: string,
   ) {
     notice = "";
-    // A connected browser wallet is not an OTC session: accepting needs the
-    // signed-in account. Sign in with an already connected Everscale or
-    // Ethereum wallet, or open the wallet dialog to collect one.
+    // A provider connection still needs a signed OTC session.
     if (!session) {
-      const chain: "everscale" | "ethereum" | null = $wallets.everscale ? "everscale" : $wallets.evm ? "ethereum" : null;
+      const chain = connectedLoginChain();
       if (!chain) {
-        error = say("Sign in with an Everscale or Ethereum wallet to accept an offer.", "Войдите с кошельком Everscale или Ethereum, чтобы принять оффер.");
+        error = say("Sign in with a wallet to accept an offer.", "Войдите с кошельком, чтобы принять оффер.");
         openWalletDialog("otc");
         return;
       }
@@ -247,13 +246,22 @@
     window.dispatchEvent(new CustomEvent("pay3flow:otc-session", { detail: current }));
     return true;
   }
+  function connectedLoginChain() {
+    const chains = config?.wallet_login_chains ?? ["everscale", "ethereum"];
+    if (chains.includes("everscale") && $wallets.everscale) return "everscale";
+    return chains.find(chain => {
+      const family = walletFamily(chain);
+      const wallet = family && $wallets[family];
+      if (!wallet) return false;
+      if (wallet.family !== "evm") return true;
+      return wallet.chainId === (chain === "ethereum" ? config?.ethereum_chain_id ?? 1 : chainIdForNetwork(chain));
+    }) ?? (chains.includes("ethereum") && $wallets.evm ? "ethereum" : null);
+  }
   async function startOrderSession() {
     // A failed restore must never silently replace a saved account with a guest.
     if (restoreToken) { await refresh(); await tick(); return; }
-    await restoreLoginWallets();
-    const chains = config?.wallet_login_chains ?? ["everscale", "ethereum"];
-    const chain = (["everscale", "ethereum"] as const).find(chain =>
-      chains.includes(chain) && $wallets[chain === "ethereum" ? "evm" : "everscale"]?.address);
+    await restoreLoginWallets(config?.wallet_login_chains ?? ["everscale", "ethereum"], () => !!connectedLoginChain());
+    const chain = connectedLoginChain();
     if (chain && (config?.wallet_login_available ?? config?.enabled)) {
       try { await connectAccount(chain); await tick(); }
       finally { walletProgress = ""; }
@@ -265,7 +273,7 @@
     retainSession(current);
     await tick();
   }
-  async function connectAccount(chain: "ethereum" | "everscale", connectorId?: string) {
+  async function connectAccount(chain: string, connectorId?: string) {
     const version = ++accountVersion;
     const current = await signInWallet(chain, message => walletProgress = message, connectorId);
     if (!mounted || version !== accountVersion) { await request("/session/revoke", current.token, {}); return; }
@@ -348,8 +356,7 @@
     const owner = session;
     clearAccount();
     const results = await Promise.allSettled([
-      disconnectFamily("evm"),
-      disconnectFamily("everscale"),
+      ...Array.from(owner ? sessionFamilies(owner) : [], disconnectFamily),
       ...(owner ? [request("/session/revoke", owner.token, {})] : []),
     ]);
     const failed = results.find(result => result.status === "rejected");
@@ -445,10 +452,6 @@
               <div class="accountNotice">
                 {say("Guest session in this tab", "Гостевая сессия в этой вкладке")}
                 <button type="button" disabled={accountLocked || offersBusy} on:click={() => openIdentity()}>{say("Manage session", "Управление сессией")}</button>
-              </div>
-            {:else if !session && !restoreToken && config?.wallet_login_available}
-              <div class="accountNotice">
-                <button type="button" disabled={busy || offersBusy} on:click={() => openIdentity()}>{say("Sign in with your wallet", "Войти с помощью кошелька")}</button>
               </div>
             {/if}
             <OtcTradeTables {walletDealId} deals={tab === "orders" ? p2pActiveDeals : null} onDealSelect={item => item.terms.background ? showFunding(item.role === "taker" && item.terms.mirror_offer_id || item.offer_id) : void dealModal?.openDeal(item.id)} trades={tab === "orders" ? activeTrades : history} offers={tab === "orders" ? liveOffers : mine.filter(o => o.state !== "open")} selectedId={selected?.id || ""} busy={busy || offersBusy} onSelect={id => run(() => selectTrade(id, true), false)} onOfferSelect={item => item.terms.background && item.state !== "open" ? showFunding(item.id) : openOffer(item)} emptyTitle={tab === "orders" ? say("No open orders", "Открытых ордеров нет") : say("No history yet", "Истории пока нет")} emptyHint={session ? say("Quotes, offers and accepted trades appear here.", "Здесь появятся котировки, офферы и принятые сделки.") : say("Connect your wallet to see private quotes and trades.", "Подключите кошелёк для доступа к приватным котировкам и сделкам.")} />

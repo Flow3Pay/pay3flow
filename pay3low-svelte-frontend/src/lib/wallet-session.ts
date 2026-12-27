@@ -9,12 +9,21 @@ const generations = new Map<WalletFamily, number>();
 const STORAGE_KEY = "pay3flow.wallet-families";
 const CONNECT_TIMEOUT_MS = 90_000;
 let restoration: Promise<void> | null = null;
-let loginRestoration = Promise.resolve();
+const restoring = new Map<WalletFamily, Promise<void>>();
 
-// Restoring a wallet login must not wait for unrelated networks or their SDKs.
-export function restoreLoginWallets(): Promise<void> {
+// Only wait for providers relevant to this login. One matching wallet is
+// sufficient even if another wallet SDK has not finished restoring.
+export async function restoreLoginWallets(chains: string[], matched: () => boolean) {
   void restoreWallets();
-  return loginRestoration;
+  if (matched()) return;
+  const families = new Set(chains.map(walletFamily));
+  const jobs = [...restoring].filter(([family]) => families.has(family));
+  await new Promise<void>(resolve => {
+    void Promise.all(jobs.map(async ([, ready]) => {
+      await ready;
+      if (matched()) resolve();
+    })).then(() => resolve());
+  });
 }
 
 // Every wallet family has its own handshake, and a wallet whose extension
@@ -98,9 +107,13 @@ export function restoreWallets(): Promise<void> {
     let families: unknown;
     try { families = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "[]"); } catch { return; }
     if (!Array.isArray(families)) return;
-    const jobs = families.filter((family): family is WalletFamily => ["evm", "near", "tron", "everscale", "solana", "sui", "aptos", "ton"].includes(family)).map(family => ({ family, ready: restoreFamily(family) }));
-    loginRestoration = Promise.all(jobs.filter(job => job.family === "evm" || job.family === "everscale").map(job => job.ready)).then(() => {});
-    await Promise.all(jobs.map(job => job.ready));
+    for (const family of families) {
+      if (["evm", "near", "tron", "everscale", "solana", "sui", "aptos", "ton"].includes(family)) {
+        restoring.set(family, restoreFamily(family));
+      }
+    }
+    await Promise.all(restoring.values());
+    restoring.clear();
   })();
   return restoration;
 }

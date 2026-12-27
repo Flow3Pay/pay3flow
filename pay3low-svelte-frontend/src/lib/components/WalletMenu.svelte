@@ -203,9 +203,6 @@
     (dialog.querySelector<HTMLElement>(`[data-network="${target}"] .optionCard[tabindex="0"], [data-network="${target}"] .cardAction`) ?? searchInput)?.focus();
   }
   function clearSearch() { query = ""; searchInput?.focus(); }
-  function loginChain(network: string): "ethereum" | "everscale" | null {
-    return network === "ethereum" || network === "everscale" ? network : null;
-  }
   function walletChainId(network: string) {
     return account && network === "ethereum" ? otcEvmNetwork().chainId : chainIdForNetwork(network);
   }
@@ -341,9 +338,8 @@
   }
 
   function canVerifyWallet(context: typeof account, network: string) {
-    const login = loginChain(network);
     if (!context) return false;
-    const canSignIn = !!login && context.chains.includes(login);
+    const canSignIn = context.chains.includes(network);
     return context.session ? context.proofChains.includes(network) || canSignIn : context.enabled && canSignIn;
   }
 
@@ -439,7 +435,6 @@
       || (family === "evm" && (connectorId === WALLETCONNECT_EVM_CONNECTOR_ID || (!connectorId && usesAppKitEvm())));
     try {
       if (context && canVerifyWallet(context, network)) {
-        const login = loginChain(network);
         const proof = provenAddress(context, network);
         const current = $wallets[family];
         if (context.session && proof && (!current || sameWalletAddress(family, proof, current.address))) {
@@ -447,7 +442,7 @@
           // A different returned address stays unverified until explicitly proven.
           await connectWallet(network === "ethereum" ? walletNetwork(network) : network, connectorId);
         } else if (context.session) await context.onVerify(network, connectorId);
-        else if (login) await context.onConnect(login, connectorId);
+        else await context.onConnect(network, connectorId);
       } else {
         const target = requested && network === "ethereum" ? walletNetwork(network, otcP2pNetwork()) : network;
         const wallet = await connectWallet(target, connectorId);

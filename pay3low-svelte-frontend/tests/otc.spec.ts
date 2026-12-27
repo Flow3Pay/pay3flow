@@ -210,7 +210,7 @@ async function walletLoginFixtures(page: Page, reject = false) {
       let response: unknown;
       if (path.endsWith("/challenge")) {
         selectedChain = body.chain; selectedAddress = body.chain === "ethereum" ? body.address.toLowerCase() : body.address;
-        response = { id: `fixture-${selectedChain}`, message: `Pay3Flow OTC sign-in: ${selectedChain} ${selectedAddress}`, everscale_data: "Zml4dHVyZQ==" };
+        response = { id: `fixture-${selectedChain}`, message: `Pay3Flow OTC sign-in: ${selectedChain} ${selectedAddress}`, everscale_data: "Zml4dHVyZQ==", ton_network: "-239" };
       } else {
         if (path === "/session/proof") f.control.signingWallet = {chain: selectedChain, address: selectedAddress};
         f.control.wallets = [...f.control.wallets.filter(value => !value.startsWith(`${selectedChain}:`)), `${selectedChain}: ${selectedAddress}`];
@@ -327,6 +327,62 @@ for (const revokeFails of [false, true]) test(`OTC logout disconnects both walle
   if (!revokeFails) expect(f.requests.some(request => request.path === "/session/revoke")).toBe(true);
   await page.reload();
   await expect(page.locator(".walletMenu .walletToggle")).toHaveAttribute("aria-label", "Connect wallet");
+});
+
+test("TON first, then Everscale, restores private orders with either wallet alone", async ({ page }) => {
+  const f = await walletLoginFixtures(page);
+  f.control.walletChains.push("ton");
+  f.trades.push(makeTrade("accepted"));
+  await page.route(/\/(?:@tonconnect_ui\.js|@tonconnect\/ui\/lib\/index\.mjs)(?:\?|$)/, route => route.fulfill({
+    contentType: "application/javascript",
+    body: `
+      export class TonConnectUI {
+        account = { address: "0:" + "a".repeat(64), chain: "-239", publicKey: "33".repeat(32) };
+        connected = true;
+        setConnectionNetwork() {}
+        onStatusChange() { return () => {}; }
+        async signData(payload) {
+          return { address: this.account.address, domain: location.hostname, payload, timestamp: 1800000000, signature: "fixture" };
+        }
+        async disconnect() { this.connected = false; }
+      }
+    `,
+  }));
+  await open(page);
+  const toggle = page.locator(".walletMenu .walletToggle");
+  const dialog = page.locator("#wallet-connections");
+  const saved = () => page.evaluate(() => JSON.parse(sessionStorage.getItem("pay3flow.otc.session.v1") || "null"));
+  await toggle.click();
+  await dialog.getByRole("button", { name: "Connect TON wallet", exact: true }).click();
+  await dialog.getByRole("button", { name: "Connect with TON Connect", exact: true }).click();
+  await expect(dialog.getByRole("button", { name: "Sign out of OTC" })).toBeEnabled();
+  expect(f.auth.find(call => call.path === "/session/proof")?.body.proof).toMatchObject({kind:"ton", network:"-239"});
+  await dialog.getByRole("button", { name: "Verify Everscale wallet", exact: true }).click();
+  await expect.poll(async () => (await saved())?.wallets.length).toBe(2);
+  await dialog.getByRole("button", { name: "Disconnect TON wallet" }).click();
+  await expect(toggle).toHaveAttribute("aria-label", "Wallets (1)");
+  await page.reload();
+  await page.locator("#otc-orders-tab").click();
+  await expect(page.getByTestId("otc-order-row").first()).toBeVisible();
+  expect((await saved()).actor).toBe(customer);
+  await toggle.click();
+  await dialog.getByRole("button", { name: "Disconnect Everscale wallet" }).click();
+  await expect.poll(saved).toBeNull();
+  await dialog.getByRole("button", { name: "Connect Everscale wallet", exact: true }).click();
+  await expect.poll(async () => (await saved())?.signing_wallet.chain).toBe("everscale");
+  expect((await saved()).actor).toBe(customer);
+  await dialog.getByRole("button", { name: "Connect TON wallet", exact: true }).click();
+  await dialog.getByRole("button", { name: "Connect with TON Connect", exact: true }).click();
+  await dialog.getByRole("button", { name: "Disconnect Everscale wallet" }).click();
+  await expect(toggle).toHaveAttribute("aria-label", "Wallets (1)");
+  await page.reload();
+  await page.locator("#otc-orders-tab").click();
+  await expect(page.getByTestId("otc-order-row").first()).toBeVisible();
+  expect((await saved()).actor).toBe(customer);
+  await toggle.click();
+  await dialog.getByRole("button", { name: "Disconnect TON wallet" }).click();
+  await expect.poll(saved).toBeNull();
+  await expect(page.getByTestId("otc-order-row")).toHaveCount(0);
 });
 
 test("a verified Everscale wallet can disconnect and reconnect without logging out Ethereum", async ({ page }) => {

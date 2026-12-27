@@ -2,6 +2,7 @@ import { env } from "$env/dynamic/public";
 import type { RouteExecutionAction } from "$lib/exchange";
 import { Buffer } from "buffer";
 import { selectWalletConnector, walletConnectorId } from "./wallet-connector-choice";
+import { canonicalTonAddress } from "./wallet-address";
 import { atomicToDecimal } from "./wallet-amount";
 
 type Hex = `0x${string}`;
@@ -397,12 +398,9 @@ async function tonUi(): Promise<TonConnect> {
 }
 
 function normalizedTonAddress(address: string): string {
-  if (address.includes(":")) {
-    const [workchain, hash] = address.split(":");
-    if (!/^-?\d+$/.test(workchain) || !/^[a-f\d]{64}$/i.test(hash ?? "")) throw new Error("Invalid TON wallet address");
-    return address;
-  }
-  return address;
+  const raw = canonicalTonAddress(address);
+  if (!raw) throw new Error("Invalid TON wallet address");
+  return raw;
 }
 
 async function connectSui(connectorId?: string): Promise<ExtraWallet> {

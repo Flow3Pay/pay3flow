@@ -1755,7 +1755,8 @@ test("clearing tab storage ends the active session even if a wallet is still con
   });
   await expect(page.getByTestId("otc-order-row")).toHaveCount(0);
   await expect.poll(() => calls.filter(c => c.path === "/session/revoke")).toHaveLength(1);
-  await page.getByRole("button", { name: "Sign in with your wallet" }).click();
+  await expect(page.getByRole("button", { name: "Sign in with your wallet" })).toHaveCount(0);
+  await page.locator(".walletMenu .walletToggle").click();
   await expect(page.locator("#wallet-connections")).toBeVisible();
 });
 

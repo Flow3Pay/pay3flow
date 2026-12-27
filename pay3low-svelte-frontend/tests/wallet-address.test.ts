@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isTonAddress, isValidWalletAddress, paymentUsesWalletConnect } from "../src/lib/wallet-address.ts";
+import { canonicalTonAddress, isTonAddress, isValidWalletAddress, paymentUsesWalletConnect } from "../src/lib/wallet-address.ts";
 
 test("OTC receiving addresses are validated per network", () => {
   const valid: Array<[string, string]> = [
@@ -34,6 +34,8 @@ test("OTC receiving addresses are validated per network", () => {
 });
 
 test("TON accepts both the raw and the user-friendly form with a valid checksum", () => {
+  assert.equal(canonicalTonAddress("UQC4PWxCucg-jsDID6jHrvaEFQL0CY9N3Nq4jpLSBXanotqc"), "0:b83d6c42b9c83e8ec0c80fa8c7aef6841502f4098f4ddcdab88e92d20576a7a2");
+  assert.equal(canonicalTonAddress(`0:${"A".repeat(64)}`), `0:${"a".repeat(64)}`);
   assert.equal(isTonAddress(`-1:${"b".repeat(64)}`), true);
   assert.equal(isTonAddress(`-1:${"b".repeat(63)}`), false);
   assert.equal(isTonAddress(`2:${"b".repeat(64)}`), false);

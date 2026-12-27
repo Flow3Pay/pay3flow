@@ -2,7 +2,6 @@ import { get, writable } from "svelte/store";
 import type { Session } from "$lib/otc/service";
 import type { ConnectedWallet } from "$lib/wallet-execution";
 
-export type WalletChain = "ethereum" | "everscale";
 // Scanned addresses are payout preferences only. They never enter the signing wallet store.
 export const qrAddresses = writable<Record<string, string>>({});
 export type OtcWalletDialog = {
@@ -11,7 +10,7 @@ export type OtcWalletDialog = {
   guest?: boolean;
   guestDepositPending?: boolean;
   enabled: boolean;
-  chains: WalletChain[];
+  chains: string[];
   proofChains: string[];
   custodyChains: string[];
   bound: string[];
@@ -23,7 +22,7 @@ export type OtcWalletDialog = {
   quoteReady: boolean;
   quoteStatus: string;
   onClose: () => void;
-  onConnect: (chain: WalletChain, connectorId?: string) => Promise<void>;
+  onConnect: (chain: string, connectorId?: string) => Promise<void>;
   onVerify: (network: string, connectorId?: string) => Promise<void>;
   onDisconnect: () => Promise<void>;
   onRequest: () => void;
