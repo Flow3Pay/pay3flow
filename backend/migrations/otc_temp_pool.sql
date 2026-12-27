@@ -9,6 +9,7 @@ ALTER TABLE otc_temp_wallets
  ADD COLUMN IF NOT EXISTS pool_signed BYTEA,
  ADD COLUMN IF NOT EXISTS pool_treasury TEXT,
  ADD COLUMN IF NOT EXISTS pool_error TEXT,
+ ADD COLUMN IF NOT EXISTS pool_failures SMALLINT NOT NULL DEFAULT 0,
  ADD COLUMN IF NOT EXISTS pool_polled_at TIMESTAMPTZ;
 CREATE INDEX IF NOT EXISTS otc_temp_pool_work ON otc_temp_wallets(chain,pool_state,pool_polled_at)
  WHERE pool_state IS NOT NULL AND pool_state <> 'closed';
@@ -25,3 +26,27 @@ UPDATE otc_temp_wallets w SET pool_state='preparing'
  AND trade_id IS NULL AND funding_id IS NULL AND role IN ('usd','usd_in')
  AND NOT EXISTS (SELECT 1 FROM otc_p2p_attempts a WHERE a.temp_wallet_id=w.id)
  AND NOT EXISTS (SELECT 1 FROM otc_temp_settlements s WHERE s.wallet_id=w.id);
+
+-- Older settlements detached the key but left no fee ledger on the wallet.
+-- Recover only a single, unambiguous denomination and recheck it on chain.
+WITH history AS (
+ SELECT s.wallet_id,
+   COALESCE(t.body->'temp_wallet'->>'token',t.body->>'stablecoin_contract',t.body->>'usdt_contract') AS token,
+   t.body->'fee_policy'->>'gross_units' AS gross,
+   COALESCE(s.source_units,t.body->'fee_policy'->>'net_units') AS spent,
+   s.state='settled' AND s.fee_reference IS NULL AND s.reserve_units IS NULL AS retained
+ FROM otc_temp_wallets w JOIN otc_temp_settlements s ON s.wallet_id=w.id
+ JOIN otc_p2p_trades t ON t.id=s.trade_id
+ WHERE w.pool_state IS NULL AND w.status='active' AND NOT w.raw
+   AND w.trade_id IS NULL AND w.funding_id IS NULL AND w.role IN ('usd','usd_in')
+), totals AS (
+ SELECT wallet_id,min(token) AS token,
+   sum(CASE WHEN gross ~ '^[0-9]{1,38}$' AND spent ~ '^[0-9]{1,38}$'
+       THEN gross::numeric-spent::numeric END) AS dust
+ FROM history GROUP BY wallet_id
+ HAVING count(DISTINCT token)=1 AND bool_and(retained AND token IS NOT NULL
+   AND COALESCE(gross ~ '^[0-9]{1,38}$' AND spent ~ '^[0-9]{1,38}$',false))
+)
+UPDATE otc_temp_wallets w SET pool_state='preparing',pool_token=t.token,
+    pool_dust=t.dust::bigint,updated_at=now()
+ FROM totals t WHERE w.id=t.wallet_id AND t.dust BETWEEN 0 AND 999999;

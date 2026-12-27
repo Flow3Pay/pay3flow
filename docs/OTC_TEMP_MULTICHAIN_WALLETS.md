@@ -488,9 +488,8 @@ defined verification path before marking funded.
       cannot share a deposit address
 - [x] At $1 accumulated token balance, sweep the full remaining balance and
       derive a child address; the swept address is soft-deleted after gas recovery
-- [x] The withheld 3% is sent to the configured fee recipient; without one it is
-      marked `fee_retained` for ops
-- [x] `usd_out` is deleted when the USD leg terminates, and `ever` is deleted
+- [x] Accumulated fees are swept to the permanent treasury
+- [x] `usd_out` retires when the USD leg terminates, and `ever` is deleted
       once the EVER forward is included (§7 rule 4); the funded USD input row is
       recycled. A `stalled`/`failed` EVER forward leaves the row for ops
 

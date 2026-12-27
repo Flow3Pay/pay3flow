@@ -347,7 +347,8 @@ impl Service {
             .await?;
         let Some(wallet) = body["jetton_wallets"]
             .as_array()
-            .and_then(|wallets| wallets.first())
+            .ok_or_else(|| invalid("TON jetton wallets missing"))?
+            .first()
         else {
             return Ok(0);
         };
@@ -749,8 +750,8 @@ impl Service {
                 Ok(Some(body)) => {
                     let entry = body["balances"]
                         .as_array()
-                        .into_iter()
-                        .flatten()
+                        .ok_or_else(|| invalid("TON jetton balances missing"))?
+                        .iter()
                         .find(|balance| {
                             address(&balance["jetton"])
                                 .and_then(canonical_address)
@@ -760,23 +761,9 @@ impl Service {
                     let Some(entry) = entry else {
                         return Ok(0);
                     };
-                    if let Some(balance) = number(&entry["balance"]).ok() {
-                        return Ok(balance);
-                    }
-                    let Some(wallet) = address(&entry["wallet_address"]) else {
-                        return Ok(0);
-                    };
-                    match self
-                        .ton_get(endpoint, &format!("/v2/accounts/{wallet}"))
-                        .await
-                    {
-                        Ok(Some(account)) => {
-                            return number(&account["balance"])
-                                .map_err(|_| invalid("TON jetton wallet balance is malformed"))
-                        }
-                        Ok(None) => return Ok(0),
-                        Err(error) => last = Some(error),
-                    }
+                    // The account endpoint reports native TON, not jetton units.
+                    return number(&entry["balance"])
+                        .map_err(|_| invalid("TON jetton balance is malformed"));
                 }
                 Ok(None) => return Ok(0),
                 Err(error) => last = Some(error),

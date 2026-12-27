@@ -127,8 +127,16 @@ impl Service {
                     .await?
                 }
                 Some(chain) => {
-                    self.token_confirmed(chain, endpoints, reference, sender, Some(signed))
-                        .await?
+                    let first = self
+                        .token_confirmed(chain, &endpoints[..1], reference, sender, Some(signed))
+                        .await?;
+                    let second = self
+                        .token_confirmed(chain, &endpoints[1..2], reference, sender, Some(signed))
+                        .await?;
+                    if first != second {
+                        return Err(invalid("independent wallet transfer receipts disagree"));
+                    }
+                    first
                 }
                 None => {
                     self.evm_finalized_receipt(
@@ -152,7 +160,7 @@ impl Service {
                     "returning" => "closing",
                     _ => return Err(invalid("unexpected wallet transfer state")),
                 };
-                temp_pool::advance(db, job, retry, None).await?;
+                temp_pool::retry(db, job, retry).await?;
                 return Err(invalid(
                     "wallet transfer failed or expired before execution",
                 ));
@@ -196,8 +204,17 @@ impl Service {
         // the encrypted key for reconciliation outside the allocatable pool.
         if let Some(contract) = &job.token {
             let balance = if let Some(chain) = token {
-                self.token_custody_balance(chain, endpoints, &job.address, contract)
-                    .await?
+                let balance = self
+                    .token_custody_balance(chain, &endpoints[..1], &job.address, contract)
+                    .await?;
+                if balance
+                    != self
+                        .token_custody_balance(chain, &endpoints[1..2], &job.address, contract)
+                        .await?
+                {
+                    return Err(invalid("independent wallet token balances disagree"));
+                }
+                balance
             } else {
                 self.erc20_balance_of(
                     &self.temp_evm_net(&job.chain, contract)?,
@@ -212,6 +229,11 @@ impl Service {
                 job.dust as u128
             };
             if balance != expected {
+                // Allow for indexer lag before isolating this key. Otherwise
+                // one late payment could stall the entire chain's queue.
+                if job.overdue {
+                    temp_pool::advance(db, job, "blocked", None).await?;
+                }
                 return Err(invalid(
                     "unexpected token balance; reconcile late deposits before reuse or closure",
                 ));

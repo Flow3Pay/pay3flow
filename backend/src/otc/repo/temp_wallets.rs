@@ -16,7 +16,7 @@ const RECYCLE: &str =
     "UPDATE otc_temp_wallets SET trade_id=NULL,status='recycled',updated_at=now() WHERE id=$1";
 const RETURN_TO_POOL: &str = "WITH wallet AS (
  UPDATE otc_temp_wallets SET trade_id=NULL,funding_id=NULL,role='usd',pool_state='preparing',
- pool_token=CASE WHEN $4::bigint=0 THEN NULL ELSE $3 END,pool_dust=$4,
+ pool_token=$3,pool_dust=$4,
  pool_polled_at=NULL,updated_at=now()
  WHERE id=$1 AND trade_id=$2 AND status='active' AND EXISTS (
    SELECT 1 FROM otc_temp_settlements WHERE wallet_id=$1 AND trade_id=$2 AND state IN ('payout_confirmed','refund_submitted','refund_claim'))

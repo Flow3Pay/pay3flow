@@ -336,7 +336,10 @@ At 1,000,000 units or more, sweep the entire reconciled balance. Once
 confirmed, mark the row inactive (`recycled`), recover native funds and
 soft-delete it (`deleted`). Preserve the sealed key for late transfers.
 A replacement can derive the next index with a new salt and ciphertext.
-It must complete the same preparation before use.
+It must complete the same preparation before use. The migration recovers
+retained fees on detached wallets only when the settlement history identifies
+one token and accounts for the whole remainder. Check older active USD rows
+with no trade, funding or pool state manually before returning them to use.
 
 ```sql
 SELECT chain, pool_state, count(*) FROM otc_temp_wallets
@@ -351,7 +354,10 @@ Never use an old payment address to create a new order manually. Pending
 funding, deployment and return transactions live in `otc_temp_wallets`
 before a trade exists or after settlement. The worker replays the saved
 signature and stops rebroadcasting an ambiguous transfer after 30 minutes.
-Reconcile it on both readers before taking any manual action.
+Both readers must agree before the worker advances. A token mismatch that
+persists for 30 minutes or three conclusively failed sends isolate the key
+in `blocked`. Check the saved reference, reader results, original funding
+and trade history before taking any manual action.
 
 ## 6. `SECRETS_KEY` handling
 

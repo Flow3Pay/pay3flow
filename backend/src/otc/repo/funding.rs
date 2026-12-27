@@ -262,7 +262,8 @@ pub(crate) async fn refund(db: &(impl GenericClient + Sync), id: Uuid) -> Result
 pub(crate) async fn expire(db: &(impl GenericClient + Sync)) -> Result<()> {
     // Retire abandoned addresses only after a post-expiry observation. A
     // submitted reference or even a provisional sighting keeps its lease.
-    db.execute("WITH due AS (
+    db.execute(
+        "WITH due AS (
         SELECT a.id FROM otc_p2p_attempts a JOIN otc_offer_funding f ON a.funding_id=f.id
         JOIN otc_temp_wallets w ON w.id=a.temp_wallet_id AND w.funding_id=f.id
         WHERE a.trade_id IS NULL AND a.state='prepared' AND a.reference IS NULL
@@ -272,9 +273,16 @@ pub(crate) async fn expire(db: &(impl GenericClient + Sync)) -> Result<()> {
     ), expired AS (
         UPDATE otc_p2p_attempts SET state='failed',updated_at=now()
         WHERE id IN (SELECT id FROM due) RETURNING funding_id
-    ) UPDATE otc_temp_wallets SET status='recycled',pool_state='closing',pool_polled_at=NULL,updated_at=now()
+    ) UPDATE otc_temp_wallets SET
+          status=CASE WHEN pool_dust>0 THEN 'active' ELSE 'recycled' END,
+          pool_state=CASE WHEN pool_dust>0 THEN 'preparing' ELSE 'closing' END,
+          funding_id=CASE WHEN pool_dust=0 THEN funding_id END,
+          pool_polled_at=NULL,updated_at=now()
         WHERE funding_id IN (SELECT funding_id FROM expired) AND trade_id IS NULL
-          AND status='active' AND pool_state='leased'", &[]).await?;
+          AND status='active' AND pool_state='leased'",
+        &[],
+    )
+    .await?;
     for row in db.query("UPDATE otc_public_offers SET state='cancelled' WHERE id IN (
         SELECT o.id FROM otc_public_offers o JOIN otc_offer_funding f ON f.id=o.id
         WHERE o.state='open' AND o.expires_at<=now() ORDER BY o.expires_at LIMIT 50 FOR UPDATE OF o SKIP LOCKED)

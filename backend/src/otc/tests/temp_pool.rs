@@ -262,9 +262,14 @@ struct Sol {
     treasury: String,
     funded: bool,
     tokens: u64,
+    lagging: bool,
 }
 
-async fn sol_rpc(State(ledger): State<Arc<Mutex<Sol>>>, Json(body): Json<Value>) -> Json<Value> {
+async fn sol_rpc(
+    State(ledger): State<Arc<Mutex<Sol>>>,
+    Path(reader): Path<String>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
     let l = ledger.lock().unwrap();
     let result = match body["method"].as_str().unwrap() {
         "getMinimumBalanceForRentExemption" => json!(if body["params"][0] == 0 {
@@ -278,6 +283,7 @@ async fn sol_rpc(State(ledger): State<Arc<Mutex<Sol>>>, Json(body): Json<Value>)
         "getLatestBlockhash" => {
             json!({"value":{"blockhash":bs58::encode([1;32]).into_string(),"lastValidBlockHeight":100}})
         }
+        "getSignatureStatuses" if l.lagging && reader == "b" => json!({"value":[null]}),
         "getSignatureStatuses" => json!({"value":[{"confirmationStatus":"finalized","err":null}]}),
         "getTokenAccountsByOwner" => {
             json!({"value":[{"account":{"data":{"parsed":{"info":{"tokenAmount":{"amount":l.tokens.to_string()}}}}}}]})
@@ -338,6 +344,19 @@ async fn solana_uses_live_rent_accumulates_fees_and_closes_only_after_sweep() {
         4_010_000u64.to_le_bytes()
     );
     ledger.lock().unwrap().funded = true;
+    ledger.lock().unwrap().lagging = true;
+    service.temp_pool_tick().await.unwrap();
+    assert_eq!(
+        db.query_one(
+            "SELECT pool_state FROM otc_temp_wallets WHERE id=$1",
+            &[&wallet]
+        )
+        .await
+        .unwrap()
+        .get::<_, String>(0),
+        "funding"
+    );
+    ledger.lock().unwrap().lagging = false;
     service.temp_pool_tick().await.unwrap();
     service.temp_pool_tick().await.unwrap();
     let mint = bs58::encode([9; 32]).into_string();
@@ -389,6 +408,13 @@ async fn solana_uses_live_rent_accumulates_fees_and_closes_only_after_sweep() {
                 "{:?}",
                 row.get::<_, Option<String>>(2)
             );
+            // Simulate a detached pre-upgrade wallet. The migration recovers
+            // the fee from the ledger, then the worker checks it on-chain.
+            db.execute("UPDATE otc_temp_wallets SET pool_state=NULL,pool_dust=0,pool_token=NULL WHERE id=$1",&[&wallet]).await.unwrap();
+            db.batch_execute(include_str!("../../../migrations/otc_temp_pool.sql"))
+                .await
+                .unwrap();
+            service.temp_pool_tick().await.unwrap();
             continue;
         }
         assert_eq!(
@@ -612,8 +638,88 @@ async fn expiry_needs_a_final_poll_and_cannot_reopen_an_inactive_wallet() {
                 .unwrap();
             assert_eq!(replay["state"], "expired");
             assert_eq!(replay["attempt"]["state"], "failed");
+            // The fixture's eth_call returns three unexpected token units.
+            // Never withdraw native gas from this address or offer it again.
+            db.execute("UPDATE otc_temp_wallets SET updated_at=now()-interval '31 minutes' WHERE funding_id=$1",&[&id]).await.unwrap();
+            service.temp_pool_tick().await.unwrap();
+            assert_eq!(
+                db.query_one(lease, &[&id])
+                    .await
+                    .unwrap()
+                    .get::<_, String>(0),
+                "blocked"
+            );
         }
     }
     drop(db);
     cleanup(service, task).await;
+}
+
+#[tokio::test]
+async fn evm_return_keeps_enough_for_the_maximum_gas_fee() {
+    use crate::otc::{chain::EvmNet, temp_wallet::WalletMaterial};
+    use alloy::{consensus::TxEnvelope, eips::eip2718::Decodable2718, primitives::U256};
+    let service = super::rpc_test_service();
+    let (endpoints, rpc) = readers(Router::new().route(
+        "/:reader",
+        post(|Json(body): Json<Value>| async move {
+            let result = match body["method"].as_str().unwrap() {
+                "eth_chainId" | "eth_maxPriorityFeePerGas" | "eth_getTransactionCount" => {
+                    json!("0x1")
+                }
+                "eth_getBlockByNumber" => json!({"baseFeePerGas":"0x2"}),
+                "eth_getBalance" => json!("0xf4240"),
+                "eth_estimateGas" => json!("0x5208"),
+                _ => unreachable!(),
+            };
+            Json(json!({"result":result,"id":1,"jsonrpc":"2.0"}))
+        }),
+    ))
+    .await;
+    let net = EvmNet {
+        chain_id: 1,
+        rpcs: endpoints.into(),
+        usdt: String::new(),
+    };
+    let material = WalletMaterial::from_seed(Chain::Ethereum, &[7; 32], 0, false).unwrap();
+    let treasury = material.derive_next().unwrap().address().unwrap();
+    let raw = service
+        .evm_sign_gas_return(&material, &net, &treasury)
+        .await
+        .unwrap()
+        .unwrap();
+    let envelope = TxEnvelope::decode_2718(&mut raw.as_slice()).unwrap();
+    let tx = envelope.as_eip1559().unwrap().tx();
+    assert_eq!(tx.value, U256::from(1_000_000u64 - 21_000 * 5));
+    assert_eq!(tx.max_fee_per_gas, 5);
+    assert_eq!(
+        tx.to.to().unwrap().to_string().to_ascii_lowercase(),
+        treasury
+    );
+    rpc.abort();
+}
+
+#[tokio::test]
+async fn jetton_balance_cannot_fall_back_to_native_ton() {
+    let service = super::rpc_test_service();
+    let master = format!("0:{}", "a".repeat(64));
+    let response =
+        json!({"balances":[{"jetton":{"address":master},"wallet_address":{"address":"wallet"}}]});
+    let (endpoints, rpc) = readers(
+        Router::new()
+            .route(
+                "/:reader/v2/accounts/:owner/jettons",
+                get(move || async move { Json(response) }),
+            )
+            .route(
+                "/:reader/v2/accounts/:owner",
+                get(|| async { Json(json!({"balance":"1234567"})) }),
+            ),
+    )
+    .await;
+    assert!(service
+        .ton_token_balance(&endpoints, "owner", &master)
+        .await
+        .is_err());
+    rpc.abort();
 }

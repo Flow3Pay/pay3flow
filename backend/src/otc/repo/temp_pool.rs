@@ -84,7 +84,10 @@ pub(crate) async fn advance(
         None => (None, None, None),
     };
     if db.execute("UPDATE otc_temp_wallets SET pool_state=$3,pool_treasury=$4,pool_reference=$5,pool_signed=$6,
-        status=CASE WHEN $3='closed' THEN 'deleted' ELSE status END,pool_error=NULL,updated_at=now()
+        status=CASE WHEN $3='closed' THEN 'deleted' WHEN $3='blocked' THEN 'recycled' ELSE status END,
+        pool_token=CASE WHEN $3='ready' AND pool_dust=0 THEN NULL ELSE pool_token END,
+        pool_failures=CASE WHEN $3 IN ('ready','funded') THEN 0 ELSE pool_failures END,
+        pool_error=NULL,updated_at=now()
         WHERE id=$1 AND pool_state=$2 AND pool_reference IS NOT DISTINCT FROM $7
           AND (status='recycled' OR (status='active' AND trade_id IS NULL AND funding_id IS NULL))",
         &[&job.id,&job.state,&state,&treasury,&reference,&signed,&job.reference]).await? != 1 {
@@ -94,13 +97,38 @@ pub(crate) async fn advance(
     Ok(())
 }
 
+/// Re-sign only after both readers rule out execution. Retain the final
+/// failed envelope for inspection and bound failed fee spending per key.
+pub(crate) async fn retry(db: &(impl GenericClient + Sync), job: &Job, state: &str) -> Result<()> {
+    if db
+        .execute(
+            "UPDATE otc_temp_wallets SET pool_failures=pool_failures+1,
+        pool_state=CASE WHEN pool_failures>=2 THEN 'blocked' ELSE $3 END,
+        status=CASE WHEN pool_failures>=2 THEN 'recycled' ELSE status END,
+        pool_reference=CASE WHEN pool_failures>=2 THEN pool_reference END,
+        pool_signed=CASE WHEN pool_failures>=2 THEN pool_signed END,
+        updated_at=now()
+        WHERE id=$1 AND pool_state=$2 AND pool_reference=$4",
+            &[&job.id, &job.state, &state, &job.reference],
+        )
+        .await?
+        != 1
+    {
+        return Err(invalid("temporary wallet queue assignment changed"));
+    }
+    Ok(())
+}
+
 pub(crate) async fn close(
     db: &(impl GenericClient + Sync),
     trade: &Uuid,
     role: &str,
 ) -> Result<()> {
-    db.execute("UPDATE otc_temp_wallets SET status='recycled',pool_state='closing',pool_polled_at=NULL,updated_at=now()
-        WHERE trade_id=$1 AND role=$2 AND status='active' AND role IN ('usd','usd_in','usd_out')",
+    db.execute("UPDATE otc_temp_wallets w SET status='recycled',pool_state='closing',pool_polled_at=NULL,updated_at=now(),
+        pool_token=COALESCE(w.pool_token, CASE WHEN w.role<>'usd_out' THEN t.body->'temp_wallet'->>'token' END,
+            t.body->>'stablecoin_contract',t.body->>'usdt_contract')
+        FROM otc_p2p_trades t WHERE t.id=$1 AND w.trade_id=t.id AND w.role=$2 AND w.status='active'
+          AND w.role IN ('usd','usd_in','usd_out')",
         &[trade,&role]).await?;
     Ok(())
 }
