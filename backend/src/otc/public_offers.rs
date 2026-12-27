@@ -70,6 +70,10 @@ fn legacy_sell_direction() -> Direction {
 }
 impl PublicOfferDraft {
     fn terms(&self, cfg: &super::config::Config) -> Result<Value> {
+        self.validated_terms(cfg, false)
+    }
+
+    fn validated_terms(&self, cfg: &super::config::Config, pending: bool) -> Result<Value> {
         if !cfg.p2p_offers_mainnet() {
             return Err(invalid(
                 "public offers support ERC-20 tokens on Ethereum mainnet only",
@@ -97,16 +101,21 @@ impl PublicOfferDraft {
         if !crate::route_execution::supports_otc_wallet_network(&network) {
             return Err(invalid("unsupported stablecoin receiving network"));
         }
-        let recipient = if network == "ethereum" {
-            wallet::address("ethereum", &self.usdt_address)?
+        let recipient = if pending && self.usdt_address.is_empty() {
+            String::new()
         } else {
-            self.usdt_address.trim().to_string()
+            let address = self.usdt_address.trim();
+            crate::route_execution::validate_otc_wallet_address(&network, address)
+                .map_err(|_| invalid("invalid stablecoin receiving address"))?;
+            if network == "ethereum" {
+                if address == format!("0x{}", "0".repeat(40)) {
+                    return Err(invalid("Ethereum wallet address must be nonzero"));
+                }
+                wallet::address("ethereum", address)?
+            } else {
+                address.to_string()
+            }
         };
-        crate::route_execution::validate_otc_wallet_address(&network, &self.usdt_address)
-            .map_err(|_| invalid("invalid stablecoin receiving address"))?;
-        if network == "ethereum" && self.usdt_address == format!("0x{}", "0".repeat(40)) {
-            return Err(invalid("Ethereum wallet address must be nonzero"));
-        }
         if network != "ethereum"
             && self
                 .stablecoin_asset_id
@@ -239,8 +248,16 @@ impl Service {
                 .collect(),
         ))
     }
-    pub(super) async fn offer_terms(&self, draft: &PublicOfferDraft) -> Result<Value> {
-        let mut terms = draft.terms(&self.cfg)?;
+    pub(super) async fn offer_terms(
+        &self,
+        draft: &PublicOfferDraft,
+        pending: bool,
+    ) -> Result<Value> {
+        let mut terms = if pending {
+            draft.validated_terms(&self.cfg, true)?
+        } else {
+            draft.terms(&self.cfg)?
+        };
         let receiving_network = terms["stablecoin_network"]
             .as_str()
             .ok_or_else(|| invalid("offer receiving network is malformed"))?
@@ -350,7 +367,7 @@ impl Service {
         if !self.public_offers_available() {
             return Err(Error::Disabled);
         }
-        let terms = self.offer_terms(&draft).await?;
+        let terms = self.offer_terms(&draft, false).await?;
         let seller = self.wallet(actor, "everscale").await?;
         let mut client = self.pool.get().await?;
         let tx = client.transaction().await?;

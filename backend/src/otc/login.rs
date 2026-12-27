@@ -270,12 +270,34 @@ impl Service {
         Ok(())
     }
 
+    pub(crate) async fn guest_session(&self) -> Result<Value> {
+        if !self.cfg.temp_wallets || !self.p2p_available() {
+            return Err(Error::Disabled);
+        }
+        let id = Uuid::new_v4();
+        // The actor identifier can be visible to a peer. It is independent
+        // of the session secret and never derived from a submitted address.
+        let actor = format!("guest:{}", Uuid::new_v4());
+        let token = self.jwt.sign(&format!("otc:{id}"))?;
+        let expires = Utc::now() + Duration::days(7);
+        let db = self.pool.get().await?;
+        repo::login::insert_session(&db, &id, &actor, "", &expires, None, None).await?;
+        drop(db);
+        self.session_info(&token).await
+    }
+
     pub(crate) async fn session_info(&self, token: &str) -> Result<Value> {
-        let (id, actor) = self.session(token).await?;
+        let (id, actor) = self.order_session(token).await?;
         let client = self.pool.get().await?;
         let (expires_at, login_chain, login_address) = repo::login::session_info(&client, &id)
             .await?
             .ok_or(Error::Unauthorized)?;
+        if actor.starts_with("guest:") {
+            return Ok(
+                json!({"token":token,"actor":actor,"guest":true,"desk":false,
+                "expires_at":expires_at,"signing_wallet":null,"wallets":[]}),
+            );
+        }
         let avatars = repo::avatar::actor_avatars(&client, &actor).await?;
         let verified =
             repo::login::verified_wallets(&client, &actor, super::repo::WALLET_VERIFICATION_DAYS)

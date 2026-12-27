@@ -31,6 +31,90 @@ second confirmation panel. After the wallet request, the tracker shows
 settlement progress and the deposit amount. Expand **Deposit details** to
 see fees and the temporary address. Reloading never starts a transfer.
 
+### Deposits and payouts by QR
+
+When `qr_funding` is true, **Create order** also works without a wallet login.
+The browser sends from a connected paying wallet as usual. Otherwise it shows
+the exact amount including fees or reserve, the network and a QR code containing
+only the single-use address. **Copy** copies the whole address. Use your own
+wallet for a single transfer. Refunds return to the observed sender, which can
+be a pooled address for withdrawals from custodial exchanges. Send EVER with
+bounce disabled. External payments have no WalletConnect supplement.
+
+| Connected wallets | Sell EVER | Buy EVER |
+| --- | --- | --- |
+| Neither | Deposit QR, then stablecoin address | Deposit QR, then EVER address |
+| EVER | Wallet transfer, then stablecoin address | Stablecoin deposit QR |
+| Stablecoin | EVER deposit QR | Wallet transfer, then EVER address |
+| Both | Wallet transfer | Wallet transfer |
+
+The payout prompt shows a QR code above the empty address field. Scan it
+with a phone, supply a public address for the indicated network and tap
+**Share address**. The original tab fills the field automatically. You can
+also point the browser camera at the wallet’s address QR, paste a QR image
+or type the address. The scanner starts automatically for an empty field.
+Images and video stay on the device. A valid address replaces the phone link
+with an address QR bearing the token and network icons. Check the full
+address before confirming, especially if other people could see the link.
+
+Choose a network in the OTC wallet menu, then select **QR code** from the
+connection methods alongside WalletConnect when available. The connection
+screen shows a QR with the network icon and has no address field. Scan it
+in a phone browser with a compatible wallet. Opening the link immediately
+opens the wallet connection request on the phone. Select a provider if
+prompted. A wallet with existing permissions still requires a choice so
+opening a link alone cannot disclose its address. A successful connection
+sends the public address automatically. Canceling sends nothing.
+The original page checks the address with FlowAML,
+displays it in the wallet menu and prefills the next payout prompt without
+opening the camera. Use the disconnect icon to forget the address. A locally
+connected wallet takes precedence. Signing stays on the phone. Sharing an
+address grants no signing or account privileges to the original page.
+
+The two devices use `POST /api/otc/wallet/qr` without an account token.
+The `start` action takes a funding `network` and returns separate random
+`reader` and `writer` keys. Only the writer goes into the phone link, in the URL
+fragment. The phone posts `send` with `writer`, `network` and `address`. Repeating
+the same address is safe. Substituting another address or network is rejected.
+The original tab posts `read` with `reader` and receives a nullable `address`.
+Polling stops on local entry, receipt, expiry or closing the form. Both keys
+expire after five minutes. Expired rows are discarded on the next start.
+No order or account ID is stored with a suggestion. Only the usual authenticated
+confirmation can bind it to an order.
+
+The local wallet icons are from [Meteor](https://meteorwallet.app/logo512.png)
+and [Tonkeeper](https://cdn.prod.website-files.com/614c99cf4f23700c8aa3752a/67894a5b18626943c462eaef_Tonkeeper.png).
+
+1. If there is no session, `POST /api/otc/session/guest` returns a new bearer
+   token scoped to an independent random actor. Keep the tab open to manage
+   guest orders. The browser keeps the token in session storage. Reloading
+   restores the private order without sending funds again.
+2. Include `qr` alongside `offer` and `target_id` in the funding request.
+   Use `qr.deposit=true` for an external deposit and `false` for a wallet
+   payment with a missing destination. Set `qr.ever_address` and
+   `offer.usdt_address` to the corresponding known addresses or empty strings
+   for missing legs. A connected payer must be specified. An external transfer
+   always uses `payment_walletconnect=false`.
+3. For TON and NEAR, save the sender via
+   `POST /api/otc/offers/funding/{id}/address` with `network` and `address`
+   and submit the transaction reference to the attempt's `submit_path`.
+   For TON, copy the sending wallet’s 64-digit hexadecimal transaction hash
+   or incoming message hash. The observer checks the sender and transfer on
+   both readers. For NEAR, use the base58 transaction hash.
+   On Everscale, EVM and Solana, observers locate the transfer at the reserved
+   address and bind the sender only after validating chain evidence.
+4. If `destination_pending` is true, post the payout address to the same
+   address endpoint. Only the owner can fill a missing address. Retrying
+   the same value while pending is safe. Replacements are rejected.
+   Both addresses enter the existing advisory FlowAML checks. The public
+   order and its AML scores have the usual format.
+5. Confirming a transfer in the UI only advances the form. Chain finality
+   and a complete destination are required for publication and matching.
+   A confirmed deposit without a destination stays private and is refunded
+   on expiry.
+
+### Funding with verified wallets
+
 1. With an OTC session, send `POST /api/otc/offers/funding` with an
    `Idempotency-Key`. Put the offer fields described below in `offer` and
    supply `target_id` only for an explicitly selected order. A verified EVER

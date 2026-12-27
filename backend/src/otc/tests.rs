@@ -10,6 +10,8 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use uuid::Uuid;
 
+mod qr_observers;
+
 fn config() -> Config {
     Config { enabled:true, demo:true, origin:"https://app.example".into(), relay_origin:"https://relay.example".into(),matcher_actor:"https://relay.example/actors/matcher".into(),desk_actor:"https://relay.example/actors/desk".into(),desk_name:"Fixture desk".into(),ever_resource:"https://assets.example/native-ever-everscale-42".into(),usdt_resource:"https://assets.example/usdt-ethereum-1-dac17f958d2ee523a2206206994597c13d831ec7".into(),ever_wallet:format!("0:{}","a".repeat(64)),usdt_wallet:format!("0x{}","a".repeat(40)),ever_gas_reserve:"1".into(),eth_gas_reserve:"0.01".into(),min_usdt:"1".into(),max_usdt:"100000".into(),quote_seconds:120,payment_seconds:300,payout_seconds:600,staffed_utc_start:0,staffed_utc_end:24,support_owner:"support".into(),incident_owner:"engineer".into(),incident_backup:"backup".into(),refund_policy:"Return verified payment to the booked proved customer wallet after original payout is resolved.".into(),net_delivery_policy:"Verify exact balance increase; quoted receiving allowance covers recipient transaction cost.".into(),..Config::default() }
 }
@@ -3562,6 +3564,28 @@ async fn p2p_recovers_a_lost_wallet_reply_despite_an_rpc_outage_at_expiry() {
     cleanup(service, task).await;
 }
 
+#[tokio::test]
+#[ignore = "requires OTC_TEST_DATABASE_URL"]
+async fn guest_order_sessions_are_isolated_revocable_and_never_verify_wallets() {
+    let (mut service, task, _, _) = p2p_fixture().await;
+    Arc::make_mut(&mut service.cfg).temp_wallets = true;
+    let guest = service.guest_session().await.unwrap();
+    let token = guest["token"].as_str().unwrap();
+    assert_eq!(guest["wallets"], json!([]));
+    assert_eq!(guest["guest"], true);
+    assert_ne!(
+        guest["actor"],
+        service.guest_session().await.unwrap()["actor"]
+    );
+    let (id, actor) = service.order_session(token).await.unwrap();
+    assert_eq!(actor, guest["actor"]);
+    assert!(service.session(token).await.is_err());
+    let db = service.pool.get().await.unwrap();
+    super::repo::login::revoke_session(&db, &id).await.unwrap();
+    assert!(service.order_session(token).await.is_err());
+    task.abort();
+}
+
 fn funding_request(buy: bool, target_id: Option<Uuid>) -> super::funding::FundingRequest {
     let (direction, address) = if buy {
         (Direction::Buy, "d")
@@ -3569,6 +3593,7 @@ fn funding_request(buy: bool, target_id: Option<Uuid>) -> super::funding::Fundin
         (Direction::Sell, "b")
     };
     super::funding::FundingRequest {
+        qr: None,
         target_id,
         offer: draft(direction, &format!("0x{}", address.repeat(40))),
     }
@@ -3595,8 +3620,188 @@ fn deposit_proof(order: &Value) -> (Uuid, Uuid, Evidence) {
 
 async fn deposit(service: &Service, order: &Value) -> Uuid {
     let (attempt, id, proof) = deposit_proof(order);
-    service.credit_funding(attempt, id, &proof).await.unwrap();
+    service
+        .credit_funding(attempt, id, &proof, None)
+        .await
+        .unwrap();
     id
+}
+
+fn qr_request(buy: bool) -> super::funding::FundingRequest {
+    let mut request = funding_request(buy, None);
+    request.qr = Some(super::funding::QrFunding {
+        deposit: true,
+        ever_address: String::new(),
+    });
+    request.offer.usdt_address.clear();
+    request
+}
+
+#[tokio::test]
+#[ignore = "requires OTC_TEST_DATABASE_URL"]
+async fn qr_deposit_requires_finality_an_immutable_destination_and_both_aml_scores() {
+    use super::funding::FundingAddress;
+    let (mut service, task, owner, _) = p2p_fixture().await;
+    let cfg = Arc::make_mut(&mut service.cfg);
+    cfg.temp_wallets = true;
+    cfg.temp_gas_reserve = "0.000000000000000001".into();
+    let db = service.pool.get().await.unwrap();
+    let actor = "guest:external";
+    assert!(service
+        .fund_offer(actor, "legacy", funding_request(false, None))
+        .await
+        .is_err());
+    let sell = service
+        .fund_offer(actor, "sale", qr_request(false))
+        .await
+        .unwrap();
+    assert_eq!(sell["destination_pending"], true);
+    assert_eq!(sell["attempt"]["instructions"]["qr_deposit"], true);
+    let (attempt, id, mut proof) = deposit_proof(&sell);
+    let hash = "a".repeat(64);
+    assert!(service.p2p_submit(actor, attempt, &hash).await.is_err());
+    let ever = format!("0:{}", "a".repeat(64));
+    let stable = format!("0x{}", "e".repeat(40));
+    proof.leg.sender = ever.clone();
+    proof.leg.amount = "1".into();
+    assert!(service
+        .credit_funding(attempt, id, &proof, Some(&hash))
+        .await
+        .is_err());
+    assert_eq!(
+        service
+            .fund_offer(actor, "sale", qr_request(false))
+            .await
+            .unwrap(),
+        sell
+    );
+    proof.leg.amount = sell["attempt"]["instructions"]["leg"]["amount"]
+        .as_str()
+        .unwrap()
+        .into();
+    service
+        .credit_funding(attempt, id, &proof, Some(&hash))
+        .await
+        .unwrap();
+    assert_eq!(service.public_offers(None).await.unwrap(), json!([]));
+    let address = |network: &str, address: &str| FundingAddress {
+        network: network.into(),
+        address: address.into(),
+    };
+    for (account, network, value) in [
+        (&owner[..], "ethereum", &stable[..]),
+        (actor, "base", &stable),
+        (actor, "ethereum", &ever),
+        (actor, "everscale", &ever),
+        (
+            actor,
+            "ethereum",
+            "0x0000000000000000000000000000000000000000",
+        ),
+    ] {
+        assert!(service
+            .funding_address(account, id, address(network, value))
+            .await
+            .is_err());
+    }
+    let saved = service
+        .funding_address(actor, id, address("ethereum", &stable))
+        .await
+        .unwrap();
+    assert_eq!(saved["state"], "confirming");
+    assert_eq!(saved["destination_pending"], false);
+    assert_eq!(saved["attempt"]["instructions"]["leg"]["sender"], ever);
+    assert!(service
+        .funding_address(
+            actor,
+            id,
+            address("ethereum", &format!("0x{}", "c".repeat(40)))
+        )
+        .await
+        .is_err());
+    service
+        .credit_funding(attempt, id, &proof, None)
+        .await
+        .unwrap();
+    let book = service.public_offers(None).await.unwrap();
+    assert_eq!(book[0]["seller_ever"], ever);
+    assert_eq!(book[0]["terms"]["usdt_address"], stable);
+    assert!(book[0]["terms"].get("qr").is_none());
+    assert_eq!(book[0]["ever_aml_score"], 0);
+    assert_eq!(book[0]["stablecoin_aml_score"], 0);
+    assert_eq!(
+        db.query(
+            "SELECT * FROM otc_wallet_aml WHERE address IN ($1,$2)",
+            &[&stable, &ever]
+        )
+        .await
+        .unwrap()
+        .len(),
+        2
+    );
+    assert!(service.wallet(actor, "everscale").await.is_err());
+
+    let mut buy = qr_request(true);
+    buy.target_id = Some(id);
+    let buyer = "guest:buyer";
+    let order = service.fund_offer(buyer, "bid", buy).await.unwrap();
+    let (attempt, id, mut payment) = deposit_proof(&order);
+    let destination = format!("0:{}", "f".repeat(64));
+    service
+        .funding_address(buyer, id, address("everscale", &destination))
+        .await
+        .unwrap();
+    payment.leg.sender = format!("0x{}", "9".repeat(40));
+    service
+        .credit_funding(attempt, id, &payment, Some(&format!("0x{hash}")))
+        .await
+        .unwrap();
+    let trade: Value = db
+        .query_one(
+            "SELECT body FROM otc_p2p_trades WHERE mirror_offer_id=$1",
+            &[&id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(trade["ever_payee"], destination);
+    assert_eq!(trade["usdt_payee"], stable);
+    assert_eq!(trade["usdt_payer"], payment.leg.sender);
+    assert_eq!(trade["ever_payer"], ever);
+    task.abort();
+}
+
+#[tokio::test]
+#[ignore = "requires OTC_TEST_DATABASE_URL"]
+async fn qr_expiry_without_a_destination_refunds_the_observed_sender() {
+    let (mut service, task, _, _) = p2p_fixture().await;
+    Arc::make_mut(&mut service.cfg).temp_wallets = true;
+    let db = service.pool.get().await.unwrap();
+    let order = service
+        .fund_offer("guest:test", "expiry", qr_request(false))
+        .await
+        .unwrap();
+    let (attempt, id, mut proof) = deposit_proof(&order);
+    proof.leg.sender = format!("0:{}", "a".repeat(64));
+    db.execute(
+        "UPDATE otc_offer_funding SET expires_at=now() WHERE id=$1",
+        &[&id],
+    )
+    .await
+    .unwrap();
+    service
+        .credit_funding(attempt, id, &proof, Some(&"a".repeat(64)))
+        .await
+        .unwrap();
+    let refund: Value = db
+        .query_one("SELECT body FROM otc_p2p_trades WHERE offer_id=$1", &[&id])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(refund["ever_payee"], proof.leg.sender);
+    assert_eq!(refund["offer_refund"], "ever");
+    assert_eq!(service.public_offers(None).await.unwrap(), json!([]));
+    task.abort();
 }
 
 #[tokio::test]
@@ -3637,7 +3842,7 @@ async fn background_publication_and_selected_mirror_are_atomic() {
     assert_eq!(poll[0].1, first);
     proof.finalized = false;
     assert!(service
-        .credit_funding(attempt, first, &proof)
+        .credit_funding(attempt, first, &proof, None)
         .await
         .is_err());
     assert!(db
@@ -3859,20 +4064,39 @@ async fn background_expiry_returns_both_late_and_unmatched_deposits_once() {
 #[tokio::test]
 #[ignore = "requires OTC_TEST_DATABASE_URL"]
 async fn background_worker_finds_and_finalizes_ever_without_a_browser_reference() {
+    check_background_ever(false).await;
+}
+
+#[tokio::test]
+#[ignore = "requires OTC_TEST_DATABASE_URL"]
+async fn qr_worker_discovers_ever_sender_only_after_finality() {
+    check_background_ever(true).await;
+}
+
+async fn check_background_ever(external: bool) {
     use super::repo::funding;
     use axum::{routing::post, Json, Router};
     use std::sync::atomic::{AtomicBool, Ordering};
 
     let (mut service, task, owner, _) = p2p_fixture().await;
     Arc::make_mut(&mut service.cfg).temp_wallets = true;
+    let mut request = funding_request(false, None);
+    if external {
+        request.qr = qr_request(false).qr;
+    }
     let sale = service
-        .fund_offer(&owner, "offline", funding_request(false, None))
+        .fund_offer(&owner, "offline", request)
         .await
         .unwrap();
     let (_, id, proof) = deposit_proof(&sale);
     let finalized = Arc::new(AtomicBool::new(false));
     let observed = finalized.clone();
-    let leg = proof.leg;
+    let mut leg = proof.leg;
+    if external {
+        assert!(leg.sender.is_empty());
+        leg.sender = format!("0:{}", "7".repeat(64));
+    }
+    let sender = leg.sender.clone();
     let at = Utc::now().timestamp() + 2;
     let app = Router::new().route(
         "/:reader",
@@ -3901,7 +4125,12 @@ async fn background_worker_finds_and_finalizes_ever_without_a_browser_reference(
     let db = service.pool.get().await.unwrap();
     service.p2p_tick().await.unwrap();
     let seen = funding::view(&db, &owner, id).await.unwrap();
-    assert_eq!(seen["attempt"]["reference"], "3".repeat(64));
+    if external {
+        assert!(seen["attempt"]["reference"].is_null());
+        assert_eq!(seen["attempt"]["instructions"]["leg"]["sender"], "");
+    } else {
+        assert_eq!(seen["attempt"]["reference"], "3".repeat(64));
+    }
     assert_eq!(seen["state"], "confirming");
     assert!(db
         .query("SELECT id FROM otc_public_offers", &[])
@@ -3910,9 +4139,12 @@ async fn background_worker_finds_and_finalizes_ever_without_a_browser_reference(
         .is_empty());
     finalized.store(true, Ordering::SeqCst);
     service.p2p_tick().await.unwrap();
+    let published = funding::view(&db, &owner, id).await.unwrap();
+    assert_eq!(published["state"], "open");
+    assert_eq!(published["attempt"]["reference"], "3".repeat(64));
     assert_eq!(
-        funding::view(&db, &owner, id).await.unwrap()["state"],
-        "open"
+        published["attempt"]["instructions"]["leg"]["sender"],
+        sender
     );
     rpc.abort();
     drop(db);

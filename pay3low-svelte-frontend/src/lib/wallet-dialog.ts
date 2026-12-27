@@ -3,7 +3,10 @@ import type { Session } from "$lib/otc/service";
 import type { ConnectedWallet } from "$lib/wallet-execution";
 
 export type WalletChain = "ethereum" | "everscale";
+// Scanned addresses are payout preferences only. They never enter the signing wallet store.
+export const qrAddresses = writable<Record<string, string>>({});
 export type OtcWalletDialog = {
+  qrNetworks?: string[];
   session: Session | null;
   enabled: boolean;
   chains: WalletChain[];

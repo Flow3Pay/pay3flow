@@ -789,6 +789,10 @@ impl Service {
         repo::p2p::attempts_by_trades(&client, ids).await
     }
     pub(super) fn deal_leg(&self, body: &Value, kind: &str) -> Result<Leg> {
+        self.funding_leg(body, kind, false)
+    }
+
+    pub(super) fn funding_leg(&self, body: &Value, kind: &str, external: bool) -> Result<Leg> {
         let text = |key: &str| body[key].as_str().unwrap_or_default().to_string();
         let (chain, amount, sender, recipient) = match kind {
             "payment" => {
@@ -824,7 +828,7 @@ impl Service {
             ),
             _ => return Err(invalid("invalid transfer kind")),
         };
-        if sender.is_empty() || recipient.is_empty() || sender == recipient {
+        if (!external && sender.is_empty()) || recipient.is_empty() || sender == recipient {
             return Err(invalid("deal legs require distinct wallets"));
         }
         let transfer_amount = if chain == "everscale" {
@@ -1368,7 +1372,14 @@ impl Service {
                 {
                     return Err(invalid("wrong EVM network"));
                 }
-                let nonce = format!("0x{:x}", self.evm_pending_nonce(net, &leg.sender).await?);
+                let nonce = if leg.sender.is_empty() {
+                    None
+                } else {
+                    Some(format!(
+                        "0x{:x}",
+                        self.evm_pending_nonce(net, &leg.sender).await?
+                    ))
+                };
                 let data = super::chain::ethereum::transfer_data(leg)?;
                 json!({"family":"evm","chain_id":net.chain_id,"from":leg.sender,"to":net.usdt,"data":data,"value":"0x0","nonce":nonce})
             }
@@ -2017,6 +2028,9 @@ impl Service {
         if actor != owner && actor != taker {
             return Err(Error::NotFound);
         }
+        if instructions["qr_deposit"] == true && instructions["leg"]["sender"] == "" {
+            return Err(invalid("awaiting deposit sender"));
+        }
         if let Some(previous) = existing.as_ref().filter(|saved| *saved != reference) {
             // One transfer can carry two hashes: the wallet reports the
             // transaction it sent, while the watcher may already have adopted the
@@ -2164,7 +2178,7 @@ impl Service {
         client: &deadpool_postgres::Client,
         (attempt, id, kind, chain, instructions, mut reference): repo::p2p::PollAttempt,
     ) -> Result<()> {
-        let leg: Leg = serde_json::from_value(instructions["leg"].clone())?;
+        let mut leg: Leg = serde_json::from_value(instructions["leg"].clone())?;
         if chain == "near-intents" {
             let provider = self.near_intents.as_ref().ok_or(Error::RouteUnavailable)?;
             let deposit_address = instructions["deposit_address"]
@@ -2303,8 +2317,14 @@ impl Service {
             } else {
                 None
             };
-            if let Some(found) = located {
-                repo::p2p::set_attempt_reference(client, &attempt, &found).await?;
+            if let Some((found, sender)) = located {
+                if instructions["qr_deposit"] == true && leg.sender.is_empty() {
+                    // Discovery is a hint. Only a successful independent receipt
+                    // check can persist the actual sender and refund address.
+                    leg.sender = sender;
+                } else {
+                    repo::p2p::set_attempt_reference(client, &attempt, &found).await?;
+                }
                 reference = Some(found);
             }
         }
@@ -2361,7 +2381,9 @@ impl Service {
         match result {
             Ok(Some(evidence)) if evidence.finalized && evidence.successful => {
                 if instructions.get("funding_id").is_some() {
-                    return self.credit_funding(attempt, id, &evidence).await;
+                    return self
+                        .credit_funding(attempt, id, &evidence, Some(&reference))
+                        .await;
                 }
                 self.credit_p2p(attempt, id, &kind, &evidence).await?;
             }

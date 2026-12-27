@@ -288,6 +288,7 @@ test("TON shows the injected Trust Wallet bridge alongside TON Connect", async (
   const picker = page.locator("#wallet-connections");
   await expect(picker.getByRole("button", { name: "Connect with Trust Wallet" })).toBeVisible();
   await expect(picker.getByRole("button", { name: "Connect with TON Connect" })).toBeVisible();
+  await expect(picker.getByRole("button", { name: "Connect with Tonkeeper" }).locator("img")).toHaveAttribute("src", "/icons/wallets/tonkeeper.png");
   await page.screenshot({ path: testInfo.outputPath("ton-choices.png") });
 });
 
@@ -360,6 +361,7 @@ test("TON prompt takes focus above the picker and returns on cancel", async ({ p
   }));
   await setup(page, "missing");
   await page.getByRole("button", { name: "Connect TON wallet", exact: true }).click();
+  await page.getByRole("button", { name: "Connect with TON Connect" }).click();
   const cancel = page.getByRole("button", { name: "Cancel TON connection" });
   await expect(cancel).toBeFocused();
   await expect(page.locator(".walletBackdrop")).toBeHidden();

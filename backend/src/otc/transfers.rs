@@ -409,7 +409,8 @@ impl Service {
                         .await?
                 } else {
                     self.locate_everscale(&leg, &instructions).await?
-                };
+                }
+                .map(|(reference, _)| reference);
                 if let Some(reference) = &reference {
                     repo::transfers::locate_reference(&client, &attempt, reference).await?;
                 }

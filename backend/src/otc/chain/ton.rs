@@ -676,16 +676,16 @@ impl Service {
         &self,
         endpoint: &str,
         owner: &str,
+        hash: Option<&str>,
     ) -> Result<Vec<Value>> {
-        let body: Value = self
+        let mut request = self
             .http
             .get(format!("{}/api/v3/transactions", Self::ton_base(endpoint)))
-            .query(&[("account", owner), ("limit", "32")])
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
+            .query(&[("account", owner), ("limit", "32")]);
+        if let Some(hash) = hash {
+            request = request.query(&[("hash", hash)]);
+        }
+        let body: Value = request.send().await?.error_for_status()?.json().await?;
         Ok(body["transactions"].as_array().cloned().unwrap_or_default())
     }
 
@@ -739,6 +739,25 @@ impl Service {
                 return Ok(Some(transaction));
             }
         }
+        // A QR payer can copy the wallet transaction ID from an explorer.
+        // It differs from the incoming message ID returned by a connector.
+        // Stored BOCs must still match their signed message or body.
+        if boc.is_none() {
+            let hash = reference.strip_prefix("0x").unwrap_or(reference);
+            let by_hash = if center {
+                self.toncenter_account_transactions(endpoint, owner, Some(hash))
+                    .await
+                    .map(|rows| rows.into_iter().next())
+            } else {
+                self.ton_get(endpoint, &format!("/v2/blockchain/transactions/{hash}"))
+                    .await
+            };
+            if let Ok(Some(tx)) = by_hash {
+                if matches_owner(&tx) && ton_hash_matches(&tx["hash"], hash) {
+                    return Ok(Some(tx));
+                }
+            }
+        }
         if let Some(body_hash) = body_hash.as_deref().filter(|_| center) {
             if let Ok(transactions) = self
                 .toncenter_transactions_by_message(endpoint, "body_hash", body_hash)
@@ -750,7 +769,8 @@ impl Service {
             }
         }
         let history = if center {
-            self.toncenter_account_transactions(endpoint, owner).await?
+            self.toncenter_account_transactions(endpoint, owner, None)
+                .await?
         } else {
             self.tonapi_account_transactions(endpoint, owner).await?
         };

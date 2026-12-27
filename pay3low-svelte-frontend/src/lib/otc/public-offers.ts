@@ -37,6 +37,7 @@ export const offerOwner = (offer: PublicOffer): string => offer.owner_ever || of
 
 
 export interface OfferFunding {
+  destination_pending?: boolean;
   id: string;
   terms: PublicOffer["terms"];
   state: string;
@@ -47,6 +48,7 @@ export interface OfferFunding {
 }
 
 export interface SaleTicketState {
+  qrFunding?: boolean;
   background: boolean;
   mirrorId: string;
   clearMirror: () => void;

@@ -23,6 +23,8 @@ pub(crate) async fn by_key(
 pub(crate) async fn view(db: &(impl GenericClient + Sync), actor: &str, id: Uuid) -> Result<Value> {
     let row = db.query_opt("SELECT jsonb_build_object(
         'id',f.id,'terms',f.terms,'target_id',f.target_id,'expires_at',f.expires_at,
+        'destination_pending',CASE WHEN f.terms->>'direction'='buy' THEN f.owner_ever=''
+            ELSE f.terms->>'usdt_address'='' END,
         'state',CASE WHEN s.state='refunded' OR (o.state='cancelled' AND s.ever_state='paid') THEN 'refunded'
                      WHEN o.state='cancelled' THEN 'refunding' WHEN o.id IS NOT NULL THEN o.state
                      WHEN f.expires_at<=now() AND a.state='prepared' THEN 'expired' ELSE a.state END,
@@ -64,6 +66,62 @@ impl Funding {
     ) -> Result<()> {
         db.execute("INSERT INTO otc_offer_funding(id,actor,owner_ever,idempotency_key,request,terms,route,target_id)
           VALUES($1,$2,$3,$4,$5,$6,$7,$8)", &[&self.id,&self.actor,&self.ever,&key,request,&self.terms,&self.route,&self.target]).await?;
+        Ok(())
+    }
+
+    /// Callers hold the attempt lock. Keep the private funding record,
+    /// eventual public terms and worker refund route in sync.
+    pub(crate) async fn save_address(
+        &mut self,
+        db: &(impl GenericClient + Sync),
+        attempt: Uuid,
+        instructions: &mut Value,
+        network: &str,
+        address: &str,
+    ) -> Result<()> {
+        let ever = network == "everscale";
+        let buy = self.terms["direction"] == "buy";
+        let sender = ever != buy;
+        let previous = if ever {
+            self.ever.as_str()
+        } else {
+            self.terms["usdt_address"].as_str().unwrap_or_default()
+        };
+        if !previous.is_empty() {
+            return if previous == address {
+                Ok(())
+            } else {
+                Err(invalid("order address is immutable"))
+            };
+        }
+        if sender {
+            if instructions["leg"]["recipient"] == address {
+                return Err(invalid("deposit cannot be its own refund address"));
+            }
+            instructions["leg"]["sender"] = json!(address);
+            instructions["call"][if ever { "sender" } else { "from" }] = json!(address);
+        }
+        if ever {
+            self.ever = address.into();
+            self.route[if buy { "ever_payee" } else { "ever_payer" }] = json!(address);
+        } else {
+            self.terms["usdt_address"] = json!(address);
+            self.route["usdt_address"] = json!(address);
+            if buy {
+                self.route["usdt_payer"] = json!(address);
+            }
+        }
+        db.execute(
+            "UPDATE otc_offer_funding SET owner_ever=$2,terms=$3,route=$4 WHERE id=$1",
+            &[&self.id, &self.ever, &self.terms, &self.route],
+        )
+        .await?;
+        db.execute(
+            "UPDATE otc_p2p_attempts SET instructions=$2,last_polled_at=NULL WHERE id=$1",
+            &[&attempt, &*instructions],
+        )
+        .await?;
+        super::aml::scores(db, [(network.to_owned(), address.to_owned())], !sender).await?;
         Ok(())
     }
 
@@ -117,6 +175,27 @@ impl Funding {
     }
 }
 
+pub(crate) async fn lock_order(
+    db: &(impl GenericClient + Sync),
+    actor: &str,
+    id: Uuid,
+) -> Result<(Funding, Uuid, Value)> {
+    let row = db
+        .query_opt(
+            "SELECT f.*,a.id AS attempt,a.instructions
+        FROM otc_offer_funding f JOIN otc_p2p_attempts a ON a.funding_id=f.id
+        WHERE f.actor=$1 AND f.id=$2 AND f.request ? 'qr' AND a.trade_id IS NULL
+          AND a.state IN ('prepared','submitted','confirming')
+        FOR UPDATE OF a,f",
+            &[&actor, &id],
+        )
+        .await?
+        .ok_or(crate::otc::Error::NotFound)?;
+    let attempt = row.get("attempt");
+    let instructions = row.get("instructions");
+    Ok((Funding::from_row(row), attempt, instructions))
+}
+
 pub(crate) async fn lock_deposit(
     db: &(impl GenericClient + Sync),
     id: Uuid,
@@ -125,7 +204,7 @@ pub(crate) async fn lock_deposit(
     let row=db.query_opt("SELECT f.*,a.instructions,f.expires_at<=clock_timestamp() AS expired
         FROM otc_offer_funding f JOIN otc_p2p_attempts a ON a.funding_id=f.id
         WHERE f.id=$1 AND a.id=$2 AND a.trade_id IS NULL AND a.state IN ('prepared','submitted','confirming')
-        FOR UPDATE OF a", &[&id,&attempt]).await?;
+        FOR UPDATE OF a,f", &[&id,&attempt]).await?;
     Ok(row.map(|r| {
         let instructions = r.get("instructions");
         let expired = r.get("expired");

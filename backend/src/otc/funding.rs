@@ -11,7 +11,7 @@ use super::{
 };
 use chrono::Utc;
 use deadpool_postgres::GenericClient;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -19,6 +19,31 @@ use uuid::Uuid;
 pub(crate) struct FundingRequest {
     pub target_id: Option<Uuid>,
     pub offer: PublicOfferDraft,
+    pub qr: Option<QrFunding>,
+}
+
+/// These addresses are instructions for a single order, never proof of ownership.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct QrFunding {
+    pub deposit: bool,
+    #[serde(default)]
+    pub ever_address: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FundingAddress {
+    pub network: String,
+    pub address: String,
+}
+
+pub(super) fn order_address(network: &str, value: &str) -> Result<String> {
+    let (_, address) = super::aml::key(network, value)?;
+    if address == format!("0:{}", "0".repeat(64)) || address == format!("0x{}", "0".repeat(40)) {
+        return Err(invalid("zero wallet address"));
+    }
+    Ok(address)
 }
 
 impl Service {
@@ -69,7 +94,10 @@ impl Service {
         let mut client = self.pool.get().await?;
         let tx = client.transaction().await?;
         repo::public_offers::lock_account(&tx, &format!("otc-offers:{actor}")).await?;
-        let request = json!({"offer":input.offer,"target_id":input.target_id});
+        let mut request = json!({"offer":input.offer,"target_id":input.target_id});
+        if let Some(qr) = &input.qr {
+            request["qr"] = json!(qr);
+        }
         if let Some((id, saved)) = repo::funding::by_key(&tx, actor, key).await? {
             if saved != request {
                 return Err(Error::Conflict(
@@ -84,8 +112,17 @@ impl Service {
         {
             return Err(Error::Conflict("publication key is already in use".into()));
         }
-        let ever = repo::verified_wallet(&tx, actor, "everscale").await?;
-        let mut terms = self.offer_terms(&input.offer).await?;
+        let qr = input.qr.as_ref();
+        let external = qr.is_some_and(|q| q.deposit);
+        if external && input.offer.payment_walletconnect {
+            return Err(invalid("external deposits cannot use WalletConnect"));
+        }
+        let ever = match qr {
+            Some(q) if q.ever_address.is_empty() => String::new(),
+            Some(q) => order_address("everscale", &q.ever_address)?,
+            None => repo::verified_wallet(&tx, actor, "everscale").await?,
+        };
+        let mut terms = self.offer_terms(&input.offer, qr.is_some()).await?;
         terms["background"] = json!(true);
         let network = terms["stablecoin_network"]
             .as_str()
@@ -95,7 +132,24 @@ impl Service {
             return Err(Error::RouteUnavailable);
         }
         let buy = terms["direction"] == "buy";
-        if buy
+        if qr.is_some() {
+            let stable = input.offer.usdt_address.as_str();
+            let sender = if buy { stable } else { &ever };
+            if !external && sender.is_empty() {
+                return Err(invalid("missing connected sender"));
+            }
+            let mut wallets = Vec::new();
+            for (network, address) in [("everscale", ever.as_str()), (network.as_str(), stable)] {
+                if !address.is_empty() {
+                    let address = order_address(network, address)?;
+                    if network != "everscale" {
+                        terms["usdt_address"] = json!(address);
+                    }
+                    wallets.push((network.to_owned(), address));
+                }
+            }
+            repo::aml::scores(&tx, wallets, true).await?;
+        } else if buy
             && super::config::evm_chain_id(&network).is_some()
             && !repo::verified_wallet(&tx, actor, "ethereum")
                 .await?
@@ -192,12 +246,15 @@ impl Service {
             super::p2p_fee::book_intents_cost(&mut body["fee_policy"], required)?;
             funding.terms["fee_policy"] = body["fee_policy"].clone();
         }
-        let leg = self.deal_leg(body, kind)?;
+        let leg = self.funding_leg(body, kind, external)?;
         let (call, checkpoint) = self.direct_call(body, kind, &leg, &None).await?;
         let attempt = Uuid::new_v4();
-        let instructions = json!({"leg":leg,"call":call,"checkpoint":checkpoint,"temp_wallet_id":wallet_id,
+        let mut instructions = json!({"leg":leg,"call":call,"checkpoint":checkpoint,"temp_wallet_id":wallet_id,
             "stablecoin":body["stablecoin"],"attempt_id":attempt,"funding_id":id,"kind":kind,
             "submit_path":format!("/p2p/attempts/{attempt}/reference"),"prepared_at":Utc::now()});
+        if qr.is_some() {
+            instructions["qr_deposit"] = json!(external);
+        }
         funding.insert(&tx, key, &request).await?;
         tx.execute(
             "UPDATE otc_temp_wallets SET funding_id=$1 WHERE id=ANY($2)",
@@ -212,19 +269,59 @@ impl Service {
         Ok(result)
     }
 
+    pub(crate) async fn funding_address(
+        &self,
+        actor: &str,
+        id: Uuid,
+        input: FundingAddress,
+    ) -> Result<Value> {
+        let mut client = self.pool.get().await?;
+        let tx = client.transaction().await?;
+        let (mut funding, attempt, mut instructions) =
+            repo::funding::lock_order(&tx, actor, id).await?;
+        let network = input.network.as_str();
+        if network != "everscale" && funding.terms["stablecoin_network"] != network {
+            return Err(invalid("wrong order network"));
+        }
+        let sender = instructions["leg"]["chain"] == network;
+        // NEAR RPC needs the signer ID and TON needs the sending wallet.
+        // On other networks the observer reads the payer from the chain.
+        if sender && (!matches!(network, "near" | "ton") || instructions["qr_deposit"] != true) {
+            return Err(invalid("this sender is determined by the deposit"));
+        }
+        let address = order_address(network, input.address.trim())?;
+        funding
+            .save_address(&tx, attempt, &mut instructions, network, &address)
+            .await?;
+        let view = repo::funding::view(&tx, actor, id).await?;
+        tx.commit().await?;
+        tracing::debug!(%id, network, sender, "otc.offer.address_bound");
+        Ok(view)
+    }
+
     pub(super) async fn credit_funding(
         &self,
         attempt: Uuid,
         id: Uuid,
         evidence: &Evidence,
+        reference: Option<&str>,
     ) -> Result<()> {
         let mut client = self.pool.get().await?;
         let tx = client.transaction().await?;
-        let Some((funding, instructions, expired)) =
+        let Some((mut funding, mut instructions, expired)) =
             repo::funding::lock_deposit(&tx, id, attempt).await?
         else {
             return Ok(());
         };
+        if instructions["qr_deposit"] == true && instructions["leg"]["sender"] == "" {
+            let network = &evidence.leg.chain;
+            let address = order_address(network, &evidence.leg.sender)?;
+            funding
+                .save_address(&tx, attempt, &mut instructions, network, &address)
+                .await?;
+            let reference = reference.ok_or_else(|| invalid("missing deposit reference"))?;
+            repo::p2p::set_attempt_reference(&tx, &attempt, reference).await?;
+        }
         if !evidence.canonical
             || !evidence.finalized
             || !evidence.successful
@@ -235,6 +332,23 @@ impl Service {
                 "deposit evidence does not match the authorized offer",
             ));
         }
+        // A confirmed deposit may precede entry of the payout address.
+        // Keep it private and tracked until entry, or refund on expiry.
+        if !expired && (funding.ever.is_empty() || funding.terms["usdt_address"] == "") {
+            repo::p2p::mark_deposit_seen(&tx, &attempt).await?;
+            tx.commit().await?;
+            return Ok(());
+        }
+        let wallets = [
+            super::aml::key("everscale", &funding.ever),
+            super::aml::key(
+                funding.terms["stablecoin_network"]
+                    .as_str()
+                    .unwrap_or_default(),
+                funding.terms["usdt_address"].as_str().unwrap_or_default(),
+            ),
+        ];
+        repo::aml::scores(&tx, wallets.into_iter().flatten(), false).await?;
         funding.lock_pair(&tx).await?;
         repo::p2p::verify_attempt(&tx, &attempt, &serde_json::to_value(evidence)?).await?;
         let target = if expired {
