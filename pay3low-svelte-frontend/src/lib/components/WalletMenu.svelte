@@ -1,5 +1,7 @@
 <script lang="ts">
   import "@near-wallet-selector/modal-ui/styles.css";
+  import { env } from "$env/dynamic/public";
+  import { qrWalletConnector, type WalletConnector, type WalletPairing } from "$lib/wallet-connector-choice";
   import { onMount, tick } from "svelte";
   import { get } from "svelte/store";
   import { fade, fly } from "svelte/transition";
@@ -11,10 +13,11 @@
   import { watchSessionWallets } from "$lib/otc/session";
   import { avatarRevision, resolveAvatarTarget, type AvatarTarget } from "$lib/avatar-profile";
   import { getAnonymousUserId } from "$lib/anonymous-user";
-  import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, preferredWalletConnector, restoreWallet, usesAppKitEvm, WALLETCONNECT_EVM_CONNECTOR_ID, walletFamily, type WalletFamily } from "$lib/wallet-execution";
+  import { chainIdForNetwork, evmWalletChoices, extraExecutionWalletChoices, preferredWalletConnector, usesAppKitEvm, WALLETCONNECT_EVM_CONNECTOR_ID, walletFamily, type WalletFamily } from "$lib/wallet-execution";
   import { request, getWalletCustody, otcEvmNetwork, otcP2pNetwork, setWalletCustody, walletNetwork, type WalletCustodyPreference } from "$lib/otc/service";
-  import { mobileWalletLinks, type MobileWalletLink } from "$lib/mobile-wallet-links";
+  import { mobileWalletLinks, pairingWalletLinks } from "$lib/mobile-wallet-links";
   import { qrAddresses, walletDialogMode, otcWalletDialog, walletConnectionNetwork, walletConnectionRequest, completeWalletConnection, venueWalletMenu, openWalletDialog, closeWalletDialog } from "$lib/wallet-dialog";
+  import AddressQr from "./AddressQr.svelte";
   import PhoneQr from "./PhoneQr.svelte";
   import { networkLabel } from "$lib/otc/network";
   import PickerOptionCard from "./PickerOptionCard.svelte";
@@ -24,8 +27,6 @@
   import { amlBand } from "$lib/otc/aml";
   import Toggle from "./Toggle.svelte";
   import WalletButton from "./WalletButton.svelte";
-
-  export let phoneConnection = false;
 
   const choices: { family: WalletFamily; network: string; label: string; icon: string; keywords: string }[] = [
     { family: "evm", network: "", label: "EVM", icon: "/icons/assets/eth.png", keywords: "ETH EVM эфир этериум" },
@@ -48,15 +49,15 @@
     const family = walletFamily(network);
     if (family) void selectChoice(family, network);
   }
-  let qrNetwork = "";
-  function saveQr(address: string) {
-    if (!open || !qrNetwork) return;
-    void request("/wallet/aml", "", { network: qrNetwork, address }).catch(() => {});
-    $qrAddresses[qrNetwork] = address;
+  let payoutNetwork = "";
+  function savePayout(address: string) {
+    if (!open || !payoutNetwork) return;
+    void request("/wallet/aml", "", { network: payoutNetwork, address }).catch(() => {});
+    $qrAddresses[payoutNetwork] = address;
     closeWalletDialog();
   }
   let query = "";
-  $: if (!open) { qrNetwork = ""; query = ""; error = ""; connectorStep = null; evmStep = null; }
+  $: if (!open) { cancelPairing(); payoutNetwork = ""; query = ""; error = ""; connectorStep = null; evmStep = null; }
   let searchInput: HTMLInputElement;
   let busy: WalletFamily | null = null;
   let error = "";
@@ -66,9 +67,10 @@
   let avatarTarget: AvatarTarget | null = null;
   let avatarStudioOpen = false;
   let mobile = false;
-  let appLinks: MobileWalletLink[] = [];
-  type ConnectorOption = { id: string; name: string; icon?: string; qr?: boolean };
-  type ConnectorStep = { family: WalletFamily; network: string; label: string; options: ConnectorOption[]; previousQuery: string };
+  let pairing: WalletPairing | null = null;
+  let pairingUri = "";
+  type ConnectorOption = { id: string; name: string; icon?: string; protocol?: string };
+  type ConnectorStep = { family: WalletFamily; network: string; label: string; options: ConnectorOption[]; allowPayout: boolean; previousQuery: string };
   let connectorStep: ConnectorStep | null = null;
   type NetworkStep = { networks: { family: WalletFamily; network: string; label: string; icon: string; keywords: string }[] };
   let evmStep: NetworkStep | null = null;
@@ -125,9 +127,14 @@
   $: activeEvmChoice = evmNetworkChoices.find(choice => $wallets.evm?.family === "evm" && $wallets.evm.chainId === walletChainId(choice.network));
   $: connectorResults = connectorStep
     ? connectorStep.options.filter(option => {
-        const text = `${option.name} ${option.id}`.toLowerCase();
+        const text = `${option.name} ${option.id} ${option.protocol ?? ""}`.toLowerCase();
         return terms.every(term => text.includes(term));
       })
+    : [];
+  $: appLinks = mobile && open && !payoutNetwork && !pairing && (!evmStep || connectorStep)
+    && (connectorStep || (!$wallets.evm && (!$walletConnectionRequest || $walletConnectionRequest.networks.some(network => walletFamily(network) === "evm"))))
+    ? mobileWalletLinks(window.location.href, connectorStep?.family).filter(link =>
+        terms.every(term => link.name.toLowerCase().includes(term)))
     : [];
   $: evmNetworkResults = evmStep
     ? evmStep.networks.filter(choice => {
@@ -144,9 +151,8 @@
     };
     window.addEventListener("pay3flow:otc-session", refreshAvatar);
     window.addEventListener("storage", refreshStoredAvatar);
-    mobile = matchMedia("(max-width: 980px)").matches
-      && (navigator.maxTouchPoints > 0 || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent));
-    if (mobile) appLinks = mobileWalletLinks(window.location.href);
+    mobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
+      || (matchMedia("(max-width: 980px)").matches && navigator.maxTouchPoints > 0);
     void restoreWallets();
     const stopSessionWatch = watchSessionWallets();
     const resetWalletDialog = () => {
@@ -155,7 +161,7 @@
       closeWalletDialog();
     };
     const resetOnReturn = () => {
-      if (document.visibilityState === "visible" && !providerHandoff && !(busy && get(walletConnectionRequest))) resetWalletDialog();
+      if (document.visibilityState === "visible" && !providerHandoff && !busy) resetWalletDialog();
     };
     window.addEventListener("pagehide", resetWalletDialog);
     document.addEventListener("visibilitychange", resetOnReturn);
@@ -163,6 +169,7 @@
     const updateMotion = () => motionDuration = media.matches ? 0 : 160;
     updateMotion(); media.addEventListener("change", updateMotion);
     return () => {
+      cancelPairing();
       media.removeEventListener("change", updateMotion);
       window.removeEventListener("pagehide", resetWalletDialog);
       document.removeEventListener("visibilitychange", resetOnReturn);
@@ -312,7 +319,8 @@
     if (!open || handoff) return;
     if (event.key === "Escape") {
       event.preventDefault(); event.stopImmediatePropagation();
-      if (qrNetwork) leaveQr();
+      if (pairing) cancelPairing();
+      else if (payoutNetwork) leavePayout();
       else if (connectorStep && !working) leaveConnectorStep();
       else closeWalletDialog();
       return;
@@ -329,7 +337,7 @@
       return;
     }
     if (event.key !== "Tab") return;
-    const items = [...dialog.querySelectorAll<HTMLElement>('input:not(:disabled), textarea:not(:disabled), button:not(:disabled), .optionCard[tabindex="0"]')].filter(node => node.tabIndex >= 0 && node.checkVisibility());
+    const items = [...dialog.querySelectorAll<HTMLElement>('a[href], input:not(:disabled), textarea:not(:disabled), button:not(:disabled), .optionCard[tabindex="0"]')].filter(node => node.tabIndex >= 0 && node.checkVisibility());
     const first = items[0], last = items.at(-1);
     if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
     else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
@@ -360,22 +368,26 @@
     const mode = get(walletDialogMode);
     const wallet = $wallets[family];
     const proof = provenAddress(requestedNetwork ? get(otcWalletDialog) : account, network);
-    const allowQr = !request && !requestedNetwork && !wallet?.address && account?.qrNetworks?.includes(network);
-    const reconnect = !allowQr && !request && (wallet || proof || requestedNetwork);
-    // A QR link must not forward a previously granted account silently.
-    // An unauthorized EVER Wallet opens its own permission prompt directly.
-    let chooseOnPhone = phoneConnection;
+    const fresh = !request && !requestedNetwork && !wallet?.address && !!account;
+    const allowPayout = fresh && !!account?.qrNetworks?.includes(network);
+    const reconnect = !allowPayout && !request && (wallet || proof || requestedNetwork);
+    const hasApps = mobile && mobileWalletLinks(window.location.href, family).length > 0;
     let options: ConnectorOption[] = [];
     busy = family;
     error = "";
     try {
-      if (phoneConnection && family === "everscale") {
-        chooseOnPhone = !!(await restoreWallet(family));
-      } else if (family === "evm") {
+      if (family === "evm") {
         options = await evmWalletChoices();
-        if (!options.length && !allowQr) throw new Error(copy("No injected EVM wallet was found in this browser"));
+        if (!options.length && !allowPayout && !hasApps) throw new Error(copy("No injected EVM wallet was found in this browser"));
       } else if (family === "solana" || family === "sui" || family === "ton") {
         options = await extraExecutionWalletChoices(network);
+      } else if (hasApps && family === "tron") {
+        const { tronProvider } = await import("$lib/tron-wallet");
+        if (await tronProvider().catch(() => null)) options.push({ id: "", name: "TronLink" });
+      } else if (hasApps && family === "aptos" && ("aptos" in window || "trustwallet" in window)) {
+        options.push({ id: "", name: "Aptos" });
+      } else if (hasApps && family === "everscale" && ("__ever" in window || "__hasEverscaleProvider" in window)) {
+        options.push({ id: "", name: "EVER Wallet" });
       }
     } catch (cause) {
       if (get(walletDialogMode) === mode) error = cause instanceof Error ? copy(cause.message) : copy("Wallet connection failed");
@@ -389,33 +401,68 @@
       await connect(family, network, preferred);
       return;
     }
-    if ((allowQr || chooseOnPhone) && (family === "near" || family === "everscale")) {
+    const qr = !wallet?.address && qrWalletConnector(family, options, env.PUBLIC_TONCONNECT_MANIFEST_URL);
+    if ((allowPayout || qr) && (family === "near" || (family === "everscale" && !hasApps))) {
       options = [{ id: "", name: family === "near" ? "NEAR Wallet Selector" : "EVER Wallet", icon: choices.find(c => c.family === family)?.icon }];
     }
-    if (allowQr) {
-      options = [...options, { id: "otc-payout-qr", name: $locale === "ru" ? "QR-код" : "QR code", icon: "/icons/wallets/qr.svg", qr: true }];
+    if (qr) {
+      if (mobile) options.unshift({ id: qr.id, name: copy("Mobile wallet apps"), protocol: qr.name, icon: choices.find(c => c.family === family)?.icon });
+      options.push({ id: qr.id, name: copy("QR code"), icon: "/icons/wallets/qr.svg", protocol: qr.name });
     }
-    if (allowQr || chooseOnPhone || options.length > 1 || (!proof && (options[0]?.id === "walletconnect" || (requestedNetwork && family === "evm")))) {
+    if ((hasApps && !options.length) || allowPayout || options.length > 1 || (!proof && (options[0]?.id === "walletconnect" || (requestedNetwork && family === "evm")))) {
       const label = [...choices, ...evmNetworkChoices].find(choice => choice.network === network)?.label ?? network;
-      connectorStep = { family, network, label, options, previousQuery: query };
+      connectorStep = { family, network, label, options, allowPayout, previousQuery: query };
       query = "";
       await tick();
-      dialog?.querySelector<HTMLElement>(".connector-options .optionCard")?.focus();
+      focusConnector();
       return;
     }
     await connect(family, network, options[0]?.id);
   }
 
-  function selectConnector(step: ConnectorStep, option: ConnectorOption) {
-    if (!option.qr) return connect(step.family, step.network, option.id || undefined);
-    qrNetwork = step.network;
+  function focusConnector() {
+    dialog?.querySelector<HTMLElement>(".connector-options .optionCard, .sharePayout, .mobileWallets a[href]")?.focus();
+  }
+
+  function cancelPairing() {
+    pairing?.controller.abort();
+    pairing = null;
+    pairingUri = "";
+  }
+
+  async function selectConnector(step: ConnectorStep, option: ConnectorOption) {
+    if (!option.protocol) return connect(step.family, step.network, option.id || undefined);
+    if (working) return;
+    try {
+      if (localStorage.getItem("pay3flow.debug.wallet") === "1") {
+        console.debug("Wallet QR pairing", { network: step.network, connector: option.id });
+      }
+    } catch { /* Storage is optional. */ }
+    const attempt: WalletPairing = {
+      id: option.id,
+      controller: new AbortController(),
+      show(uri) {
+        if (pairing === attempt && !attempt.controller.signal.aborted) pairingUri = uri;
+      },
+      approved() {
+        if (pairing === attempt) { pairing = null; pairingUri = ""; }
+      },
+    };
+    pairing = attempt;
+    void tick().then(() => dialog?.querySelector<HTMLElement>(".backButton")?.focus());
+    try { await connect(step.family, step.network, attempt); }
+    finally { if (pairing === attempt) cancelPairing(); }
+  }
+
+  function showPayout(network: string) {
+    payoutNetwork = network;
     error = "";
     void tick().then(() => dialog?.querySelector<HTMLElement>(".backButton")?.focus());
   }
 
-  function leaveQr() {
-    qrNetwork = "";
-    void tick().then(() => dialog?.querySelector<HTMLElement>(".connector-options .optionCard:last-of-type")?.focus());
+  function leavePayout() {
+    payoutNetwork = "";
+    void tick().then(() => dialog?.querySelector<HTMLElement>(".sharePayout")?.focus());
   }
 
   function leaveConnectorStep() {
@@ -425,16 +472,16 @@
     if (step) void focusChoice(step.network);
   }
 
-  async function connect(family: WalletFamily, network: string, connectorId?: string) {
+  async function connect(family: WalletFamily, network: string, connectorId?: WalletConnector) {
     if (busy) return;
     const request = get(walletConnectionRequest);
     const requested = get(walletConnectionNetwork) === network;
     const context = account;
     busy = family;
     error = "";
-    providerHandoff = family === "near" || family === "ton"
+    providerHandoff = typeof connectorId !== "object" && (family === "near" || family === "ton"
       || (family === "solana" && connectorId === "walletconnect")
-      || (family === "evm" && (connectorId === WALLETCONNECT_EVM_CONNECTOR_ID || (!connectorId && usesAppKitEvm())));
+      || (family === "evm" && (connectorId === WALLETCONNECT_EVM_CONNECTOR_ID || (!connectorId && usesAppKitEvm()))));
     try {
       if (context && canVerifyWallet(context, network)) {
         const proof = provenAddress(context, network);
@@ -451,15 +498,17 @@
         if (request) completeWalletConnection(request, { network, wallet });
         else if (requested && get(walletConnectionNetwork) === network) closeWalletDialog();
       }
+      if (typeof connectorId === "object" && connectorId.controller.signal.aborted) return;
       if (!account?.error && connectorStep) leaveConnectorStep();
       if (context && !account?.error && evmStep) { evmStep = null; query = ""; }
     } catch (cause) {
+      if (cause instanceof DOMException && cause.name === "AbortError") return;
       error = cause instanceof Error ? copy(cause.message) : copy("Wallet connection failed");
     } finally {
       busy = null;
       providerHandoff = false;
       await tick();
-      if (open && connectorStep) dialog?.querySelector<HTMLElement>(".connector-options .optionCard")?.focus();
+      if (open && connectorStep) focusConnector();
       else void focusChoice(network);
     }
   }
@@ -482,7 +531,6 @@
     <path d="M5.85 8.65039L2.5 12.0004L5.85 15.3504" />
   </svg>
 {/snippet}
-{#if !phoneConnection}
 <div class="walletMenu">
   <div class="walletControls">
     {#if avatar}
@@ -502,7 +550,6 @@
     />
   </div>
 </div>
-{/if}
 {#if avatarStudioOpen && avatarTarget}
   <AvatarStudio
     identity={avatarTarget.identity}
@@ -517,9 +564,9 @@
     <div class="walletConnections" class:dragging id="wallet-connections" bind:this={dialog} role="dialog" aria-modal="true" aria-label={copy(connectorStep && !$walletConnectionRequest ? "Connector selection" : "Wallet connections")} transition:fly={{ y: 8, duration: motionDuration }}>
       <button type="button" class="sheetHandle" tabindex="-1" aria-label={copy("Close wallet dialog")} on:pointerdown={startSheetDrag} on:pointermove={moveSheetDrag} on:pointerup={endSheetDrag} on:pointercancel={cancelSheetDrag} on:click={(event) => { if (event.detail === 0 || dragDistance === 0) closeWalletDialog(); }}><span aria-hidden="true"></span></button>
       <div class="walletHeading">
-        {#if qrNetwork}
-          <button class="backButton" type="button" aria-label={$locale === "ru" ? "Назад к кошелькам" : "Back to wallets"} on:click={leaveQr}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M15 5l-7 7 7 7" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /></svg></button>
-          <h3 class="qrTitle">{networkLabel(qrNetwork)} · QR</h3>
+        {#if payoutNetwork || pairing}
+          <button class="backButton" type="button" aria-label={copy("Back to wallets")} on:click={pairing ? cancelPairing : leavePayout}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M15 5l-7 7 7 7" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /></svg></button>
+          <h3 class="qrTitle">{pairing ? connectorStep?.label : networkLabel(payoutNetwork)} · {copy(pairing ? "QR code" : "Payout address")}</h3>
         {:else}
           {#if connectorStep}
             <button class="backButton" type="button" disabled={working} aria-label={copy("Back to networks")} on:click={leaveConnectorStep}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M15 5l-7 7 7 7" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /></svg></button>
@@ -538,21 +585,37 @@
       <div class="resultPanel">
         <div class="walletList" id="wallet-search-results">
           <section class="section">
-            {#if qrNetwork}
+            {#if payoutNetwork}
               <div class="qrEntry">
-                <PhoneQr connect network={qrNetwork} onAddress={saveQr} />
+                <PhoneQr network={payoutNetwork} onAddress={savePayout} />
+              </div>
+            {:else if pairing && connectorStep}
+              <div class="qrEntry pairing" data-testid="wallet-pairing" aria-live="polite">
+                {#if pairingUri}
+                  {#if mobile}
+                    <div class="mobileWalletLinks">
+                      {#each pairingWalletLinks(connectorStep.family, pairingUri) as link (link.name)}
+                        <a href={link.href} target={link.href.startsWith("https://") ? "_blank" : undefined} rel="noreferrer" aria-label={copy("Open in {wallet}", { wallet: link.name })}>{link.name}</a>
+                      {/each}
+                    </div>
+                  {/if}
+                  <AddressQr address={pairingUri} network={connectorStep.network} />
+                  <p>{copy(mobile
+                    ? "Open a wallet above or scan this code from another device. Approve the connection in your wallet."
+                    : "Scan with your wallet and approve the connection in the app.")}</p>
+                {:else}
+                  <p>{copy("Connecting wallet…")}</p>
+                {/if}
               </div>
             {:else if connectorStep}
               {@const step = connectorStep}
               <div class="connector-options" role="region" aria-label={copy("Choose a compatible wallet")}>
                 <h3 class="stepTitle">{copy("Choose a wallet for {network}", { network: step.label })}</h3>
-                {#if phoneConnection}
-                  <p class="stepTitle">{$locale === "ru" ? "Публичный адрес выбранного кошелька будет передан на устройство с QR-кодом." : "The device showing the QR will receive the selected wallet’s public address."}</p>
-                {/if}
                 {#each connectorResults as option (option)}
                   <PickerOptionCard
                     role="button"
                     name={option.name}
+                    meta={option.protocol}
                     iconUrl={option.icon}
                     initials={option.name.slice(0, 2).toUpperCase()}
                     disabled={working}
@@ -560,8 +623,13 @@
                     onSelect={() => selectConnector(step, option)}
                   />
                 {/each}
-                {#if !connectorResults.length}<div class="emptySearch" role="status"><strong>{copy("No wallets found")}</strong><span>{copy("Try a different search.")}</span></div>{/if}
+                {#if !connectorResults.length && !appLinks.length}
+                  <div class="emptySearch" role="status"><strong>{copy("No wallets found")}</strong>{#if terms.length}<span>{copy("Try a different search.")}</span>{/if}</div>
+                {/if}
               </div>
+              {#if step.allowPayout && !terms.length}
+                <button type="button" class="sharePayout" disabled={working} on:click={() => showPayout(step.network)}>{copy("Share payout address only")}</button>
+              {/if}
             {:else}
               {#if evmStep}<h3 class="stepTitle">{copy("Choose an EVM network")}</h3>{/if}
               {@const results = evmStep ? evmNetworkResults : visibleChoices}
@@ -641,16 +709,16 @@
                   {/if}
                 </div>
               {/each}
-              {#if !results.length}<div class="emptySearch" role="status"><strong>{copy("No wallets found")}</strong><span>{copy("Try a different search.")}</span></div>{/if}
+              {#if !results.length && !appLinks.length}<div class="emptySearch" role="status"><strong>{copy("No wallets found")}</strong><span>{copy("Try a different search.")}</span></div>{/if}
             {/if}
           </section>
-          {#if mobile && !qrNetwork && !$wallets.evm && !evmStep && (!connectorStep || ($walletConnectionNetwork && connectorStep.family === "evm")) && (!$walletConnectionRequest || $walletConnectionRequest.networks.some(network => walletFamily(network) === "evm"))}
+          {#if appLinks.length}
             <section class="mobileWallets" aria-label={copy("Mobile wallet apps")}>
               <h3>{copy("Open Pay3Flow in a wallet app")}</h3>
               <p>{copy("Choose your wallet app. Pay3Flow will reopen inside its browser, where the wallet can connect directly.")}</p>
               <div class="mobileWalletLinks">
                 {#each appLinks as link (link.name)}
-                  <a href={link.href} aria-label={copy("Open in {wallet}", { wallet: link.name })}>{link.name}</a>
+                  <a href={link.href} rel="noreferrer" aria-label={copy("Open in {wallet}", { wallet: link.name })}>{link.name}</a>
                 {/each}
               </div>
             </section>
@@ -661,7 +729,7 @@
               : ($locale === "ru" ? "Гостевая сессия. Войдите с кошельком отправителя, чтобы восстановить свои ордера." : "Guest session. Sign in with your deposit wallet to recover your orders.")}</p>
           {/if}
           {#if error || account?.error}<p role="alert">{error || account?.error}</p>{/if}
-          {#if account?.progress}<p class="walletStatus" role="status">{copy(account.progress)}</p>{/if}
+          {#if account?.progress && !pairing}<p class="walletStatus" role="status">{copy(account.progress)}</p>{/if}
           {#if account?.requestingQuote}
             {#if account.quoteStatus}<p class="walletStatus" id="otc-quote-status" data-testid="otc-quote-status">{account.quoteStatus}</p>{/if}
             <button class="quoteAction" type="button" disabled={working || !account.quoteReady} aria-describedby={account.quoteStatus ? "otc-quote-status" : undefined} on:click={account.onRequest}>{copy("Request exact quote")}</button>
@@ -685,6 +753,9 @@
   .walletRow { display: flex; align-items: center; }
   .walletRow :global(.optionCard) { min-width: 0; flex: 1; }
   .qrTitle { margin: 0; flex: 1; }
+  .pairing { text-align: center; justify-items: center; }
+  .pairing p { padding: 0 8px; font-size: 14px; color: var(--color-text); }
+  .pairing .mobileWalletLinks { justify-content: center; margin: 0; }
   .qrEntry { display: grid; gap: 12px; padding: 12px; }
   .cardAction, .info, .payoutToggle { display: grid; place-items: center; flex: none; padding: 0; border: 0; background: transparent; color: var(--color-text-soft); }
   .cardAction, .payoutToggle { width: 44px; margin-right: 6px; }
@@ -721,6 +792,8 @@
   .resultPanel { display: flex; flex-direction: column; min-height: 0; overflow: hidden; flex: 1; }
   .walletList { min-height: 0; max-height: min(480px, calc(88dvh - 106px)); overflow-y: auto; overscroll-behavior: contain; padding: 4px 8px 12px; scrollbar-gutter: stable; }
   .section { padding: 0 0 8px; }
+  .sharePayout { width: 100%; margin-top: 8px; min-height: 44px; border: 0; border-top: 1px solid var(--color-border); background: transparent; color: var(--color-text-soft); font-size: 13px; cursor: pointer; }
+  .sharePayout:hover { color: var(--color-text); }
   .stepTitle { margin: 0; padding: 8px 12px 4px; color: var(--color-text-soft); font-size: 12px; font-weight: 600; }
   .mobileWallets { margin: 8px; padding: 12px; border: 1px solid var(--color-border); border-radius: 10px; background: var(--color-panel-soft); }
   .mobileWallets h3 { margin: 0 0 5px; font-size: 13px; }

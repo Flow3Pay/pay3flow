@@ -109,6 +109,9 @@ importers:
 
   .:
     dependencies:
+      '@here-wallet/core':
+        specifier: 3.4.0
+        version: 3.4.0(bn.js@5.2.1)(borsh@0.7.0)
       '@hot-labs/kit':
         specifier: 1.6.4
         version: 1.6.4(@near-js/transactions@2.5.1(@near-js/crypto@2.5.1(@near-js/types@2.5.1)(@near-js/utils@2.5.1(@near-js/types@2.5.1)))(@near-js/types@2.5.1)(@near-js/utils@2.5.1(@near-js/types@2.5.1)))(@near-js/types@2.5.1)(@solana/web3.js@1.99.0(bufferutil@4.1.0)(typescript@5.9.3)(utf-8-validate@6.0.6))(bufferutil@4.1.0)(debug@4.4.3)(fastestsmallesttextencoderdecoder@1.0.22)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(starknet@8.9.2)(typescript@5.9.3)(utf-8-validate@6.0.6)(zod@3.25.76)
@@ -160,12 +163,18 @@ importers:
       '@wallet-standard/app':
         specifier: ^1.1.1
         version: 1.1.1
+      '@walletconnect/sign-client':
+        specifier: 2.23.7
+        version: 2.23.7(bufferutil@4.1.0)(typescript@5.9.3)(utf-8-validate@6.0.6)(zod@3.25.76)
       '@walletconnect/solana-adapter':
         specifier: 0.0.9
         version: 0.0.9(@solana/wallet-adapter-base@0.9.27(@solana/web3.js@1.99.0(bufferutil@4.1.0)(typescript@5.9.3)(utf-8-validate@6.0.6)))(@solana/web3.js@1.99.0(bufferutil@4.1.0)(typescript@5.9.3)(utf-8-validate@6.0.6))(@types/react@19.3.0)(bufferutil@4.1.0)(debug@4.4.3)(fastestsmallesttextencoderdecoder@1.0.22)(react@18.3.1)(typescript@5.9.3)(use-sync-external-store@1.4.0(react@18.3.1))(utf-8-validate@6.0.6)(zod@3.25.76)
       '@xyflow/svelte':
         specifier: ^1.7.0
         version: 1.7.0(svelte@5.57.1)
+      bs58:
+        specifier: 6.0.0
+        version: 6.0.0
       compression:
         specifier: ^1.8.2
         version: 1.8.2
@@ -212,6 +221,9 @@ importers:
       '@sveltejs/vite-plugin-svelte':
         specifier: ^6.2.1
         version: 6.2.4(svelte@5.57.1)(vite@7.3.6(@types/node@24.19.1))
+      '@tonconnect/protocol':
+        specifier: 2.4.0
+        version: 2.4.0
       '@types/node':
         specifier: ^24.19.1
         version: 24.19.1

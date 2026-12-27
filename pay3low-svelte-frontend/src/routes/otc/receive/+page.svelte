@@ -1,41 +1,24 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import WalletMenu from "$lib/components/WalletMenu.svelte";
-  import { chooseWalletConnection } from "$lib/wallet-dialog";
   import QrAddressInput from "$lib/components/QrAddressInput.svelte";
   import { locale } from "$lib/i18n";
   import { networkLabel } from "$lib/otc/network";
   import { request } from "$lib/otc/service";
   import { walletFamilyForNetwork } from "$lib/wallet-address";
 
-  let network = "", writer = "", address = "", connect = false;
-  const controller = new AbortController();
+  let network = "", writer = "", address = "";
   let valid = false, busy = false, sent = false, failed = false;
   $: say = (en: string, ru: string) => $locale === "ru" ? ru : en;
 
   onMount(() => {
-    const match = /^#(connect\/)?([a-z0-9-]+)\/([a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})$/.exec(location.hash);
-    if (!match || !walletFamilyForNetwork(match[2])) {
+    const match = /^#([a-z0-9-]+)\/([a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})$/.exec(location.hash);
+    if (!match || !walletFamilyForNetwork(match[1])) {
       failed = true;
       return;
     }
-    connect = !!match[1];
-    network = match[2];
-    writer = match[3];
-    if (connect) void connectPhone();
-    return () => controller.abort();
+    network = match[1];
+    writer = match[2];
   });
-
-  async function connectPhone() {
-    if (busy) return;
-    busy = true;
-    const selection = await chooseWalletConnection([network], controller.signal);
-    busy = false;
-    if (!selection || controller.signal.aborted) return;
-    address = selection.wallet.address;
-    valid = true;
-    await send();
-  }
 
   async function send() {
     if (!valid || busy) return;
@@ -53,14 +36,7 @@
 <main data-no-scramble>
   <h1>Pay3Flow · {networkLabel(network)}</h1>
   {#if sent}
-    <p role="status">{connect
-      ? say("Wallet connected for payouts. Return to your other device.", "Кошелёк подключён для получения. Вернитесь на другое устройство.")
-      : say("Check and confirm the address on your other device.", "Проверьте и подтвердите адрес на другом устройстве.")}</p>
-  {:else if connect}
-    <WalletMenu phoneConnection />
-    {#if !busy && !failed}
-      <button type="button" on:click={connectPhone}>{say("Connect wallet", "Подключить кошелёк")}</button>
-    {/if}
+    <p role="status">{say("Check and confirm the address on your other device.", "Проверьте и подтвердите адрес на другом устройстве.")}</p>
   {:else if network}
     <p>{say("Share only your public address with the device showing this code.", "Передайте только публичный адрес на устройство, где открыт этот код.")}</p>
     <QrAddressInput autoScan {network} label={say("Your payout address", "Ваш адрес получения")} bind:value={address} bind:valid disabled={busy} />

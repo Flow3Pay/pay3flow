@@ -565,7 +565,7 @@ test("unconfigured OTC verification still permits connecting and disconnecting t
 });
 
 
-test("quote reuses the header picker; cancelling preserves the ticket without an RFQ", async ({ page }) => {
+test("quote reuses the header picker; cancelling preserves the ticket without an RFQ", async ({ page, isMobile }) => {
   await page.setViewportSize({ width: 320, height: 780 });
   const f = await walletLoginFixtures(page); await open(page);
   await page.locator("#otc-input").fill("123.456");
@@ -578,7 +578,10 @@ test("quote reuses the header picker; cancelling preserves the ticket without an
   await expect.poll(() => dialog.locator(".optionLogo img").evaluateAll(images => images.length === 8 && images.filter(image => (image as HTMLImageElement).complete && (image as HTMLImageElement).naturalWidth > 0).length >= 4)).toBe(true);
   expect(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
   await page.keyboard.press("Shift+Tab");
-  await expect(dialog.getByRole("button", { name: "Connect NEAR wallet", exact: true })).toBeFocused();
+  const lastItem = isMobile
+    ? dialog.getByRole("link", { name: "Open in Coinbase Wallet" })
+    : dialog.getByRole("button", { name: "Connect NEAR wallet", exact: true });
+  await expect(lastItem).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(dialog.getByRole("searchbox", { name: "Search wallets" })).toBeFocused();
   await page.keyboard.press("Tab");
