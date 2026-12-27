@@ -60,8 +60,17 @@ test("wallet dialog has avatars, contains keyboard focus and closes from every p
     await expect(page.locator(".walletBackdrop")).toBeVisible();
     const search = dialog.getByRole("searchbox", { name: "Search wallets" });
     await expect(search).toBeFocused();
+    const apps = isMobile ? ["MetaMask", "Trust Wallet", "Coinbase Wallet"] : [];
+    for (const name of [...apps].reverse()) {
+      await page.keyboard.press("Shift+Tab");
+      await expect(dialog.getByRole("link", { name: `Open in ${name}` })).toBeFocused();
+    }
     await page.keyboard.press("Shift+Tab");
     await expect(dialog.getByRole("button", { name: "Connect NEAR wallet" })).toBeFocused();
+    for (const name of apps) {
+      await page.keyboard.press("Tab");
+      await expect(dialog.getByRole("link", { name: `Open in ${name}` })).toBeFocused();
+    }
     await page.keyboard.press("Tab");
     await expect(search).toBeFocused();
     const bounds = await dialog.boundingBox();
@@ -151,6 +160,7 @@ test("wallet search filters network names and tickers, handles empty results and
   }
   await search.fill("unknown-wallet");
   await expect(dialog.locator(".walletChoice")).toHaveCount(0);
+  await expect(dialog.getByRole("link")).toHaveCount(0);
   await expect(dialog.getByRole("status")).toContainText("No wallets found");
   await page.keyboard.press("Shift+Tab");
   await expect(dialog.locator(".closeButton")).toBeFocused();

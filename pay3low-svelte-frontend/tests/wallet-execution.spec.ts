@@ -92,6 +92,9 @@ test("mobile wallet dialog offers direct wallet-app handoffs", async ({ page, is
     await expect(dialog.getByRole("link", { name: `Open in ${wallet}` })).toBeVisible();
   }
   await expect(dialog.getByRole("link", { name: "Open in MetaMask" })).toHaveAttribute("href", /metamask\.app\.link\/dapp\//);
+  await dialog.getByRole("searchbox").fill("coinbase");
+  await expect(dialog.getByRole("link")).toHaveText(["Coinbase Wallet"]);
+  await expect(dialog.getByText("No wallets found")).toHaveCount(0);
 });
 
 test("a phone without injected providers can choose native apps after selecting a network", async ({ page, isMobile }) => {
@@ -109,6 +112,7 @@ test("a phone without injected providers can choose native apps after selecting 
   for (const [network, app] of [["Solana", "Phantom"], ["TRON", "TronLink"], ["Sui", "Trust Wallet"], ["Aptos", "Trust Wallet"], ["Everscale", "SparX Wallet"]]) {
     await picker.getByRole("button", { name: `Connect ${network} wallet` }).click();
     await expect(picker.getByRole("link", { name: `Open in ${app}` })).toBeVisible();
+    if (network === "TRON") await expect(picker.getByRole("link", { name: "Open in TronLink" })).toBeFocused();
     await expect(picker.getByRole("alert")).toHaveCount(0);
     await expect(picker.getByText("No wallets found")).toHaveCount(0);
     await picker.getByRole("button", { name: "Back to networks" }).click();

@@ -134,7 +134,7 @@
   $: appLinks = mobile && open && !payoutNetwork && !pairing && (!evmStep || connectorStep)
     && (connectorStep || (!$wallets.evm && (!$walletConnectionRequest || $walletConnectionRequest.networks.some(network => walletFamily(network) === "evm"))))
     ? mobileWalletLinks(window.location.href, connectorStep?.family).filter(link =>
-        !connectorStep || terms.every(term => link.name.toLowerCase().includes(term)))
+        terms.every(term => link.name.toLowerCase().includes(term)))
     : [];
   $: evmNetworkResults = evmStep
     ? evmStep.networks.filter(choice => {
@@ -414,10 +414,14 @@
       connectorStep = { family, network, label, options, allowPayout, previousQuery: query };
       query = "";
       await tick();
-      dialog?.querySelector<HTMLElement>(".connector-options .optionCard, .sharePayout")?.focus();
+      focusConnector();
       return;
     }
     await connect(family, network, options[0]?.id);
+  }
+
+  function focusConnector() {
+    dialog?.querySelector<HTMLElement>(".connector-options .optionCard, .sharePayout, .mobileWallets a[href]")?.focus();
   }
 
   function cancelPairing() {
@@ -504,7 +508,7 @@
       busy = null;
       providerHandoff = false;
       await tick();
-      if (open && connectorStep) dialog?.querySelector<HTMLElement>(".connector-options .optionCard, .sharePayout")?.focus();
+      if (open && connectorStep) focusConnector();
       else void focusChoice(network);
     }
   }
@@ -705,7 +709,7 @@
                   {/if}
                 </div>
               {/each}
-              {#if !results.length}<div class="emptySearch" role="status"><strong>{copy("No wallets found")}</strong><span>{copy("Try a different search.")}</span></div>{/if}
+              {#if !results.length && !appLinks.length}<div class="emptySearch" role="status"><strong>{copy("No wallets found")}</strong><span>{copy("Try a different search.")}</span></div>{/if}
             {/if}
           </section>
           {#if appLinks.length}

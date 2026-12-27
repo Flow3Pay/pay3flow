@@ -73,8 +73,9 @@ which apps are installed.
 
 **Open Pay3Flow in a wallet app** is a separate option that opens this
 page in a wallet browser. For example, on a phone without an injected
-provider, select Ethereum for MetaMask or Solana for Phantom. This works
-without a Reown project ID. Connect from the wallet browser there.
+provider, select Ethereum for MetaMask or Solana for Phantom. Search by app
+name or use Tab to reach the app links. This works without a Reown project
+ID. Connect from the wallet browser there.
 
 | Network | QR provider | Required frontend configuration |
 | --- | --- | --- |
