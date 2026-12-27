@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, tick } from "svelte";
+  import { onDestroy, onMount, tick } from "svelte";
   import { locale } from "$lib/i18n";
   import { networkLabel } from "$lib/otc/network";
   import { isValidWalletAddress } from "$lib/wallet-address";
@@ -9,6 +9,7 @@
   export let valid = false;
   export let label: string;
   export let disabled = false;
+  export let autoScan = false;
 
   let video: HTMLVideoElement;
   let stream: MediaStream | undefined;
@@ -25,6 +26,10 @@
     stream = undefined;
     scanning = false;
   }
+  onMount(() => {
+    // A saved address is ready for review. Never overwrite it with a camera frame.
+    if (autoScan && !value.trim()) void scan();
+  });
   onDestroy(stop);
 
   // No image or video data leaves the browser. Never follow URLs from a code.
@@ -94,17 +99,26 @@
 </script>
 
 <div class="entry">
+  {#if scanning}
+    <div class="scanner">
+      <video bind:this={video} muted playsinline></video>
+      {say("Point the camera at your wallet’s QR code", "Наведите камеру на QR-код вашего кошелька")}
+    </div>
+  {/if}
   <label>{label}
     <textarea rows="2" bind:value {disabled} autocomplete="off" spellcheck="false" placeholder={networkLabel(network)}
       on:input={() => { stop(); error = ""; }}></textarea>
   </label>
   <div class="actions">
-    <button type="button" {disabled} on:click={scanning ? stop : scan}>{scanning ? say("Stop camera", "Остановить камеру") : say("Scan QR", "Сканировать QR")}</button>
+    {#if scanning || !autoScan || !valid}
+      <button type="button" {disabled} on:click={scanning ? stop : scan}>
+        {scanning ? say("Stop camera", "Остановить камеру") : autoScan ? say("Use camera", "Включить камеру") : say("Scan QR", "Сканировать QR")}
+      </button>
+    {/if}
     <label class="file">{say("Open image", "Открыть фото")}
       <input {disabled} type="file" accept="image/*" on:change={event => readImage(event.currentTarget)} />
     </label>
   </div>
-  {#if scanning}<video bind:this={video} muted playsinline></video>{/if}
   {#if error || (value.trim() && !valid)}
     <span role="alert">{error || say(`Enter a valid ${networkLabel(network)} address.`, `Введите корректный адрес ${networkLabel(network)}.`)}</span>
   {/if}
@@ -117,6 +131,7 @@
   button, .file { flex: 1; position: relative; display: grid; place-items: center; border: 1px solid var(--color-border); border-radius: 10px; background: transparent; color: inherit; cursor: pointer; padding: 12px 4px; }
   .file:focus-within { outline: 2px solid var(--color-focus); }
   input { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; }
-  video { width: 100%; max-height: 30dvh; border-radius: 12px; }
+  .scanner { display: grid; justify-items: center; gap: 8px; text-align: center; }
+  video { width: min(100%, 26dvh); aspect-ratio: 1; object-fit: cover; background: #060910; border-radius: 12px; }
   span { color: var(--color-danger); }
 </style>

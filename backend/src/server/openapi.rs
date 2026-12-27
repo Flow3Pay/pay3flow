@@ -366,7 +366,7 @@ fn components() -> Value {
             "properties":{
                 "id":{"type":"string","format":"uuid","description":"Private deposit ID, also the offer ID once confirmed."},
                 "terms":{"type":"object","description":"Fixed amounts, network and booked fee policy."},
-                "destination_pending":{"type":"boolean","description":"A payout address is required before publication or matching."},
+                "destination_pending":{"type":"boolean","description":"A payout address is required before publication or matching. The client opens the scanner for an empty address or previews the saved address as a QR code. Submit only the confirmed address."},
                 "target_id":{"type":"string","format":"uuid","nullable":true},
                 "trade_id":{"type":"string","format":"uuid","nullable":true},
                 "expires_at":{"type":"string","format":"date-time"},

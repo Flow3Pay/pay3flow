@@ -490,16 +490,21 @@
     <div class="walletConnections" class:dragging id="wallet-connections" bind:this={dialog} role="dialog" aria-modal="true" aria-label={copy(connectorStep && !$walletConnectionRequest ? "Connector selection" : "Wallet connections")} transition:fly={{ y: 8, duration: motionDuration }}>
       <button type="button" class="sheetHandle" tabindex="-1" aria-label={copy("Close wallet dialog")} on:pointerdown={startSheetDrag} on:pointermove={moveSheetDrag} on:pointerup={endSheetDrag} on:pointercancel={cancelSheetDrag} on:click={(event) => { if (event.detail === 0 || dragDistance === 0) closeWalletDialog(); }}><span aria-hidden="true"></span></button>
       <div class="walletHeading">
-        {#if connectorStep}
-          <button class="backButton" type="button" disabled={working} aria-label={copy("Back to networks")} on:click={leaveConnectorStep}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M15 5l-7 7 7 7" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /></svg></button>
-        {:else if evmStep}
-          <button class="backButton" type="button" disabled={working} aria-label={copy("Back to networks")} on:click={() => { evmStep = null; query = ""; void tick().then(() => searchInput?.focus()); }}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M15 5l-7 7 7 7" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /></svg></button>
-        {/if}
-        <label class="walletSearch"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="1.7" /><path d="m20 20-4-4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" /></svg><input type="search" bind:this={searchInput} bind:value={query} disabled={working} placeholder={connectorStep ? copy("Search wallets") : copy("Search networks or currencies")} aria-label={copy("Search wallets")} aria-controls="wallet-search-results" autocomplete="off" spellcheck="false" on:input={() => error = ""} /></label>
-        {#if query}<button class="clearSearch" type="button" disabled={working} aria-label={copy("Clear wallet search")} on:click={clearSearch}>×</button>{/if}
-        {#if account?.session && !connectorStep && !evmStep}
-          <button type="button" class="cardAction" disabled={account.disconnectDisabled || !!account.progress || Boolean(busy)}
-            aria-label={copy("Sign out of OTC")} on:click={account.onDisconnect}>{@render disconnectIcon()}</button>
+        {#if qrNetwork}
+          <button class="backButton" type="button" aria-label={copy("Back to networks")} on:click={() => qrNetwork = ""}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M15 5l-7 7 7 7" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /></svg></button>
+          <h3 class="qrTitle">{networkLabel(qrNetwork)} · QR</h3>
+        {:else}
+          {#if connectorStep}
+            <button class="backButton" type="button" disabled={working} aria-label={copy("Back to networks")} on:click={leaveConnectorStep}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M15 5l-7 7 7 7" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /></svg></button>
+          {:else if evmStep}
+            <button class="backButton" type="button" disabled={working} aria-label={copy("Back to networks")} on:click={() => { evmStep = null; query = ""; void tick().then(() => searchInput?.focus()); }}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M15 5l-7 7 7 7" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /></svg></button>
+          {/if}
+          <label class="walletSearch"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="1.7" /><path d="m20 20-4-4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" /></svg><input type="search" bind:this={searchInput} bind:value={query} disabled={working} placeholder={connectorStep ? copy("Search wallets") : copy("Search networks or currencies")} aria-label={copy("Search wallets")} aria-controls="wallet-search-results" autocomplete="off" spellcheck="false" on:input={() => error = ""} /></label>
+          {#if query}<button class="clearSearch" type="button" disabled={working} aria-label={copy("Clear wallet search")} on:click={clearSearch}>×</button>{/if}
+          {#if account?.session && !connectorStep && !evmStep}
+            <button type="button" class="cardAction" disabled={account.disconnectDisabled || !!account.progress || Boolean(busy)}
+              aria-label={copy("Sign out of OTC")} on:click={account.onDisconnect}>{@render disconnectIcon()}</button>
+          {/if}
         {/if}
         <button class="closeButton" type="button" aria-label={copy("Close wallet dialog")} on:click={() => closeWalletDialog()}><kbd>esc</kbd><svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m7 7 10 10m0-10L7 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" /></svg></button>
       </div>
@@ -508,12 +513,10 @@
           <section class="section">
             {#if qrNetwork}
               <div class="qrEntry">
-                <h3>{networkLabel(qrNetwork)} · QR</h3>
-                <QrAddressInput network={qrNetwork} label={$locale === "ru" ? "Адрес получения без подключения кошелька" : "Payout address without connecting a wallet"} bind:value={qrValue} bind:valid={qrValid} />
+                <QrAddressInput autoScan network={qrNetwork} label={$locale === "ru" ? "Адрес получения без подключения кошелька" : "Payout address without connecting a wallet"} bind:value={qrValue} bind:valid={qrValid} />
                 {#if qrValid}<AddressQr network={qrNetwork} address={qrValue.trim()} />{/if}
                 <button type="button" disabled={!qrValid} on:click={() => saveQr(qrValue.trim())}>{$locale === "ru" ? "Использовать для получения" : "Use for payouts"}</button>
                 {#if $qrAddresses[qrNetwork]}<button type="button" on:click={() => saveQr("")}>{$locale === "ru" ? "Удалить адрес" : "Remove address"}</button>{/if}
-                <button type="button" on:click={() => qrNetwork = ""}>{copy("Back to networks")}</button>
               </div>
             {:else if connectorStep}
               {@const step = connectorStep}
@@ -611,7 +614,7 @@
               {#if !results.length}<div class="emptySearch" role="status"><strong>{copy("No wallets found")}</strong><span>{copy("Try a different search.")}</span></div>{/if}
             {/if}
           </section>
-          {#if mobile && !$wallets.evm && !evmStep && (!connectorStep || ($walletConnectionNetwork && connectorStep.family === "evm")) && (!$walletConnectionRequest || $walletConnectionRequest.networks.some(network => walletFamily(network) === "evm"))}
+          {#if mobile && !qrNetwork && !$wallets.evm && !evmStep && (!connectorStep || ($walletConnectionNetwork && connectorStep.family === "evm")) && (!$walletConnectionRequest || $walletConnectionRequest.networks.some(network => walletFamily(network) === "evm"))}
             <section class="mobileWallets" aria-label={copy("Mobile wallet apps")}>
               <h3>{copy("Open Pay3Flow in a wallet app")}</h3>
               <p>{copy("Choose your wallet app. Pay3Flow will reopen inside its browser, where the wallet can connect directly.")}</p>
@@ -646,6 +649,7 @@
   .walletChoice.connected { margin-block: 4px; border-radius: 9px; background: var(--color-panel-soft); }
   .walletRow { display: flex; align-items: center; }
   .walletRow :global(.optionCard) { min-width: 0; flex: 1; }
+  .qrTitle { margin: 0; flex: 1; }
   .qrEntry { display: grid; gap: 12px; padding: 12px; }
   .qrEntry :global(.code) { max-width: 175px; }
   .qrEntry button { background: transparent; padding: 12px; color: inherit; border: 1px solid var(--color-border); border-radius: 12px; cursor: pointer; }

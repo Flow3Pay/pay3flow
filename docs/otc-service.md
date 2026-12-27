@@ -48,12 +48,17 @@ bounce disabled. External payments have no WalletConnect supplement.
 | Stablecoin | EVER deposit QR | Wallet transfer, then EVER address |
 | Both | Wallet transfer | Wallet transfer |
 
-The payout prompt accepts a raw address typed, pasted or decoded on the device
-from a camera frame or image. The user must review and confirm it. The wallet
-menu also offers **QR** on an unconnected network. This sets a payout address
-for the page, displays its network-only code and prefills the next payout
-prompt for review. A connected wallet takes
-precedence. These addresses grant no signing or account privileges.
+The payout prompt opens the QR scanner immediately if the address is empty.
+The browser controls camera permission. Images and video are decoded on the
+device. Choosing an image, pasting or typing an address also works without
+camera access. A valid address appears as a QR code with token and network
+icons for review. The user must confirm the address before it is saved.
+
+The wallet menu also offers **QR** on an unconnected network. This sets a
+payout address for the page and displays its network-only code. The next
+payout prompt shows the saved address and QR code without opening the camera.
+A connected wallet takes precedence. These addresses grant no signing or
+account privileges.
 The local wallet icons are from [Meteor](https://meteorwallet.app/logo512.png)
 and [Tonkeeper](https://cdn.prod.website-files.com/614c99cf4f23700c8aa3752a/67894a5b18626943c462eaef_Tonkeeper.png).
 
