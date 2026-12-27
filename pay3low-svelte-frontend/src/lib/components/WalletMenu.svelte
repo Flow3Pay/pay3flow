@@ -15,7 +15,6 @@
   import { mobileWalletLinks, type MobileWalletLink } from "$lib/mobile-wallet-links";
   import { qrAddresses, walletDialogMode, otcWalletDialog, walletConnectionNetwork, walletConnectionRequest, completeWalletConnection, venueWalletMenu, openWalletDialog, closeWalletDialog } from "$lib/wallet-dialog";
   import QrAddressInput from "./QrAddressInput.svelte";
-  import AddressQr from "./AddressQr.svelte";
   import { networkLabel } from "$lib/otc/network";
   import PickerOptionCard from "./PickerOptionCard.svelte";
   import AvatarStudio from "./AvatarStudio.svelte";
@@ -63,7 +62,7 @@
   let avatarStudioOpen = false;
   let mobile = false;
   let appLinks: MobileWalletLink[] = [];
-  type ConnectorOption = { id: string; name: string; icon?: string };
+  type ConnectorOption = { id: string; name: string; icon?: string; qr?: boolean };
   type ConnectorStep = { family: WalletFamily; network: string; label: string; options: ConnectorOption[]; previousQuery: string };
   let connectorStep: ConnectorStep | null = null;
   type NetworkStep = { networks: { family: WalletFamily; network: string; label: string; icon: string; keywords: string }[] };
@@ -309,7 +308,7 @@
     if (!open || handoff) return;
     if (event.key === "Escape") {
       event.preventDefault(); event.stopImmediatePropagation();
-      if (qrNetwork) qrNetwork = "";
+      if (qrNetwork) leaveQr();
       else if (connectorStep && !working) leaveConnectorStep();
       else closeWalletDialog();
       return;
@@ -358,14 +357,15 @@
     const mode = get(walletDialogMode);
     const wallet = $wallets[family];
     const proof = provenAddress(requestedNetwork ? get(otcWalletDialog) : account, network);
-    const reconnect = !request && (wallet || proof || requestedNetwork);
+    const allowQr = !request && !requestedNetwork && !wallet?.address && account?.qrNetworks?.includes(network);
+    const reconnect = !allowQr && !request && (wallet || proof || requestedNetwork);
     let options: ConnectorOption[] = [];
     busy = family;
     error = "";
     try {
       if (family === "evm") {
         options = await evmWalletChoices();
-        if (!options.length) throw new Error(copy("No injected EVM wallet was found in this browser"));
+        if (!options.length && !allowQr) throw new Error(copy("No injected EVM wallet was found in this browser"));
       } else if (family === "solana" || family === "sui" || family === "ton") {
         options = await extraExecutionWalletChoices(network);
       }
@@ -381,7 +381,14 @@
       await connect(family, network, preferred);
       return;
     }
-    if (options.length > 1 || (!proof && (options[0]?.id === "walletconnect" || (requestedNetwork && family === "evm")))) {
+    if (allowQr) {
+      // Keep the native chooser for networks that normally connect directly.
+      if (family === "near" || family === "everscale") {
+        options = [{ id: "", name: family === "near" ? "NEAR Wallet Selector" : "EVER Wallet", icon: choices.find(c => c.family === family)?.icon }];
+      }
+      options = [...options, { id: "otc-payout-qr", name: $locale === "ru" ? "QR-код" : "QR code", icon: "/icons/wallets/qr.svg", qr: true }];
+    }
+    if (allowQr || options.length > 1 || (!proof && (options[0]?.id === "walletconnect" || (requestedNetwork && family === "evm")))) {
       const label = [...choices, ...evmNetworkChoices].find(choice => choice.network === network)?.label ?? network;
       connectorStep = { family, network, label, options, previousQuery: query };
       query = "";
@@ -390,6 +397,20 @@
       return;
     }
     await connect(family, network, options[0]?.id);
+  }
+
+  function selectConnector(step: ConnectorStep, option: ConnectorOption) {
+    if (!option.qr) return connect(step.family, step.network, option.id || undefined);
+    qrNetwork = step.network;
+    qrValue = $qrAddresses[step.network] || "";
+    qrValid = false;
+    error = "";
+    void tick().then(() => dialog?.querySelector<HTMLElement>(".backButton")?.focus());
+  }
+
+  function leaveQr() {
+    qrNetwork = "";
+    void tick().then(() => dialog?.querySelector<HTMLElement>(".connector-options .optionCard:last-of-type")?.focus());
   }
 
   function leaveConnectorStep() {
@@ -491,7 +512,7 @@
       <button type="button" class="sheetHandle" tabindex="-1" aria-label={copy("Close wallet dialog")} on:pointerdown={startSheetDrag} on:pointermove={moveSheetDrag} on:pointerup={endSheetDrag} on:pointercancel={cancelSheetDrag} on:click={(event) => { if (event.detail === 0 || dragDistance === 0) closeWalletDialog(); }}><span aria-hidden="true"></span></button>
       <div class="walletHeading">
         {#if qrNetwork}
-          <button class="backButton" type="button" aria-label={copy("Back to networks")} on:click={() => qrNetwork = ""}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M15 5l-7 7 7 7" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /></svg></button>
+          <button class="backButton" type="button" aria-label={$locale === "ru" ? "Назад к кошелькам" : "Back to wallets"} on:click={leaveQr}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M15 5l-7 7 7 7" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /></svg></button>
           <h3 class="qrTitle">{networkLabel(qrNetwork)} · QR</h3>
         {:else}
           {#if connectorStep}
@@ -513,8 +534,7 @@
           <section class="section">
             {#if qrNetwork}
               <div class="qrEntry">
-                <QrAddressInput autoScan network={qrNetwork} label={$locale === "ru" ? "Адрес получения без подключения кошелька" : "Payout address without connecting a wallet"} bind:value={qrValue} bind:valid={qrValid} />
-                {#if qrValid}<AddressQr network={qrNetwork} address={qrValue.trim()} />{/if}
+                <QrAddressInput autoScan payout network={qrNetwork} label={$locale === "ru" ? "Адрес получения без подключения кошелька" : "Payout address without connecting a wallet"} bind:value={qrValue} bind:valid={qrValid} />
                 <button type="button" disabled={!qrValid} on:click={() => saveQr(qrValue.trim())}>{$locale === "ru" ? "Использовать для получения" : "Use for payouts"}</button>
                 {#if $qrAddresses[qrNetwork]}<button type="button" on:click={() => saveQr("")}>{$locale === "ru" ? "Удалить адрес" : "Remove address"}</button>{/if}
               </div>
@@ -522,7 +542,7 @@
               {@const step = connectorStep}
               <div class="connector-options" role="region" aria-label={copy("Choose a compatible wallet")}>
                 <h3 class="stepTitle">{copy("Choose a wallet for {network}", { network: step.label })}</h3>
-                {#each connectorResults as option (option.id)}
+                {#each connectorResults as option (option)}
                   <PickerOptionCard
                     role="button"
                     name={option.name}
@@ -530,7 +550,7 @@
                     initials={option.name.slice(0, 2).toUpperCase()}
                     disabled={working}
                     ariaLabel={$walletConnectionRequest ? option.name : copy("Connect with {wallet}", { wallet: option.name })}
-                    onSelect={() => connect(step.family, step.network, option.id)}
+                    onSelect={() => selectConnector(step, option)}
                   />
                 {/each}
                 {#if !connectorResults.length}<div class="emptySearch" role="status"><strong>{copy("No wallets found")}</strong><span>{copy("Try a different search.")}</span></div>{/if}
@@ -565,11 +585,6 @@
                       ariaLabel={busy === choice.family ? copy("Connecting…") : label}
                       onSelect={() => selectChoice(choice.family, choice.network)}
                     />
-                    {#if account?.qrNetworks?.includes(choice.network) && !address}
-                      <button class="cardAction qrChoice" type="button" disabled={working} aria-label={`QR · ${choice.label}`}
-                        title={$qrAddresses[network] || "QR"}
-                        on:click={() => { qrNetwork = network; qrValue = $qrAddresses[network] || ""; }}>QR{$qrAddresses[network] ? " ✓" : ""}</button>
-                    {/if}
                     {#if connected}
                       {@const amlNetwork = wallet?.family === "evm" ? evmNetwork(wallet.chainId) : network}
                       {#if address && amlNetwork}
@@ -651,10 +666,8 @@
   .walletRow :global(.optionCard) { min-width: 0; flex: 1; }
   .qrTitle { margin: 0; flex: 1; }
   .qrEntry { display: grid; gap: 12px; padding: 12px; }
-  .qrEntry :global(.code) { max-width: 175px; }
   .qrEntry button { background: transparent; padding: 12px; color: inherit; border: 1px solid var(--color-border); border-radius: 12px; cursor: pointer; }
   .qrEntry button:disabled { opacity: .5; cursor: default; }
-  .cardAction.qrChoice { color: var(--color-accent-text); font-weight: bold; }
   .cardAction, .info, .payoutToggle { display: grid; place-items: center; flex: none; padding: 0; border: 0; background: transparent; color: var(--color-text-soft); }
   .cardAction, .payoutToggle { width: 44px; margin-right: 6px; }
   .cardAction:hover, .info:hover { color: var(--color-text); }

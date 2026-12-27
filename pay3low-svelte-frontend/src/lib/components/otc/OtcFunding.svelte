@@ -184,10 +184,7 @@
             {:else}
               <span class="network">{networkLabel(destination)}</span>
               <h2 id="qr-title">{say("Receive", "Получить")} {selling ? order.terms.usdt_amount : order.terms.ever_amount} {selling ? token : "EVER"}</h2>
-              {#if valid}
-                <div class="preview"><AddressQr address={address.trim()} network={destination} token={selling ? token : "EVER"} /></div>
-              {/if}
-              <QrAddressInput autoScan network={destination} label={say("Your payout address", "Ваш адрес получения")} bind:value={address} bind:valid disabled={busy} />
+              <QrAddressInput autoScan payout token={selling ? token : "EVER"} network={destination} label={say("Your payout address", "Ваш адрес получения")} bind:value={address} bind:valid disabled={busy} />
               <p>{say("Check the network and full address. You cannot change it after confirmation.", "Проверьте сеть и полный адрес. После подтверждения изменить его нельзя.")}</p>
               <button class="next" disabled={busy || !valid} on:click={proceed}>{say("Confirm address", "Подтвердить адрес")}</button>
             {/if}
@@ -225,7 +222,6 @@
   .close { position: absolute; top: 11px; right: 12px; padding: 5px 10px; border: none; font-size: 22px; }
   .address { display: flex; gap: 10px; justify-content: space-between; align-items: center; padding-left: 12px; border-radius: 10px; background: var(--color-surface); border: 1px solid var(--color-border); }
   .address button { border: none; color: var(--color-accent-text); }
-  .preview { width: min(100%, 26dvh); margin: auto; }
   .next { background: var(--color-accent); color: #152016; border: none; font-size: 15px; font-weight: 650; }
   .funding { display: grid; min-width: 0; gap: 8px; padding: 14px 18px; border: 1px solid var(--color-border-strong); border-radius: var(--otc-card-radius, 15px); background: var(--exchange-card-bg); font-size: 13px; overflow-wrap: anywhere; }
   .amount, .summary { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: baseline; }

@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount, tick } from "svelte";
+  import AddressQr from "./AddressQr.svelte";
+  import PhoneQr from "./PhoneQr.svelte";
   import { locale } from "$lib/i18n";
   import { networkLabel } from "$lib/otc/network";
   import { isValidWalletAddress } from "$lib/wallet-address";
@@ -10,6 +12,8 @@
   export let label: string;
   export let disabled = false;
   export let autoScan = false;
+  export let payout = false;
+  export let token = "";
 
   let video: HTMLVideoElement;
   let stream: MediaStream | undefined;
@@ -31,6 +35,13 @@
     if (autoScan && !value.trim()) void scan();
   });
   onDestroy(stop);
+
+  function fromPhone(address: string) {
+    if (value.trim()) return;
+    stop();
+    error = "";
+    value = address;
+  }
 
   // No image or video data leaves the browser. Never follow URLs from a code.
   async function decode(source: CanvasImageSource, width: number, height: number, revision: number) {
@@ -78,14 +89,14 @@
     function failed() {
       if (generation !== revision) return;
       stop();
-      error = say("Camera unavailable. Choose an image or type the address.", "Камера недоступна. Выберите изображение или введите адрес.");
+      error = say("Camera unavailable. Paste or type your address.", "Камера недоступна. Вставьте или введите адрес.");
     }
   }
 
-  async function readImage(input: HTMLInputElement) {
-    const file = input.files?.[0];
-    if (!file) return;
-    input.value = "";
+  async function paste(event: ClipboardEvent) {
+    const file = event.clipboardData?.files[0];
+    if (!file?.type.startsWith("image/")) return;
+    event.preventDefault();
     stop();
     error = "";
     const revision = generation;
@@ -99,6 +110,13 @@
 </script>
 
 <div class="entry">
+  {#if payout}
+    {#if valid}
+      <AddressQr address={value.trim()} {network} {token} />
+    {:else if !value.trim()}
+      {#key network}<PhoneQr {network} {token} onAddress={fromPhone} />{/key}
+    {/if}
+  {/if}
   {#if scanning}
     <div class="scanner">
       <video bind:this={video} muted playsinline></video>
@@ -107,20 +125,17 @@
   {/if}
   <label>{label}
     <textarea rows="2" bind:value {disabled} autocomplete="off" spellcheck="false" placeholder={networkLabel(network)}
-      on:input={() => { stop(); error = ""; }}></textarea>
+      on:paste={paste} on:input={() => { stop(); error = ""; }}></textarea>
   </label>
   <div class="actions">
-    {#if scanning || !autoScan || !valid}
+    {#if scanning || !autoScan || (!valid && !error)}
       <button type="button" {disabled} on:click={scanning ? stop : scan}>
         {scanning ? say("Stop camera", "Остановить камеру") : autoScan ? say("Use camera", "Включить камеру") : say("Scan QR", "Сканировать QR")}
       </button>
     {/if}
-    <label class="file">{say("Open image", "Открыть фото")}
-      <input {disabled} type="file" accept="image/*" on:change={event => readImage(event.currentTarget)} />
-    </label>
   </div>
   {#if error || (value.trim() && !valid)}
-    <span role="alert">{error || say(`Enter a valid ${networkLabel(network)} address.`, `Введите корректный адрес ${networkLabel(network)}.`)}</span>
+    <span role="alert" class:hint={payout && !value.trim()}>{error || say(`Enter a valid ${networkLabel(network)} address.`, `Введите корректный адрес ${networkLabel(network)}.`)}</span>
   {/if}
 </div>
 
@@ -128,10 +143,10 @@
   .entry, label { display: grid; gap: 10px; min-width: 0; text-align: left; }
   textarea { width: 100%; box-sizing: border-box; padding: 12px; border-radius: 10px; border: 1px solid var(--color-border-strong); font: 14px/1.5 var(--font-mono); background: transparent; color: inherit; overflow-wrap: anywhere; resize: vertical; }
   .actions { display: flex; gap: 8px; }
-  button, .file { flex: 1; position: relative; display: grid; place-items: center; border: 1px solid var(--color-border); border-radius: 10px; background: transparent; color: inherit; cursor: pointer; padding: 12px 4px; }
-  .file:focus-within { outline: 2px solid var(--color-focus); }
-  input { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; }
+  .entry :global(.code) { width: min(100%, 228px, 28dvh); }
+  button { flex: 1; position: relative; display: grid; place-items: center; border: 1px solid var(--color-border); border-radius: 10px; background: transparent; color: inherit; cursor: pointer; padding: 12px 4px; }
   .scanner { display: grid; justify-items: center; gap: 8px; text-align: center; }
-  video { width: min(100%, 26dvh); aspect-ratio: 1; object-fit: cover; background: #060910; border-radius: 12px; }
+  video { width: min(100%, 18dvh); aspect-ratio: 1; object-fit: cover; background: #060910; border-radius: 12px; }
   span { color: var(--color-danger); }
+  .hint { color: var(--color-text-faint); font-size: 13px; }
 </style>
