@@ -186,13 +186,15 @@ test("wallet search finds connected addresses and keeps focus when disconnecting
 test("wallet dialog yields to the NEAR selector and returns after cancellation", async ({ page }) => {
   await setup(page, "missing");
   await page.getByRole("button", { name: "Connect NEAR wallet", exact: true }).click();
+  await page.getByRole("button", { name: "Connect with NEAR Wallet Selector" }).click();
   const selector = page.locator("#near-wallet-selector-modal .nws-modal-wrapper.open");
   await expect(selector).toBeVisible({ timeout: 15000 });
   await expect(page.locator(".walletBackdrop")).toBeHidden();
   await selector.locator(".close-button").click();
-  const dialog = page.getByRole("dialog", { name: "Wallet connections", exact: true });
+  const dialog = page.locator("#wallet-connections");
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole("alert")).toHaveText("NEAR wallet connection was cancelled");
+  await page.keyboard.press("Escape");
   await expect(dialog.getByRole("button", { name: "Connect NEAR wallet", exact: true })).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
@@ -257,10 +259,11 @@ for (const [mode, error] of [
   ["network", "Switch EVER Wallet to Everscale mainnet and try again."],
   ["reject", "Connection rejected"],
   ["invalid", "Unlock EVER Wallet and authorize this website."],
-]) test(`Everscale handles ${mode} without retaining a session`, async ({ page }) => {
+]) test(`Everscale handles ${mode} without retaining a session`, async ({ page, isMobile }) => {
   await setup(page, mode);
   await page.getByRole("button", { name: "Connect Everscale wallet", exact: true }).click();
-  await expect(page.getByRole("dialog", { name: "Wallet connections" }).getByRole("alert")).toHaveText(error);
+  if (isMobile && mode === "missing") await expect(page.getByRole("link", { name: "Open in SparX Wallet" })).toBeVisible();
+  else await expect(page.getByRole("dialog", { name: "Wallet connections" }).getByRole("alert")).toHaveText(error);
   await expect(page.locator(".walletMenu").getByRole("button", { name: "Connect wallet", exact: true })).toBeVisible();
   expect(await page.evaluate(() => localStorage.getItem("pay3flow.wallet-families"))).toBeNull();
   if (mode === "network") expect(await page.evaluate(() => (window as any).everCalls.some((call: any) => call.method === "requestPermissions"))).toBe(false);
@@ -331,6 +334,7 @@ test("NEAR selector connects a compatible injected Trust Wallet", async ({ page 
   });
   await setup(page, "missing");
   await page.getByRole("button", { name: "Connect NEAR wallet", exact: true }).click();
+  await page.getByRole("button", { name: "Connect with NEAR Wallet Selector" }).click();
   const trust = page.locator("#near-wallet-selector-modal").getByText("Trust Wallet", { exact: true });
   await expect(trust).toBeVisible();
   await expect(page.locator(".walletBackdrop")).toBeHidden();

@@ -348,6 +348,7 @@ test("NEAR publication opens the NEAR selector and uses the connected NEAR accou
   const picker = page.getByRole("dialog", { name: "Choose USDT network" });
   await picker.getByRole("option").filter({ hasText: "NEAR" }).click();
   await page.getByRole("button", { name: "Connect NEAR wallet", exact: true }).click();
+  await page.getByRole("button", { name: /NEAR Wallet Selector/ }).click();
   const selector = page.locator("#near-wallet-selector-modal .nws-modal-wrapper.open");
   await expect(selector).toBeVisible({ timeout: 15_000 });
   await selector.locator(".close-button").click({ timeout: 5_000 });
@@ -1569,19 +1570,26 @@ test("TON QR starts a TON Connect DApp request with this site's manifest", async
   const picker = page.locator("#wallet-connections");
   await picker.getByRole("button", { name: "Connect TON wallet" }).click();
   await picker.getByRole("button", { name: "Connect with QR code" }).click();
-  const modal = page.locator(isMobile ? "[data-tc-wallets-modal-universal-mobile]" : "[data-tc-wallets-modal-universal-desktop]");
-  await expect(modal).toBeVisible();
-  await expect(picker).toBeHidden();
+  const pairing = picker.getByTestId("wallet-pairing");
+  const code = pairing.getByTestId("address-qr");
+  await expect(code).toBeVisible();
+  await expect(page.locator("[data-tc-wallets-modal-universal-mobile], [data-tc-wallets-modal-universal-desktop]")).toHaveCount(0);
+  const uri = new URL(await decodeQr(page, code));
+  expect(uri.protocol).toBe("tc:");
+  expect(uri.searchParams.get("id")).toMatch(/^[a-f0-9]{64}$/);
+  const request = JSON.parse(uri.searchParams.get("r")!);
+  expect(request.manifestUrl).toBe(new URL("/tonconnect-manifest.json", page.url()).href);
+  expect(request.items).toContainEqual({ name: "ton_addr", network: "-239" });
   if (isMobile) {
-    await expect(modal.getByRole("button", { name: "View all wallets" })).toBeVisible();
-  } else {
-    const uri = new URL(await decodeQr(page, modal.locator("svg[width]").first()));
-    expect(uri.protocol).toBe("tc:");
-    expect(uri.searchParams.get("id")).toMatch(/^[a-f0-9]{64}$/);
-    const request = JSON.parse(uri.searchParams.get("r")!);
-    expect(request.manifestUrl).toBe(new URL("/tonconnect-manifest.json", page.url()).href);
-    expect(request.items).toContainEqual({ name: "ton_addr", network: "-239" });
+    await expect(pairing.getByRole("link", { name: "Open in Tonkeeper" })).toHaveAttribute("href", uri.href.replace("tc://", "tonkeeper-tc://"));
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await expect(code).toBeVisible();
   }
+  await picker.getByRole("button", { name: "Back to wallets" }).click();
+  await expect(code).toHaveCount(0);
+  await picker.getByRole("button", { name: isMobile ? "Connect with Mobile wallet apps" : "Connect with QR code" }).click();
+  await expect(code).toBeVisible();
+  expect(new URL(await decodeQr(page, code)).searchParams.get("id")).not.toBe(uri.searchParams.get("id"));
   expect(calls.some(c => c.path === "/wallet/qr" || c.path === "/wallet/aml")).toBe(false);
 });
 
@@ -1591,20 +1599,21 @@ test("TON QR waits for approval, allows retry after cancellation and disconnects
     body: `
       export class TonConnectUI {
         setConnectionNetwork(chain) { this.chain = chain; }
-        onStatusChange(callback) { this.auth = callback; return () => {}; }
-        onModalStateChange(callback) { this.modal = callback; return () => {}; }
-        async openModal() {
-          this.modal({ status: "opened" });
-          window.finishPairing = approve => {
-            if (approve) {
+        onStatusChange(callback, fail) { this.auth = callback; this.fail = fail; return () => { this.auth = null; }; }
+        connector = {
+          getWallets: async () => [{ bridgeUrl: "https://bridge.example" }],
+          connect: (bridges, { signal }) => {
+            if (!bridges.length || signal.aborted) throw new Error("No active bridge");
+            window.finishPairing = approve => {
+              delete window.finishPairing;
+              if (!approve) return this.fail(new Error("Declined"));
               this.connected = true;
               this.account = { chain: this.chain, address: "0:" + "7".repeat(64) };
               this.auth({ account: this.account });
-            }
-            this.modal({ status: "closed" });
-            delete window.finishPairing;
-          };
-        }
+            };
+            return "tc://?v=2&id=test";
+          }
+        };
         async disconnect() { window.disconnected = true; }
       }
     `,
@@ -1617,7 +1626,7 @@ test("TON QR waits for approval, allows retry after cancellation and disconnects
   for (const approve of [false, true]) {
     await qr.click();
     await page.waitForFunction(() => !!(window as any).finishPairing);
-    await expect(picker).toBeHidden();
+    await expect(picker.getByTestId("wallet-pairing")).toBeVisible();
     expect(calls.some(c => c.path === "/wallet/aml")).toBe(false);
     await page.evaluate(ok => (window as any).finishPairing(ok), approve);
     if (!approve) await expect(qr).toBeVisible();
@@ -1638,8 +1647,11 @@ test("NEAR QR requests HERE Wallet sign-in through Wallet Selector", async ({ pa
           let accounts = [];
           return {
             getAccounts: async () => accounts,
-            signIn: async ({ contractId }) => {
+            signIn: async ({ contractId, strategy, signal }) => {
               window.hereContract = contractId;
+              await strategy.onRequested("request-id");
+              await new Promise(resolve => window.approveHere = resolve);
+              signal.throwIfAborted();
               accounts = [{ accountId: "qr-user.near" }];
               emitter.emit("signedIn", { accounts, contractId, methodNames: [] });
               return accounts;
@@ -1656,8 +1668,13 @@ test("NEAR QR requests HERE Wallet sign-in through Wallet Selector", async ({ pa
   await picker.getByRole("button", { name: "Connect NEAR wallet" }).click();
   await expect(picker.getByRole("button", { name: "Connect with NEAR Wallet Selector" })).toBeVisible();
   await picker.getByRole("button", { name: "Connect with QR code" }).click();
+  const code = picker.getByTestId("wallet-pairing").getByTestId("address-qr");
+  await expect(code).toBeVisible();
+  expect(await decodeQr(page, code)).toBe("https://my.herewallet.app/request/request-id");
+  expect(calls.some(c => c.path === "/wallet/aml")).toBe(false);
+  await page.evaluate(() => (window as any).approveHere());
   await expect(picker.getByRole("button", { name: "Disconnect NEAR wallet" })).toBeVisible({ timeout: 15_000 });
-  expect(await page.evaluate(() => (window as any).hereContract)).toBe("intents.near");
+  expect(await page.evaluate(() => (window as any).hereContract)).toBe("");
   await expect.poll(() => calls.find(c => c.path === "/wallet/aml")?.body).toMatchObject({ network: "near", address: "qr-user.near" });
   expect(calls.some(c => c.path === "/wallet/qr")).toBe(false);
 });
@@ -1684,7 +1701,9 @@ test("EVM QR is offered alongside WalletConnect only when a relay is configured"
   expect(calls.some(call => call.path === "/wallet/qr" || call.path === "/wallet/aml" || call.path.startsWith("/session"))).toBe(false);
 });
 
-test("EVM QR opens the WalletConnect view and signs the OTC challenge through the approved relay", async ({ page }) => {
+const wcProposal = "wc:" + "a".repeat(64) + "@2?relay-protocol=irn&symKey=" + "b".repeat(64) + "&expiryTimestamp=2000000000";
+
+test("EVM QR renders the live WalletConnect URI and signs the OTC challenge through the approved relay", async ({ page, isMobile }) => {
   test.skip(!process.env.PUBLIC_REOWN_PROJECT_ID?.trim(), "A configured Reown project enables the relay choice");
   // Keep the real Wagmi account and signing code, replacing just the remote transport and AppKit modal.
   await page.route(/\/@reown_appkit-adapter-wagmi\.js(?:\?|$)/, route => route.fulfill({
@@ -1706,30 +1725,30 @@ test("EVM QR opens the WalletConnect view and signs the OTC challenge through th
       export function createAppKit({ adapters, projectId, metadata }) {
         const { state } = adapters[0].wagmiConfig;
         return {
-          getAddress() { return undefined; },
-          subscribeAccount(cb) { this.approved = cb; return () => {}; },
-          subscribeState(cb) { this.changed = cb; return () => {}; },
-          async open({ view, namespace }) {
+          async ready() {},
+          resetWalletConnectUri() { this.uri = null; },
+          resetConnectingWallet() {},
+          subscribeWalletConnectUri(cb) { this.changed = cb; return () => { this.changed = null; }; },
+          getWalletConnectUri() { return { wcUri: this.uri }; },
+          async prefetchWalletConnectUri() {
             if (!projectId || metadata.url !== location.origin) throw new Error("Missing DApp config");
-            window.pairing = { view, namespace };
-            this.changed({ open: true });
-            window.respond = type => {
-              delete window.respond;
-              if (!type) return this.changed({ open: false });
-              const address = "${eth}";
-              const connector = {
-                type, getChainId: async () => 1,
-                getProvider: async () => ({
-                  request: async ({ method }) => {
-                    window.relayMethod = method;
-                    return "0x" + "1".repeat(130);
-                  }
-                })
-              };
-              state.connections.set("wc", { accounts: [address], chainId: 1, connector });
-              state.status = "connected";
-              this.approved({ address });
+            this.uri = "${wcProposal}";
+            this.changed();
+            const type = await new Promise(resolve => window.respond = resolve);
+            delete window.respond;
+            if (!type) throw new Error("Declined");
+            const address = "${eth}";
+            const connector = {
+              type, getChainId: async () => 1,
+              getProvider: async () => ({
+                request: async ({ method }) => {
+                  window.relayMethod = method;
+                  return "0x" + "1".repeat(130);
+                }
+              })
             };
+            state.connections.set("wc", { accounts: [address], chainId: 1, connector });
+            state.status = "connected";
           }
         };
       }
@@ -1744,8 +1763,10 @@ test("EVM QR opens the WalletConnect view and signs the OTC challenge through th
   for (const answer of ["", "injected", "walletConnect"]) {
     await qr.click();
     await page.waitForFunction(() => !!(window as any).respond);
-    await expect(picker).toBeHidden();
-    expect(await page.evaluate(() => (window as any).pairing)).toEqual({ view: "ConnectingWalletConnectBasic", namespace: "eip155" });
+    const pairing = picker.getByTestId("wallet-pairing");
+    await expect(pairing).toBeVisible();
+    expect(await decodeQr(page, pairing.getByTestId("address-qr"))).toBe(wcProposal);
+    if (isMobile) await expect(pairing.getByRole("link", { name: "Open in MetaMask" })).toHaveAttribute("href", "metamask://wc?uri=" + encodeURIComponent(wcProposal));
     expect(calls.some(c => c.path.startsWith("/session"))).toBe(false);
     await page.evaluate(type => (window as any).respond(type), answer);
     if (answer !== "walletConnect") await expect(qr).toBeVisible();
@@ -1758,18 +1779,30 @@ test("EVM QR opens the WalletConnect view and signs the OTC challenge through th
   expect(calls.some(c => c.path === "/wallet/qr")).toBe(false);
 });
 
-test("Solana QR uses the mainnet WalletConnect adapter for the session", async ({ page }) => {
+test("Solana QR only accepts the active mainnet WalletConnect proposal", async ({ page, isMobile }) => {
   test.skip(!process.env.PUBLIC_REOWN_PROJECT_ID?.trim(), "A configured Reown project enables the relay choice");
-  await page.route(/\/(?:@walletconnect_solana-adapter\.js|@walletconnect\/solana-adapter\/dist\/adapter\.js)(?:\?|$)/, route => route.fulfill({
+  await page.route(/\/@walletconnect_sign-client\.js(?:\?|$)/, route => route.fulfill({
     contentType: "application/javascript",
     body: `
-      export class WalletConnectWalletAdapter {
-        constructor({ network, options }) {
-          if (network !== "mainnet-beta" || !options.projectId || options.metadata.url !== location.origin) throw new Error("Missing Solana config");
+      export default class SignClient {
+        static async init({ projectId, metadata }) {
+          if (!projectId || metadata.url !== location.origin) throw new Error("Missing Solana config");
+          window.approvals = [];
+          return new SignClient();
         }
-        async connect() { this.publicKey = { toBase58: () => "GPcpfFvrycKRemZR4DHKAFVenxtoRhTVjJ5S4AxUjhBU" }; }
-        on(event, handler) { if (event === "disconnect") this.closed = handler; }
-        async disconnect() { this.closed(); }
+        async connect({ requiredNamespaces: { solana } }) {
+          const chain = "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp";
+          if (solana.chains[0] !== chain || !solana.methods.includes("solana_signMessage") || !solana.methods.includes("solana_signTransaction")) throw new Error("Missing Solana methods");
+          const account = chain + ":GPcpfFvrycKRemZR4DHKAFVenxtoRhTVjJ5S4AxUjhBU";
+          return {
+            uri: "${wcProposal}",
+            approval: () => new Promise(resolve => window.approvals.push(topic =>
+              resolve({ topic, namespaces: { solana: { ...solana, accounts: [account] } } })))
+          };
+        }
+        on() {}
+        off() {}
+        async disconnect({ topic }) { window.closedTopic = topic; }
       }
     `,
   }));
@@ -1778,10 +1811,22 @@ test("Solana QR uses the mainnet WalletConnect adapter for the session", async (
   const picker = page.locator("#wallet-connections");
   await picker.getByRole("button", { name: "Connect Solana wallet" }).click();
   await picker.getByRole("button", { name: "Connect with QR code" }).click();
+  const pairing = picker.getByTestId("wallet-pairing");
+  await expect(pairing.getByTestId("address-qr")).toBeVisible();
+  expect(await decodeQr(page, pairing.getByTestId("address-qr"))).toBe(wcProposal);
+  if (isMobile) await expect(pairing.getByRole("link", { name: "Open in Trust Wallet" })).toHaveAttribute("href", "trust://wc?uri=" + encodeURIComponent(wcProposal));
+  await page.keyboard.press("Escape");
+  await picker.getByRole("button", { name: "Connect with QR code" }).click();
+  await expect(pairing.getByTestId("address-qr")).toBeVisible();
+  await page.evaluate(() => (window as any).approvals[0]("stale"));
+  await expect.poll(() => page.evaluate(() => (window as any).closedTopic)).toBe("stale");
+  expect(calls.some(c => c.path === "/wallet/aml")).toBe(false);
+  await page.evaluate(() => (window as any).approvals[1]("active"));
   const disconnect = picker.getByRole("button", { name: "Disconnect Solana wallet" });
   await expect(disconnect).toBeVisible();
   expect(await page.evaluate(() => localStorage.getItem("pay3flow.extra-wallet.solana"))).toBe("walletconnect");
   await disconnect.click();
+  await expect.poll(() => page.evaluate(() => (window as any).closedTopic)).toBe("active");
   await expect(picker.getByRole("button", { name: "Connect Solana wallet" })).toBeVisible();
   expect(calls.some(c => c.path === "/wallet/qr")).toBe(false);
 });
