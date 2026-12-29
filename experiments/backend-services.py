@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""Check Compose, Kubernetes and every Axum route through a local Caddy gateway.
+
+Run from the repository root with Python 3, PyYAML, Ruby, Caddy and Docker
+Compose. CADDY and COMPOSE may point at standalone binaries. No cluster or
+Docker daemon is needed. Set BASE_REF to compare routes with a git revision.
+"""
+import contextlib
+import http.client
+import http.server
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+
+import yaml
+
+ROLES = ("swap", "users", "otc", "b2b")
+GATEWAY = Path("deploy/backend.Caddyfile").read_text()
+ROUTES = re.compile(r'\.route\(\s*"([^"]+)"\s*,\s*(\w+)\(')
+
+
+def routes():
+    files = ["server/routing/api.rs", "otc/http.rs", "hex.rs"]
+    found, previous = [], []
+    for file in files:
+        path = Path("backend/src") / file
+        source = path.read_text().split("#[cfg(test)]")[0]
+        if base := os.getenv("BASE_REF"):
+            original = subprocess.check_output(["git", "show", f"{base}:{path}"], text=True)
+            previous.extend(ROUTES.findall(original.split("#[cfg(test)]")[0]))
+        for section in re.split(r"(?=pub(?:\(crate\))? fn )", source):
+            role = "swap"
+            if file == "otc/http.rs":
+                role = "users" if "fn user_routes(" in section else "otc"
+            elif match := re.match(r"pub fn (users|otc|b2b)\(", section):
+                role = match[1]
+            found.extend((path, verb, role) for path, verb in ROUTES.findall(section))
+    if previous:
+        assert sorted(previous) == sorted((path, verb) for path, verb, _ in found)
+    assert {role for _, _, role in found} == set(ROLES)
+    return found
+
+
+def resources(raw):
+    return {(item["kind"], item["metadata"]["name"]): item for item in yaml.safe_load_all(raw)}
+
+
+def check_deployments(objects):
+    gateway = objects["ConfigMap", "pay3flow-gateway"]
+    assert gateway["data"]["Caddyfile"] == GATEWAY
+    images, databases = set(), set()
+    for role in ROLES:
+        name = "pay3flow-" + role
+        service = objects["Service", name]["spec"]
+        pod = objects["Deployment", name]["spec"]["template"]
+        assert service["selector"] == pod["metadata"]["labels"]
+        assert service["ports"][0]["port"] == 8080
+        container = pod["spec"]["containers"][0]
+        assert container["command"] == ["pay3flow-backend", role]
+        assert container["readinessProbe"]["httpGet"]["path"] == "/health/ready"
+        assert bool(pod["spec"].get("initContainers")) == (role != "swap")
+        images.add(container["image"])
+        env = {item["name"]: item for item in container["env"]}
+        databases.add(json.dumps(env["DATABASE_URL"]))
+        assert ("TG_BOT_TOKEN" in env) == (role == "users")
+        assert ("OTC_TREASURY_KEY_TON" in env) == (role == "otc")
+    assert len(images) == len(databases) == 1
+
+
+def deployments(paths):
+    compose = [os.environ["COMPOSE"]] if "COMPOSE" in os.environ else ["docker", "compose"]
+    services = json.loads(subprocess.check_output(compose + ["config", "--format", "json"]))["services"]
+    roles = [services["pay3flow-" + role] for role in ROLES]
+    assert [item["command"] for item in roles] == [["pay3flow-backend", role] for role in ROLES]
+    assert len({item["image"] for item in roles}) == 1
+    assert sum("build" in item for item in roles) == 1
+    assert len({item["environment"]["DATABASE_URL"] for item in roles}) == 1
+    assert all("ports" not in item for item in roles)
+    assert services["backend"]["ports"][0]["published"] == "8080"
+    for mode in ["external", "in-cluster"]:
+        env = dict(PAY3FLOW_DATABASE_MODE=mode, PAY3FLOW_DATABASE_URL="postgres://fixture/db",
+                   PAY3FLOW_REDIS_URL="redis://fixture", PAY3FLOW_INGRESS_TLS_SECRET="fixture",
+                   PATH=os.environ["PATH"])
+        objects = resources(subprocess.check_output(["ruby", "deploy/render.rb"], env=env))
+        check_deployments(objects)
+        assert (("StatefulSet", "pay3flow-postgres") in objects) == (mode == "in-cluster")
+        service = objects["Service", "pay3flow-backend"]["spec"]
+        assert service["ports"][0]["nodePort"] == 30081
+        assert service["selector"] == objects["Deployment", "pay3flow-gateway"]["spec"]["template"]["metadata"]["labels"]
+        ingress = objects["Ingress", "pay3flow"]["spec"]
+        assert ingress["tls"][0]["secretName"] == "fixture"
+        prefixes = [p["path"] for p in ingress["rules"][0]["http"]["paths"]
+                    if p["backend"]["service"]["name"] == "pay3flow-backend"]
+        for path, _, _ in paths:
+            assert any(path == prefix or path.startswith(prefix + "/") for prefix in prefixes), path
+    original = yaml.safe_load(Path("deploy/backend.yaml.in").read_text())
+    original["status"] = {"readyReplicas": 1}
+    migrated = resources(subprocess.check_output(
+        ["ruby", "deploy/render.rb", "--split-backend", "localhost/pay3flow/backend:test"],
+        input=json.dumps(original).encode()))
+    check_deployments(migrated)
+    assert ("Service", "pay3flow-backend") not in migrated
+    print("Compose, both database modes, TLS ingress and live deployment migration passed")
+
+
+class Upstream(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        assert self.path == "/health/ready"
+        self.send_response(200 if self.server.ready else 503)
+        self.end_headers()
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(json.dumps([self.server.role, self.path,
+                                     self.headers.get("Authorization"), body.decode()]).encode())
+
+    def log_message(self, *args):
+        pass
+
+
+@contextlib.contextmanager
+def gateway(ports):
+    with tempfile.TemporaryDirectory() as directory:
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        config = GATEWAY.replace("\n:8080 {", f"\nhttp://127.0.0.1:{port} {{\n\tbind 127.0.0.1")
+        for role, upstream in ports.items():
+            config = config.replace(f"pay3flow-{role}:8080", f"127.0.0.1:{upstream}")
+        path = Path(directory) / "Caddyfile"
+        path.write_text(config)
+        with subprocess.Popen([os.getenv("CADDY", "caddy"), "run", "--config", path]) as server:
+            try:
+                for _ in range(100):
+                    try:
+                        socket.create_connection(("127.0.0.1", port)).close()
+                        break
+                    except ConnectionRefusedError:
+                        assert server.poll() is None
+                        time.sleep(0.05)
+                yield port
+            finally:
+                server.terminate()
+
+
+def proxy(paths):
+    ports, servers = {}, {}
+    with contextlib.ExitStack() as stack:
+        for role in ROLES:
+            server = stack.enter_context(http.server.HTTPServer(("127.0.0.1", 0), Upstream))
+            servers[role] = server
+            server.ready = True
+            server.role = role
+            thread = threading.Thread(target=server.serve_forever, args=(0.05,))
+            thread.start()
+            stack.callback(thread.join)
+            stack.callback(server.shutdown)
+            ports[role] = server.server_port
+        with gateway(ports) as port, contextlib.closing(http.client.HTTPConnection("127.0.0.1", port)) as client:
+            for failed in (None, *ROLES):
+                if failed:
+                    servers[failed].ready = False
+                client.request("GET", "/health/ready")
+                response = client.getresponse()
+                response.read()
+                assert response.status == (503 if failed else 200), failed
+                if failed:
+                    servers[failed].ready = True
+            for path, _, role in paths:
+                url = re.sub(r":\w+|\{\w+\}", "example", path) + "?query=one%2Btwo"
+                client.request("POST", url, "payload", {"Authorization": "Bearer test"})
+                response = client.getresponse()
+                assert response.status == 200, (url, response.status)
+                assert json.loads(response.read()) == [role, url, "Bearer test", "payload"], url
+    print(f"Gateway preserved paths, queries, authorization and payloads for {len(paths)} routes")
+
+
+if __name__ == "__main__":
+    paths = routes()
+    deployments(paths)
+    proxy(paths)

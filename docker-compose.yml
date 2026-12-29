@@ -1,3 +1,55 @@
+# Build one immutable backend image. Each process selects its own routes and workers.
+x-backend: &backend
+  image: pay3flow-backend:local
+  pull_policy: never
+  depends_on:
+    pay3flow-swap:
+      condition: service_healthy
+  healthcheck:
+    test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health/ready"]
+    interval: 5s
+    timeout: 4s
+    retries: 12
+  restart: unless-stopped
+  env_file:
+    - path: ./backend/.env
+      required: false
+  environment: &backend-env
+    RUST_LOG: info
+    HTTP_ADDR: 0.0.0.0:8080
+    FLOWAML_URL: http://flowaml:8787
+    FLOWAML_API_KEY: ${FLOWAML_API_KEY:-dev-flowaml-key-change-me}
+    DATABASE_URL: postgres://pay3flow:pay3flow@postgres:5432/pay3flow
+    JWT_SECRET: ${JWT_SECRET:-dev-secret-change-me}
+    AP_ORIGIN: http://backend:8080
+    AP_HANDLE: pay3flow
+    AP_KEY_PATH: /app/data/ap-key.pem
+    AP_REQUIRE_SIGNATURES: "false"
+    FMATCH_INBOX: http://fmatch:7277/inbox/actra
+    FMATCH_ACTOR_ID: http://fmatch:7277/actor/actra
+    SECRETS_KEY: ${SECRETS_KEY:-dev-secrets-key-change-me}
+    SERVICE_FEE_PERCENT: 0.7
+    FX_SOURCE: mock
+    FX_MARGIN_PERCENT: 1.0
+    ADMIN_TOKEN: ${ADMIN_TOKEN:-dev-admin-token-change-me}
+    REDIS_URL: redis://redis:6379
+    PAIRS_CACHE_TTL_SECS: "300"
+    P2P_SEARCH_ENABLED: "true"
+    P2P_SEARCH_TIMEOUT_MS: "4000"
+    P2P_SEARCH_CACHE_TTL_MS: "5000"
+
+# Do not pass the bot or treasury credentials from backend/.env to unrelated roles.
+x-no-bot: &no-bot
+  TG_BOT_TOKEN: ""
+  TG_CHAT_ID: ""
+  TG_CHANNEL_ID: ""
+
+x-no-treasury: &no-treasury
+  OTC_TREASURY_KEY_ETHEREUM: ""
+  OTC_TREASURY_KEY_SOLANA: ""
+  OTC_TREASURY_KEY_NEAR: ""
+  OTC_TREASURY_KEY_TON: ""
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -44,46 +96,57 @@ services:
       postgres:
         condition: service_healthy
 
-  backend:
+  pay3flow-swap:
+    <<: *backend
     build:
       context: .
       dockerfile: backend/Dockerfile
-    container_name: pay3flow-backend
-    restart: unless-stopped
-    env_file:
-      - path: ./backend/.env
-        required: false
-    ports:
-      - "8080:8080"
+    pull_policy: build
+    command: ["pay3flow-backend", "swap"]
     environment:
-      RUST_LOG: info
-      HTTP_ADDR: 0.0.0.0:8080
-      FLOWAML_URL: http://flowaml:8787
-      FLOWAML_API_KEY: ${FLOWAML_API_KEY:-dev-flowaml-key-change-me}
-      DATABASE_URL: postgres://pay3flow:pay3flow@postgres:5432/pay3flow
-      JWT_SECRET: ${JWT_SECRET:-dev-secret-change-me}
-      AP_ORIGIN: http://backend:8080
-      AP_HANDLE: pay3flow
-      AP_KEY_PATH: /app/data/ap-key.pem
-      AP_REQUIRE_SIGNATURES: "false"
-      FMATCH_INBOX: http://fmatch:7277/inbox/actra
-      FMATCH_ACTOR_ID: http://fmatch:7277/actor/actra
-      SECRETS_KEY: ${SECRETS_KEY:-dev-secrets-key-change-me}
-      SERVICE_FEE_PERCENT: 0.7
-      FX_SOURCE: mock
-      FX_MARGIN_PERCENT: 1.0
-      ADMIN_TOKEN: ${ADMIN_TOKEN:-dev-admin-token-change-me}
-      REDIS_URL: redis://redis:6379
-      PAIRS_CACHE_TTL_SECS: "300"
-      P2P_SEARCH_ENABLED: "true"
-      P2P_SEARCH_TIMEOUT_MS: "4000"
-      P2P_SEARCH_CACHE_TTL_MS: "5000"
+      <<: [*backend-env, *no-treasury, *no-bot]
     volumes:
       - backend_data:/app/data
     depends_on:
       postgres:
         condition: service_healthy
       redis:
+        condition: service_healthy
+
+  pay3flow-users:
+    <<: *backend
+    command: ["pay3flow-backend", "users"]
+    environment:
+      <<: [*backend-env, *no-treasury]
+
+  pay3flow-otc:
+    <<: *backend
+    command: ["pay3flow-backend", "otc"]
+    environment:
+      <<: [*backend-env, *no-bot]
+
+  pay3flow-b2b:
+    <<: *backend
+    command: ["pay3flow-backend", "b2b"]
+    environment:
+      <<: [*backend-env, *no-treasury, *no-bot]
+
+  backend:
+    image: caddy:2-alpine
+    container_name: pay3flow-backend
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./deploy/backend.Caddyfile:/etc/caddy/Caddyfile:ro
+    depends_on:
+      pay3flow-swap:
+        condition: service_healthy
+      pay3flow-users:
+        condition: service_healthy
+      pay3flow-otc:
+        condition: service_healthy
+      pay3flow-b2b:
         condition: service_healthy
 
   fmatch-postgres:

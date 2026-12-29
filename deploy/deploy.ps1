@@ -9,9 +9,9 @@
       2. streams `git archive <revision>` to /root/pay3flow-releases/<revision>
       3. builds backend + frontend images on the host with nerdctl
          (skip with -ReuseImages when the images already exist for the tag)
-      4. snapshots both deployments + ConfigMap to
+      4. snapshots all application deployments + ConfigMap to
          /var/lib/pay3flow/backups/<image_tag> (never overwritten)
-      5. patches both deployments, waits for rollout + public readiness
+      5. patches all application deployments, waits for rollout + public readiness
       6. verifies readiness, fiat benchmarks and the frontend home page
       7. on any failure restores the snapshot and waits for rollout
 
@@ -133,29 +133,29 @@ for service in backend frontend; do
 done
 
 backup="/var/lib/pay3flow/backups/`$image_tag"
-test ! -e "`$backup/backend-before.json" || { echo "Backup already exists: `$backup" >&2; exit 1; }
+test ! -e "`$backup" || { echo "Backup already exists: `$backup" >&2; exit 1; }
 install -d -m 700 "`$backup"
-for service in backend frontend; do kube get deployment "pay3flow-`$service" -o json > "`$backup/`$service-before.json"; done
+for service in swap users otc b2b frontend; do kube get deployment "pay3flow-`$service" -o json > "`$backup/`$service-before.json"; done
 kube get configmap pay3flow-config -o json > "`$backup/config-before.json"
 
 restore() {
   status=`$?
   if [[ "`$status" -ne 0 ]]; then
-    echo "Rollout failed; restoring both previous deployment specifications." >&2
-    for service in backend frontend; do
+    echo "Rollout failed; restoring previous deployment specifications." >&2
+    for service in swap users otc b2b frontend; do
       jq '{spec:.spec}' "`$backup/`$service-before.json" > "`$backup/`$service-rollback.json"
       kube patch deployment "pay3flow-`$service" --type=merge --patch-file "`$backup/`$service-rollback.json" || true
     done
     jq '{data:.data}' "`$backup/config-before.json" > "`$backup/config-rollback.json"
     kube patch configmap pay3flow-config --type=merge --patch-file "`$backup/config-rollback.json" || true
-    for service in backend frontend; do kube rollout status "deployment/pay3flow-`$service" --timeout=5m || true; done
+    for service in swap users otc b2b frontend; do kube rollout status "deployment/pay3flow-`$service" --timeout=5m || true; done
   fi
   exit "`$status"
 }
 trap restore EXIT
 
-for service in backend frontend; do
-  patch=`$(jq -n --arg service "`$service" --arg tag "`$image_tag" --arg revision "`$revision" --arg solana_rpc "`$solana_rpc" --arg sui_rpc "`$sui_rpc" --arg aptos_rpc "`$aptos_rpc" --arg ton_api "`$ton_api" --arg ton_manifest "`$ton_manifest" '{spec:{template:{metadata:{annotations:{"pay3flow.io/source-revision":`$revision}},spec:{containers:[({name:`$service,image:("localhost/pay3flow/"+`$service+":"+`$tag),imagePullPolicy:"IfNotPresent"} + (if `$service == "frontend" then {env:[{name:"PUBLIC_SOLANA_RPC_URL",value:`$solana_rpc},{name:"PUBLIC_SUI_RPC_URL",value:`$sui_rpc},{name:"PUBLIC_APTOS_RPC_URL",value:`$aptos_rpc},{name:"PUBLIC_TON_API_URL",value:`$ton_api},{name:"PUBLIC_TONCONNECT_MANIFEST_URL",value:`$ton_manifest},{name:"PUBLIC_REOWN_PROJECT_ID",valueFrom:{secretKeyRef:{name:"pay3flow-secrets",key:"PUBLIC_REOWN_PROJECT_ID",optional:true}}}]} elif `$service == "backend" then {env:[{name:"OTC_FEE_RECIPIENTS",valueFrom:{secretKeyRef:{name:"pay3flow-secrets",key:"OTC_FEE_RECIPIENTS"}}},{name:"OTC_TREASURY_KEY_ETHEREUM",valueFrom:{secretKeyRef:{name:"pay3flow-secrets",key:"OTC_TREASURY_KEY_ETHEREUM",optional:true}}},{name:"OTC_TREASURY_KEY_SOLANA",valueFrom:{secretKeyRef:{name:"pay3flow-secrets",key:"OTC_TREASURY_KEY_SOLANA",optional:true}}},{name:"OTC_TREASURY_KEY_NEAR",valueFrom:{secretKeyRef:{name:"pay3flow-secrets",key:"OTC_TREASURY_KEY_NEAR",optional:true}}},{name:"OTC_TREASURY_KEY_TON",valueFrom:{secretKeyRef:{name:"pay3flow-secrets",key:"OTC_TREASURY_KEY_TON",optional:true}}},{name:"OTC_TON_API_KEY",valueFrom:{secretKeyRef:{name:"pay3flow-secrets",key:"OTC_TON_API_KEY",optional:true}}},{name:"OTC_TONCENTER_API_KEY",valueFrom:{secretKeyRef:{name:"pay3flow-secrets",key:"OTC_TONCENTER_API_KEY",optional:true}}}]} else {} end))]}}}}')
+for service in swap users otc b2b frontend; do
+  patch=`$(jq -n --arg service "`$service" --arg tag "`$image_tag" --arg revision "`$revision" --arg solana_rpc "`$solana_rpc" --arg sui_rpc "`$sui_rpc" --arg aptos_rpc "`$aptos_rpc" --arg ton_api "`$ton_api" --arg ton_manifest "`$ton_manifest" '(if `$service == "frontend" then "frontend" else "backend" end) as `$image | {spec:{template:{metadata:{annotations:{"pay3flow.io/source-revision":`$revision}},spec:{containers:[({name:`$image,image:("localhost/pay3flow/"+`$image+":"+`$tag),imagePullPolicy:"IfNotPresent"} + (if `$service == "frontend" then {env:[{name:"PUBLIC_SOLANA_RPC_URL",value:`$solana_rpc},{name:"PUBLIC_SUI_RPC_URL",value:`$sui_rpc},{name:"PUBLIC_APTOS_RPC_URL",value:`$aptos_rpc},{name:"PUBLIC_TON_API_URL",value:`$ton_api},{name:"PUBLIC_TONCONNECT_MANIFEST_URL",value:`$ton_manifest},{name:"PUBLIC_REOWN_PROJECT_ID",valueFrom:{secretKeyRef:{name:"pay3flow-secrets",key:"PUBLIC_REOWN_PROJECT_ID",optional:true}}}]} elif `$service == "otc" then {env:[{name:"OTC_FEE_RECIPIENTS",valueFrom:{secretKeyRef:{name:"pay3flow-secrets",key:"OTC_FEE_RECIPIENTS"}}},{name:"OTC_TREASURY_KEY_ETHEREUM",valueFrom:{secretKeyRef:{name:"pay3flow-secrets",key:"OTC_TREASURY_KEY_ETHEREUM",optional:true}}},{name:"OTC_TREASURY_KEY_SOLANA",valueFrom:{secretKeyRef:{name:"pay3flow-secrets",key:"OTC_TREASURY_KEY_SOLANA",optional:true}}},{name:"OTC_TREASURY_KEY_NEAR",valueFrom:{secretKeyRef:{name:"pay3flow-secrets",key:"OTC_TREASURY_KEY_NEAR",optional:true}}},{name:"OTC_TREASURY_KEY_TON",valueFrom:{secretKeyRef:{name:"pay3flow-secrets",key:"OTC_TREASURY_KEY_TON",optional:true}}},{name:"OTC_TON_API_KEY",valueFrom:{secretKeyRef:{name:"pay3flow-secrets",key:"OTC_TON_API_KEY",optional:true}}},{name:"OTC_TONCENTER_API_KEY",valueFrom:{secretKeyRef:{name:"pay3flow-secrets",key:"OTC_TONCENTER_API_KEY",optional:true}}}]} else {} end))]}}}}')
   kube patch deployment "pay3flow-`$service" --type=strategic -p "`$patch"
   kube rollout status "deployment/pay3flow-`$service" --timeout=8m
   wait_ready

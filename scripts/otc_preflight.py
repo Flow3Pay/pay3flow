@@ -65,7 +65,7 @@ def main():
 
     if args.ssh:
         try:
-            deployment = json.loads(kube("get", "deployment", "pay3flow-backend", "-o", "json"))
+            deployment = json.loads(kube("get", "deployment", "pay3flow-otc", "-o", "json"))
             container = next(c for c in deployment["spec"]["template"]["spec"]["containers"]
                              if c["name"] == "backend")
             config_path = next(e["value"] for e in container["env"]

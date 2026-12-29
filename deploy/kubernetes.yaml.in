@@ -241,6 +241,8 @@ spec:
             - name: registry
               mountPath: /kaniko/.docker
 ---
+$PAY3FLOW_BACKEND_RESOURCES
+---
 apiVersion: v1
 kind: Service
 metadata:
@@ -249,195 +251,12 @@ metadata:
 spec:
   type: NodePort
   selector:
-    app.kubernetes.io/name: pay3flow-backend
+    app.kubernetes.io/name: pay3flow-gateway
   ports:
     - name: http
       port: 8080
       targetPort: http
       nodePort: 30081
----
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: pay3flow-backend
-  namespace: $PAY3FLOW_NAMESPACE
-  labels:
-    app.kubernetes.io/name: pay3flow-backend
-spec:
-  replicas: 1
-  selector:
-    matchLabels:
-      app.kubernetes.io/name: pay3flow-backend
-  template:
-    metadata:
-      labels:
-        app.kubernetes.io/name: pay3flow-backend
-    spec:
-      imagePullSecrets:
-        - name: pay3flow-registry
-      dnsConfig:
-        options:
-          - name: ndots
-            value: "1"
-          - name: single-request-reopen
-      containers:
-        - name: backend
-          image: $PAY3FLOW_IMAGE_REGISTRY/backend:$PAY3FLOW_IMAGE_TAG
-          imagePullPolicy: Always
-          ports:
-            - name: http
-              containerPort: 8080
-          env:
-            - name: DATABASE_URL
-              valueFrom:
-                secretKeyRef:
-                  name: pay3flow-secrets
-                  key: DATABASE_URL
-            - name: REDIS_URL
-              valueFrom:
-                secretKeyRef:
-                  name: pay3flow-secrets
-                  key: REDIS_URL
-            - name: JWT_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: pay3flow-secrets
-                  key: JWT_SECRET
-            - name: SECRETS_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: pay3flow-secrets
-                  key: SECRETS_KEY
-            - name: ADMIN_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: pay3flow-secrets
-                  key: ADMIN_TOKEN
-            - name: NEAR_INTENTS_JWT
-              valueFrom:
-                secretKeyRef:
-                  name: pay3flow-secrets
-                  key: NEAR_INTENTS_JWT
-            - name: OTC_FEE_RECIPIENTS
-              valueFrom:
-                secretKeyRef:
-                  name: pay3flow-secrets
-                  key: OTC_FEE_RECIPIENTS
-                  optional: true
-            - name: OTC_TREASURY_KEY_ETHEREUM
-              valueFrom:
-                secretKeyRef:
-                  name: pay3flow-secrets
-                  key: OTC_TREASURY_KEY_ETHEREUM
-                  optional: true
-            - name: OTC_TREASURY_KEY_SOLANA
-              valueFrom:
-                secretKeyRef:
-                  name: pay3flow-secrets
-                  key: OTC_TREASURY_KEY_SOLANA
-                  optional: true
-            - name: OTC_TREASURY_KEY_NEAR
-              valueFrom:
-                secretKeyRef:
-                  name: pay3flow-secrets
-                  key: OTC_TREASURY_KEY_NEAR
-                  optional: true
-            - name: OTC_TREASURY_KEY_TON
-              valueFrom:
-                secretKeyRef:
-                  name: pay3flow-secrets
-                  key: OTC_TREASURY_KEY_TON
-                  optional: true
-            - name: OTC_TON_API_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: pay3flow-secrets
-                  key: OTC_TON_API_KEY
-                  optional: true
-            - name: OTC_TONCENTER_API_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: pay3flow-secrets
-                  key: OTC_TONCENTER_API_KEY
-                  optional: true
-            - name: HEX_TRADING_ENABLED
-              value: "$PAY3FLOW_HEX_TRADING_ENABLED"
-            - name: BESTCHANGE_API_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: pay3flow-secrets
-                  key: BESTCHANGE_API_KEY
-            - name: SYMBIOSIS_PARTNER_ID
-              valueFrom:
-                secretKeyRef:
-                  name: pay3flow-secrets
-                  key: SYMBIOSIS_PARTNER_ID
-            - name: ZEROX_API_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: pay3flow-secrets
-                  key: ZEROX_API_KEY
-                  optional: true
-            - name: CRYPTO_OFFICE_API_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: pay3flow-secrets
-                  key: CRYPTO_OFFICE_API_TOKEN
-                  optional: true
-            - name: CRYPTO_OFFICE_PUBLIC_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: pay3flow-secrets
-                  key: CRYPTO_OFFICE_PUBLIC_KEY
-                  optional: true
-            - name: CRYPTO_OFFICE_SECRET_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: pay3flow-secrets
-                  key: CRYPTO_OFFICE_SECRET_KEY
-                  optional: true
-            - name: BARTER_API_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: pay3flow-secrets
-                  key: BARTER_API_KEY
-            - name: TG_BOT_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: pay3flow-secrets
-                  key: TG_BOT_TOKEN
-                  optional: true
-            - name: TG_CHAT_ID
-              valueFrom:
-                secretKeyRef:
-                  name: pay3flow-secrets
-                  key: TG_CHAT_ID
-                  optional: true
-                  optional: true
-          readinessProbe:
-            httpGet:
-              path: /health/ready
-              port: http
-            initialDelaySeconds: 10
-            periodSeconds: 10
-          livenessProbe:
-            httpGet:
-              path: /health
-              port: http
-            initialDelaySeconds: 30
-            periodSeconds: 20
-          volumeMounts:
-            - name: backend-data
-              mountPath: /app/data
-            - name: backend-config
-              mountPath: /app/config.toml
-              subPath: config.toml
-      volumes:
-        - name: backend-data
-          emptyDir: {}
-        - name: backend-config
-          configMap:
-            name: pay3flow-config
 ---
 apiVersion: v1
 kind: Service
@@ -535,6 +354,48 @@ spec:
       http:
         paths:
           - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: pay3flow-backend
+                port:
+                  name: http
+          - path: /pay
+            pathType: Prefix
+            backend:
+              service:
+                name: pay3flow-backend
+                port:
+                  name: http
+          - path: /marketplace
+            pathType: Prefix
+            backend:
+              service:
+                name: pay3flow-backend
+                port:
+                  name: http
+          - path: /candidates
+            pathType: Prefix
+            backend:
+              service:
+                name: pay3flow-backend
+                port:
+                  name: http
+          - path: /scalar
+            pathType: Prefix
+            backend:
+              service:
+                name: pay3flow-backend
+                port:
+                  name: http
+          - path: /openapi.json
+            pathType: Prefix
+            backend:
+              service:
+                name: pay3flow-backend
+                port:
+                  name: http
+          - path: /metrics
             pathType: Prefix
             backend:
               service:

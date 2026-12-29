@@ -190,7 +190,7 @@ for executable in $kubectl $k3s $nerdctl
 end
 remote 'sudo -n true'; or die 'Passwordless sudo is required on the deployment host.'
 remote "sudo '$kubectl' kubectl get namespace '$namespace' >/dev/null"; or die "Kubernetes namespace is unavailable: $namespace"
-remote "sudo '$kubectl' kubectl -n '$namespace' get deployment/pay3flow-backend deployment/pay3flow-frontend configmap/pay3flow-config secret/pay3flow-secrets >/dev/null"; or die 'Pay3Flow Kubernetes resources are not bootstrapped.'
+remote "sudo '$kubectl' kubectl -n '$namespace' get deployment/pay3flow-swap deployment/pay3flow-users deployment/pay3flow-otc deployment/pay3flow-b2b deployment/pay3flow-gateway deployment/pay3flow-frontend configmap/pay3flow-config secret/pay3flow-secrets >/dev/null"; or die 'Pay3Flow Kubernetes resources are not bootstrapped.'
 
 for key in DATABASE_URL REDIS_URL JWT_SECRET SECRETS_KEY ADMIN_TOKEN NEAR_INTENTS_JWT BESTCHANGE_API_KEY
     remote "sudo '$kubectl' kubectl -n '$namespace' get secret pay3flow-secrets -o jsonpath='{.data.$key}' | grep -q ."; or die "Secret pay3flow-secrets is missing key: $key"
@@ -248,29 +248,41 @@ test (string sub --start 1 --length 12 -- $source_backend_id) = (string sub --st
 test (string sub --start 1 --length 12 -- $source_frontend_id) = (string sub --start 1 --length 12 -- $runtime_frontend_id); or die 'Imported frontend image ID does not match the build output.'
 test (string sub --start 1 --length 12 -- $runtime_backend_id) != (string sub --start 1 --length 12 -- $runtime_frontend_id); or die 'Backend and frontend unexpectedly resolve to the same image ID.'
 
-set old_backend_image (remote "sudo '$kubectl' kubectl -n '$namespace' get deployment pay3flow-backend -o jsonpath='{.spec.template.spec.containers[0].image}'" | string trim)
+set backend_roles swap users otc b2b
+set old_backend_images
+for role in $backend_roles
+    set -a old_backend_images (remote "sudo '$kubectl' kubectl -n '$namespace' get deployment pay3flow-$role -o jsonpath='{.spec.template.spec.containers[0].image}'" | string trim)
+end
 set old_frontend_image (remote "sudo '$kubectl' kubectl -n '$namespace' get deployment pay3flow-frontend -o jsonpath='{.spec.template.spec.containers[0].image}'" | string trim)
 set rollout_started 0
 
 function rollback_images
     if test $rollout_started -eq 1
         echo 'Rollout failed; restoring the previous images.' >&2
-        remote "sudo '$kubectl' kubectl -n '$namespace' set image deployment/pay3flow-backend backend='$old_backend_image'" >/dev/null 2>&1; or true
+        for i in (seq (count $backend_roles))
+            remote "sudo '$kubectl' kubectl -n '$namespace' set image deployment/pay3flow-$backend_roles[$i] backend='$old_backend_images[$i]'" >/dev/null 2>&1; or true
+        end
         remote "sudo '$kubectl' kubectl -n '$namespace' set image deployment/pay3flow-frontend frontend='$old_frontend_image'" >/dev/null 2>&1; or true
-        remote "sudo '$kubectl' kubectl -n '$namespace' rollout status --timeout=5m deployment/pay3flow-backend" >/dev/null 2>&1; or true
+        for i in (seq (count $backend_roles))
+            remote "sudo '$kubectl' kubectl -n '$namespace' rollout status --timeout=5m deployment/pay3flow-$backend_roles[$i]" >/dev/null 2>&1; or true
+        end
         remote "sudo '$kubectl' kubectl -n '$namespace' rollout status --timeout=5m deployment/pay3flow-frontend" >/dev/null 2>&1; or true
     end
 end
 
 set deployed_at (date -u +%Y-%m-%dT%H:%M:%SZ)
 set rollout_started 1
-set backend_patch "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"pay3flow.io/deployed-at\":\"$deployed_at\",\"pay3flow.io/source-revision\":\"$revision\"}},\"spec\":{\"containers\":[{\"name\":\"backend\",\"image\":\"$backend_image\",\"imagePullPolicy\":\"IfNotPresent\",\"env\":[{\"name\":\"OTC_FEE_RECIPIENTS\",\"valueFrom\":{\"secretKeyRef\":{\"name\":\"pay3flow-secrets\",\"key\":\"OTC_FEE_RECIPIENTS\",\"optional\":true}}},{\"name\":\"ZEROX_API_KEY\",\"valueFrom\":{\"secretKeyRef\":{\"name\":\"pay3flow-secrets\",\"key\":\"ZEROX_API_KEY\",\"optional\":true}}},{\"name\":\"BARTER_API_KEY\",\"valueFrom\":{\"secretKeyRef\":{\"name\":\"pay3flow-secrets\",\"key\":\"BARTER_API_KEY\",\"optional\":true}}},{\"name\":\"CRYPTO_OFFICE_API_TOKEN\",\"valueFrom\":{\"secretKeyRef\":{\"name\":\"pay3flow-secrets\",\"key\":\"CRYPTO_OFFICE_API_TOKEN\",\"optional\":true}}},{\"name\":\"CRYPTO_OFFICE_PUBLIC_KEY\",\"valueFrom\":{\"secretKeyRef\":{\"name\":\"pay3flow-secrets\",\"key\":\"CRYPTO_OFFICE_PUBLIC_KEY\",\"optional\":true}}},{\"name\":\"CRYPTO_OFFICE_SECRET_KEY\",\"valueFrom\":{\"secretKeyRef\":{\"name\":\"pay3flow-secrets\",\"key\":\"CRYPTO_OFFICE_SECRET_KEY\",\"optional\":true}}},{\"name\":\"BESTCHANGE_API_KEY\",\"valueFrom\":{\"secretKeyRef\":{\"name\":\"pay3flow-secrets\",\"key\":\"BESTCHANGE_API_KEY\"}}},{\"name\":\"SYMBIOSIS_PARTNER_ID\",\"valueFrom\":{\"secretKeyRef\":{\"name\":\"pay3flow-secrets\",\"key\":\"SYMBIOSIS_PARTNER_ID\"}}},{\"name\":\"TG_BOT_TOKEN\",\"valueFrom\":{\"secretKeyRef\":{\"name\":\"pay3flow-secrets\",\"key\":\"TG_BOT_TOKEN\",\"optional\":true}}},{\"name\":\"TG_CHAT_ID\",\"valueFrom\":{\"secretKeyRef\":{\"name\":\"pay3flow-secrets\",\"key\":\"TG_CHAT_ID\",\"optional\":true}}}] }]}}}}"
-# Resolve public API names before Kubernetes search suffixes, and use separate
-# sockets for A/AAAA lookups to avoid five-second resolver stalls.
-set backend_patch (string replace '"containers":' '"dnsConfig":{"options":[{"name":"ndots","value":"1"},{"name":"single-request-reopen"}]},"containers":' -- $backend_patch)
-printf '%s' $backend_patch | remote "sudo '$kubectl' kubectl -n '$namespace' patch deployment pay3flow-backend --type=strategic --patch-file=/dev/stdin"; or begin
-    rollback_images
-    exit 1
+# Secret references are configured per role by the Kubernetes renderer.
+set backend_patch "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"pay3flow.io/deployed-at\":\"$deployed_at\",\"pay3flow.io/source-revision\":\"$revision\"}},\"spec\":{\"containers\":[{\"name\":\"backend\",\"image\":\"$backend_image\",\"imagePullPolicy\":\"IfNotPresent\"}]}}}}"
+for role in $backend_roles
+    printf '%s' $backend_patch | remote "sudo '$kubectl' kubectl -n '$namespace' patch deployment pay3flow-$role --type=strategic --patch-file=/dev/stdin"; or begin
+        rollback_images
+        exit 1
+    end
+    remote "sudo '$kubectl' kubectl -n '$namespace' rollout status --timeout=10m deployment/pay3flow-$role"; or begin
+        rollback_images
+        exit 1
+    end
 end
 
 set frontend_patch "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"pay3flow.io/deployed-at\":\"$deployed_at\",\"pay3flow.io/source-revision\":\"$revision\"}},\"spec\":{\"containers\":[{\"name\":\"frontend\",\"image\":\"$frontend_image\",\"imagePullPolicy\":\"IfNotPresent\"}]}}}}"
@@ -285,16 +297,12 @@ printf '%s' $config_patch | remote "sudo '$kubectl' kubectl -n '$namespace' patc
     exit 1
 end
 
-remote "sudo '$kubectl' kubectl -n '$namespace' rollout status --timeout=10m deployment/pay3flow-backend"; or begin
-    rollback_images
-    exit 1
-end
 remote "sudo '$kubectl' kubectl -n '$namespace' rollout status --timeout=10m deployment/pay3flow-frontend"; or begin
     rollback_images
     exit 1
 end
 set rollout_started 0
-remote "sudo '$kubectl' kubectl -n '$namespace' get deployment pay3flow-backend pay3flow-frontend -o custom-columns=NAME:.metadata.name,READY:.status.readyReplicas,IMAGE:.spec.template.spec.containers[0].image"
+remote "sudo '$kubectl' kubectl -n '$namespace' get deployment pay3flow-swap pay3flow-users pay3flow-otc pay3flow-b2b pay3flow-frontend -o custom-columns=NAME:.metadata.name,READY:.status.readyReplicas,IMAGE:.spec.template.spec.containers[0].image"
 
 echo 'Checking the public route...'
 curl --fail --silent --show-error --max-time 30 "$public_url/" >/dev/null; or die 'Public root route check failed.'
