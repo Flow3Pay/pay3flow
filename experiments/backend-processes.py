@@ -14,7 +14,9 @@ import runpy
 import secrets
 import socket
 import subprocess
+import sys
 import tempfile
+import threading
 import time
 
 checks = runpy.run_path("experiments/backend-services.py")
@@ -43,6 +45,8 @@ def stop(process):
 
 
 def run(directory):
+    mock = runpy.run_path("backend/tests/b2b-route-pilot.py")
+    mock["TOKENS"].append(dict(assetId="nep141:tron.omft.near", blockchain="tron", symbol="TRX", decimals=6))
     ports = {}
     signing, encryption = secrets.token_hex(32), secrets.token_hex(32)
     db_port = free_port()
@@ -58,6 +62,11 @@ def run(directory):
                     "-D", cluster], check=True, stdout=subprocess.DEVNULL)
     ctl = [pg / "pg_ctl", "-D", cluster]
     with contextlib.ExitStack() as stack:
+        providers = stack.enter_context(mock["Providers"]())
+        thread = threading.Thread(target=providers.serve_forever)
+        thread.start()
+        stack.callback(thread.join)
+        stack.callback(providers.shutdown)
         subprocess.run(ctl + ["-l", directory / "postgres.log", "-o",
                        f"-h 127.0.0.1 -p {db_port} -k {directory} -c shared_buffers=12MB", "start"], check=True)
         stack.callback(subprocess.run, ctl + ["stop", "-m", "fast"], check=True)
@@ -67,11 +76,11 @@ def run(directory):
             config.write_text(f'http_addr = "127.0.0.1:{port}"\nap_key_path = "{directory}/key.pem"\n'
                               'b2b_enabled = true\np2p_search_enabled = false\n'
                               'ap_origin = "http://localhost:8080"\n'
-                              'near_intents_url = "http://127.0.0.1:1"\n')
+                              f'near_intents_url = "http://127.0.0.1:{providers.server_port}"\n')
             env = dict(PAY3FLOW_CONFIG_FILE=str(config), OTC_CONFIG_FILE=str(wallets), TOKIO_WORKER_THREADS="1",
                        DATABASE_URL=f"postgres://pay3flow@127.0.0.1:{db_port}/postgres",
                        JWT_SECRET=signing, SECRETS_KEY=encryption,
-                       HTTP_PROXY="http://127.0.0.1:1", HTTPS_PROXY="http://127.0.0.1:1")
+                       NO_PROXY="127.0.0.1", HTTP_PROXY="http://127.0.0.1:1", HTTPS_PROXY="http://127.0.0.1:1")
             log = directory / (role + ".log")
             with log.open("wb") as output:
                 process = subprocess.Popen([backend, role], cwd=directory, env=env,
@@ -89,6 +98,8 @@ def run(directory):
                 raise RuntimeError(f"{role} failed to become ready")
         with checks["gateway"](ports) as public:
             request(public, "/health/ready")
+            subprocess.run([sys.executable, "backend/tests/b2b-token-regression.py",
+                            "--origin", f"http://127.0.0.1:{public}"], check=True)
             body, _ = request(public, "/api/auth/register", {"email": "test@example.org", "code": "1234"})
             auth = {"Authorization": "Bearer " + json.loads(body)["token"]}
             request(public, "/api/auth/me", headers=auth)
