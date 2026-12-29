@@ -21,6 +21,7 @@ import time
 import yaml
 
 ROLES = ("swap", "users", "otc", "b2b")
+SERVICES = {"pay3flow-" + role for role in ROLES}
 GATEWAY = Path("deploy/backend.Caddyfile").read_text()
 ROUTES = re.compile(r'\.route\(\s*"([^"]+)"\s*,\s*(?:axum::routing::)?'
                     r'(get|post|put|delete)\([^)]*\)(?:\.(get|post|put|delete)\()?')
@@ -61,15 +62,24 @@ def independent_packages():
     metadata = json.loads(subprocess.check_output(
         ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"]))
     packages = {package["name"]: package for package in metadata["packages"]}
-    services = {"pay3flow-" + role for role in ROLES}
-    for service in services:
+    root = Path(metadata["workspace_root"])
+    owners = {Path(p["manifest_path"]).relative_to(root).parts[0] for p in packages.values()}
+    assert owners == set(ROLES), owners
+    for service in SERVICES:
         package = packages[service]
         assert Path(package["manifest_path"]).parent == Path(service.removeprefix("pay3flow-")).resolve()
         assert any(t["kind"] == ["bin"] and t["name"] == service for t in package["targets"])
+    for library in ("pay3flow-runtime", "pay3flow-wallets"):
+        assert all(t["kind"] == ["lib"] for t in packages[library]["targets"]), library
+    # Only the SWAP image includes the SQL tree. Test fixtures may use it as well.
+    migrators = {p["name"] for p in packages.values() for dep in p["dependencies"]
+                 if dep["name"] == "pay3flow-runtime" and dep["kind"] != "dev"
+                 and "migrations" in dep["features"]}
+    assert migrators == {"pay3flow-swap"}, migrators
     # Check library dependencies too, to catch indirect application coupling.
     for package in packages.values():
-        assert services.isdisjoint(d["name"] for d in package["dependencies"]), package["name"]
-    print("Four Cargo packages with independent executables and no application dependencies")
+        assert SERVICES.isdisjoint(d["name"] for d in package["dependencies"]), package["name"]
+    print("Four service directories with independent executables and no application dependencies")
 
 
 def resources(raw):
@@ -77,6 +87,8 @@ def resources(raw):
 
 
 def check_deployments(objects):
+    deployments = {name for kind, name in objects if kind == "Deployment"}
+    assert deployments - {"pay3flow-gateway", "pay3flow-frontend"} == SERVICES, deployments
     gateway = objects["ConfigMap", "pay3flow-gateway"]
     assert gateway["data"]["Caddyfile"] == GATEWAY
     images, databases = set(), set()
@@ -102,6 +114,9 @@ def check_deployments(objects):
 def deployments(paths):
     compose = [os.environ["COMPOSE"]] if "COMPOSE" in os.environ else ["docker", "compose"]
     services = json.loads(subprocess.check_output(compose + ["config", "--format", "json"]))["services"]
+    builds = {name for name, spec in services.items()
+              if spec.get("build", {}).get("dockerfile") == "deploy/service.Dockerfile"}
+    assert builds == SERVICES, builds
     roles = [services["pay3flow-" + role] for role in ROLES]
     for role, service in zip(ROLES, roles):
         assert service["image"] == f"pay3flow-{role}:local"
