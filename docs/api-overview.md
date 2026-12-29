@@ -125,7 +125,7 @@ POST /api/otc/attempts/:id/retry
 
 Wallet authentication, desk operations, optional escrow endpoints and live
 availability are defined in [the OTC service reference](otc-service.md) and
-[`otc/http.rs`](../backend/src/otc/http.rs). `OTC_CONFIG_FILE` and the separate
+[`otc/http.rs`](../otc/src/otc/http.rs). `OTC_CONFIG_FILE` and the separate
 live gate control availability; the exchange prototype auth flow does not
 replace OTC wallet proof. The older `/ws/otc` protocol is a separate surface.
 

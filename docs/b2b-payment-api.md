@@ -271,9 +271,9 @@ webhooks. It does not control the deposit address or the recipient.
 
 | Need | Existing code | Reuse |
 | --- | --- | --- |
-| Quote search and route graph | `backend/src/route_engine` | yes |
-| Executable gating | `backend/src/trustfile.rs` | yes |
-| OTC as a quote source | `backend/src/otc/route_provider.rs` | yes, extend later |
+| Quote search and route graph | `swap/src/route_engine` | yes |
+| Executable gating | `swap/src/trustfile.rs` | yes |
+| OTC as a quote source | `swap/src/otc_book.rs` | yes, extend later |
 | Intents provider | `NearIntentsProvider` | yes, add app fees and exact-in/out |
 | Chain confirmation | `otc_observers` policy | extract shared helpers |
 | Retries | `otc_outbox` | new webhook outbox |
@@ -283,7 +283,7 @@ webhooks. It does not control the deposit address or the recipient.
 
 ## 10. Data model
 
-New migration `backend/migrations/b2b.sql`. Prefix `b2b_`.
+New migration `shared/migrations/b2b.sql`. Prefix `b2b_`.
 
 ```sql
 CREATE TABLE b2b_merchants (
@@ -436,7 +436,7 @@ keys themselves.
 
 ### OpenAPI
 
-Add the B2B endpoints to `backend/src/server/openapi.rs` under a new `B2B`
+Add the B2B endpoints to `swap/src/server/openapi.rs` under a new `B2B`
 tag. The v1 document contains:
 
 - schemas `B2BQuoteRequest`, `B2BQuote`, `B2BTransfer`, `B2BTransferEvent`;
@@ -729,7 +729,7 @@ ledger; live stays disabled until approval; anonymous checkout still works.
   - e2e when relevant: `pnpm run test:e2e`.
   If the host cannot run a suite, report the exact blocker and do not call the
   work green.
-- Update this plan and `backend/src/server/openapi.rs` with every API change.
+- Update this plan and `swap/src/server/openapi.rs` with every API change.
 
 ## 21. Reminders
 
@@ -750,19 +750,19 @@ ledger; live stays disabled until approval; anonymous checkout still works.
 
 What is in the tree:
 
-- `backend/migrations/b2b.sql` and its registration in `db::apply_schema`.
+- `shared/migrations/b2b.sql` and its registration in `db::apply_schema`.
   Besides the tables above it adds `b2b_orders.accepted_quote_id` (the quote the
   merchant actually funded after a re-quote), `b2b_orders.transfer_key`
   (transfer-creation idempotency, separate from quote idempotency) and
   `b2b_checkout_sessions` (hosted page token, `success_url`, expiry).
-- `backend/src/b2b/`: quote/transfer/checkout service, fee ledger, analytics,
+- `b2b/src/b2b/`: quote/transfer/checkout service, fee ledger, analytics,
   webhook outbox with HMAC signatures, background settlement worker and the
   dependency-free QR renderer for the hosted page.
 - Each quote is requested twice when a margin is configured: a fee-free
   reference quote records `best_output` in the ledger, and the executable quote
   carries `appFees = margin`. Without `B2B_FEE_RECIPIENT` the margin is zero and
   no fee is charged.
-- `backend/src/server/routing/b2b.rs`: `/api/v1/quotes`, `/api/v1/transfers`,
+- `b2b/src/http.rs`: `/api/v1/quotes`, `/api/v1/transfers`,
   `/api/v1/payments`, `/pay/{token}` (page), `/pay/{token}/status`,
   `/pay/{token}/quote`, `POST /api/b2b/webhooks`, `GET /api/b2b/orders` and
   `GET /api/b2b/analytics`.
@@ -812,7 +812,7 @@ Behaviour and deviations to keep in mind:
   addresses under one order is deferred until a separate attempt model exists.
 - Idempotent checkout replay returns the stored return URL and order status.
 - The polling regression harness uses an explicitly named disposable PostgreSQL
-  container: run `python3 backend/tests/b2b-polling-regression.py` after starting
+  container: run `python3 b2b/tests/b2b-polling-regression.py` after starting
   `postgres:17-alpine` as `pay3flow-georgia-regression` with database
   `pay3flow_test` and label `pay3flow.test.fixture=b2b-polling`. The harness
   refuses an unmarked container or another database before recreating the test
@@ -915,7 +915,7 @@ unattributable credit stays unconfirmed. Refunded orders add no pilot revenue.
   `B2B_TON_PROOF_API_KEY` is optional. 1Click fee verification uses the FastNEAR
   transaction index by default. Override with `b2b_near_fee_index_url` and
   optionally `B2B_NEAR_FEE_INDEX_API_KEY`.
-- Run `python3 backend/tests/b2b-route-pilot.py --backend <built backend>`.
+- Run `python3 b2b/tests/b2b-route-pilot.py --backend target/debug/pay3flow-b2b`.
   The harness starts a temporary PostgreSQL instance and loopback providers,
   checks tenant isolation, FastQuote latency, ranking, concurrent retries,
   restart recovery, TON payout evidence, actual fee accrual and refunds.

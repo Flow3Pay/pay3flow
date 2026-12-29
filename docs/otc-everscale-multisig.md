@@ -18,8 +18,8 @@ settlement and the Ethereum Safe workspace retain their separate accounting.
 
 ## Participant workflow
 
-1. Build `evernode-rs` from the bundled [Rust crate](../backend/crates/evernode-multisig/README.md).
-   Follow its [OTC guide](../backend/crates/evernode-multisig/OTC.md) to create and
+1. Build `evernode-rs` from the bundled [Rust crate](../otc/crates/evernode-multisig/README.md).
+   Follow its [OTC guide](../otc/crates/evernode-multisig/OTC.md) to create and
    deploy the 2-of-3 wallet. Each owner supplies their own public key; each deal
    uses a fresh deployment key. That deployment key is not a fourth owner.
 2. Export the public agreement and inspect its review hash:
@@ -56,7 +56,7 @@ settlement and the Ethereum Safe workspace retain their separate accounting.
 ## Server setup
 
 The feature is off by default (`everscale_multisig_backend: null` in
-`backend/otc.example.json`). Configure these fields in `OTC_CONFIG_FILE`:
+`otc/otc.example.json`). Configure these fields in `OTC_CONFIG_FILE`:
 
 | Field | Requirement |
 | --- | --- |
@@ -134,16 +134,16 @@ reviewed agreement before passing it to the provider.
 ## Verification
 
 ```sh
-cargo fmt --manifest-path backend/Cargo.toml --all --check
-cargo test --manifest-path backend/Cargo.toml --workspace
-cargo clippy --manifest-path backend/Cargo.toml -p evernode-multisig --all-targets -- -D warnings
+cargo fmt --all --check
+cargo test --workspace
+cargo clippy -p evernode-multisig --all-targets -- -D warnings
 
 # Disposable PostgreSQL only; the TVM check only encodes/decodes local test messages.
 OTC_TEST_DATABASE_URL=postgresql://USER@127.0.0.1:PORT/DATABASE \
 EVER_CLI_TEST_BINARY=/absolute/path/to/ever-cli \
-  cargo test --manifest-path backend/Cargo.toml --lib otc:: -- --include-ignored --skip local_chain_roundtrip
+  cargo test --lib otc:: -- --include-ignored --skip local_chain_roundtrip
 
-cd pay3low-svelte-frontend
+cd pay3flow-svelte-frontend
 pnpm run check
 pnpm run test:unit
 pnpm run build

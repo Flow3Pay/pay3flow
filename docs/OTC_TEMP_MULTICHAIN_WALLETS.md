@@ -194,7 +194,7 @@ RLP/BCS/protobuf/cell encoders are not acceptable for a custodial path.
 | Everscale | existing `evernode-multisig` + `everscale-types` | EverWallet address and contract messages |
 | Aptos | [`aptos-bcs`](https://crates.io/crates/aptos-bcs) | ed25519 account, BCS transaction, FA transfer (the SDK's own codec; see the note below on `aptos-sdk`) |
 
-Pin versions in `backend/Cargo.toml` and cover each family with the round-trip
+Pin versions in `otc/Cargo.toml` and cover each family with the round-trip
 sign/verify tests in Phase B. The wired crates are `solana-sdk` + `spl-token`,
 `near-api-types` (the types crate of near-api-rs; the `near-api` RPC client
 needs OpenSSL/pkg-config, which the build image does not provide),
@@ -404,7 +404,7 @@ for acceptance thresholds and readiness checks.
 
 ### Observers
 
-Reuse [`backend/src/otc/chain/`](../backend/src/otc/chain/) patterns for EVM,
+Reuse [`otc/src/otc/chain/`](../otc/src/otc/chain/) patterns for EVM,
 TON, Solana, Everscale. NEAR/Aptos may remain Intents-status-driven until
 dedicated observers exist; inbound user→temp on those chains still needs a
 defined verification path before marking funded.
@@ -577,27 +577,27 @@ recipient on that network must be configured, and the flag must be on.
 
 | Piece | Location |
 | --- | --- |
-| Key generation, derivation, addresses | `backend/src/otc/temp_wallet.rs` |
-| Solana address and SPL transfer signing | `backend/src/otc/temp_wallet/solana.rs` |
-| NEAR implicit address and NEP-141 signing | `backend/src/otc/temp_wallet/near.rs` |
-| TRON address derivation (general generator only; no OTC role) | `backend/src/otc/temp_wallet/tron.rs` |
-| TON wallet-V4R2 address and transfer signing | `backend/src/otc/temp_wallet/ton.rs` |
-| Aptos address and fungible-asset signing | `backend/src/otc/temp_wallet/aptos.rs` |
-| Salted AES-256-GCM seed storage | `backend/src/otc/temp_wallet.rs` (`seal` / `open`) |
-| EVM EIP-1559 signing and ERC-20 calldata | `backend/src/otc/temp_wallet.rs` |
-| EVM nonce/gas/fee reads and broadcast | `backend/src/otc/chain/mod.rs` |
-| Payout worker, direct/Intents payout, 3% withhold, fee sweep, recycle | `backend/src/otc/temp_settle.rs` |
-| Settlement state table | `backend/migrations/otc_temp_settlements.sql` |
-| Treasury gas funding | `backend/src/otc/temp_settle.rs` (`ensure_temp_gas`, `ensure_token_native_gas`) |
+| Key generation, derivation, addresses | `otc/src/otc/temp_wallet.rs` |
+| Solana address and SPL transfer signing | `otc/src/otc/temp_wallet/solana.rs` |
+| NEAR implicit address and NEP-141 signing | `otc/src/otc/temp_wallet/near.rs` |
+| TRON address derivation (general generator only; no OTC role) | `otc/src/otc/temp_wallet/tron.rs` |
+| TON wallet-V4R2 address and transfer signing | `otc/src/otc/temp_wallet/ton.rs` |
+| Aptos address and fungible-asset signing | `otc/src/otc/temp_wallet/aptos.rs` |
+| Salted AES-256-GCM seed storage | `otc/src/otc/temp_wallet.rs` (`seal` / `open`) |
+| EVM EIP-1559 signing and ERC-20 calldata | `otc/src/otc/temp_wallet.rs` |
+| EVM nonce/gas/fee reads and broadcast | `otc/src/otc/chain/mod.rs` |
+| Payout worker, direct/Intents payout, 3% withhold, fee sweep, recycle | `otc/src/otc/temp_settle.rs` |
+| Settlement state table | `shared/migrations/otc_temp_settlements.sql` |
+| Treasury gas funding | `otc/src/otc/temp_settle.rs` (`ensure_temp_gas`, `ensure_token_native_gas`) |
 | Treasury wallet rows | `otc_temp_wallets` (`role = 'treasury'`, one per chain) |
-| EVER temp payout | `backend/src/otc/everwallet.rs` (`transfer`), `backend/src/otc/chain/mod.rs` (`ever_temp_transfer`), `backend/src/otc/temp_settle.rs` (`ever_settlement_tick`) |
+| EVER temp payout | `otc/src/otc/everwallet.rs` (`transfer`), `otc/src/otc/chain/mod.rs` (`ever_temp_transfer`), `otc/src/otc/temp_settle.rs` (`ever_settlement_tick`) |
 | EVER payout state | `otc_temp_settlements.ever_state/ever_reference/ever_error/ever_attempts` |
 | `usd_out` retirement | `repo::temp_wallets::delete_role` on terminal USD payout states |
-| Two/three wallet role planning | `backend/src/otc/temp_wallet.rs` (`plan`, gated on a supported custody source) |
-| Table | `backend/migrations/otc_temp_wallets.sql` |
-| Repository helpers | `backend/src/otc/repo/temp_wallets.rs` |
+| Two/three wallet role planning | `otc/src/otc/temp_wallet.rs` (`plan`, gated on a supported custody source) |
+| Table | `shared/migrations/otc_temp_wallets.sql` |
+| Repository helpers | `otc/src/otc/repo/temp_wallets.rs` |
 | Attempt-to-wallet link | `otc_p2p_attempts.temp_wallet_id` (migration `otc_temp_wallets.sql`) |
-| Attempt cap / terminal state | `backend/src/otc/repo/temp_wallets.rs` (`NOTE_ERROR` → `stalled`) |
+| Attempt cap / terminal state | `otc/src/otc/repo/temp_wallets.rs` (`NOTE_ERROR` → `stalled`) |
 | Incident recovery | [`docs/otc-temp-wallet-runbook.md`](otc-temp-wallet-runbook.md) |
 | Feature flag | `otc::config::Config::temp_wallets` (`OTC_TEMP_WALLETS`) |
 

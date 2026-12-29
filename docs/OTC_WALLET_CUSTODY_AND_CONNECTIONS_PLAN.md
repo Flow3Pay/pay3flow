@@ -23,7 +23,7 @@ Intents либо доставку через выходной временный
 ## Текущее состояние кодовой базы
 
 - Общий интерфейс кошельков находится в
-  `pay3low-svelte-frontend/src/lib/components/WalletMenu.svelte`. Он уже
+  `pay3flow-svelte-frontend/src/lib/components/WalletMenu.svelte`. Он уже
   показывает сети, использует поиск и компонент `PickerOptionCard`. При
   обнаружении нескольких EVM или Solana/Sui-коннекторов список сейчас
   отображается вложенным блоком под выбранной сетью, а не как отдельный шаг
@@ -44,38 +44,38 @@ Intents либо доставку через выходной временный
   Межсетевой поток сейчас отправляет исходный актив с временного кошелька в
   NEAR Intents, указывает выходной временный кошелёк получателем, проверяет
   доставку и отдельной транзакцией выплачивает средства конечному получателю.
-  Точки реализации: `backend/src/otc/p2p.rs`,
-  `backend/src/otc/temp_settle.rs`,
-  `backend/src/otc/repo/temp_wallets.rs`,
-  `backend/migrations/otc_temp_settlements.sql`.
+  Точки реализации: `otc/src/otc/p2p.rs`,
+  `otc/src/otc/temp_settle.rs`,
+  `otc/src/otc/repo/temp_wallets.rs`,
+  `shared/migrations/otc_temp_settlements.sql`.
 - Сейчас нет общей записи предпочтения custody по адресу кошелька. В базе
   существуют OTC-сессии и привязанные кошельки, но подтверждённые OTC login
   wallet ограничены Ethereum и Everscale; новый механизм нужно спроектировать
   для адресов во всех поддерживаемых сетях.
-- При изменении API или поведения обновить `backend/src/server/openapi.rs` и
+- При изменении API или поведения обновить `swap/src/server/openapi.rs` и
   соответствующие документы в `docs/`.
 
 ### Точные ссылки на ключевые участки кодовой базы
 
 | Область | Точный файл и фрагмент |
 | --- | --- |
-| Выбор временного кошелька OTC и создание settlement | [`backend/src/otc/p2p.rs`, строки 452-525](../backend/src/otc/p2p.rs#L452-L525) |
-| Обработка `intents_submitted` и переход к выходному payout | [`backend/src/otc/temp_settle.rs`, строки 549-678](../backend/src/otc/temp_settle.rs#L549-L678) |
-| Кросс-сетевой quote через NEAR Intents | [`backend/src/otc/temp_settle.rs`, строки 733-862](../backend/src/otc/temp_settle.rs#L733-L862) |
-| Выплата получателю после успешного вывода Intents | [`backend/src/otc/temp_settle.rs`, строки 864-1030](../backend/src/otc/temp_settle.rs#L864-L1030) |
-| Хранение состояний временных settlement и quote | [`backend/migrations/otc_temp_settlements.sql`, строки 1-64](../backend/migrations/otc_temp_settlements.sql#L1-L64) |
-| Реестр OTC-сессий и привязанных кошельков | [`backend/migrations/otc.sql`, строки 1-20 и 121-126](../backend/migrations/otc.sql#L1-L20) и [отдельный блок login-wallets](../backend/migrations/otc.sql#L121-L126) |
-| SQL-очередь и данные settlement worker | [`backend/src/db/repo/temp_wallets.rs`, строки 27-48](../backend/src/db/repo/temp_wallets.rs#L27-L48) |
-| Главный wallet picker и вложенные списки коннекторов | [`pay3low-svelte-frontend/src/lib/components/WalletMenu.svelte`, строки 185-235](../pay3low-svelte-frontend/src/lib/components/WalletMenu.svelte#L185-L235) и [разметка выбора, 309-350](../pay3low-svelte-frontend/src/lib/components/WalletMenu.svelte#L309-L350) |
-| Состояние и переключение modes wallet dialog | [`pay3low-svelte-frontend/src/lib/wallet-dialog.ts`, строки 1-32](../pay3low-svelte-frontend/src/lib/wallet-dialog.ts#L1-L32) |
-| Хранение активных wallet-сессий в frontend | [`pay3low-svelte-frontend/src/lib/wallet-session.ts`, строки 1-68](../pay3low-svelte-frontend/src/lib/wallet-session.ts#L1-L68) |
-| Reown/AppKit и выбор EVM connector | [`pay3low-svelte-frontend/src/lib/wallet-execution.ts`, строки 257-303](../pay3low-svelte-frontend/src/lib/wallet-execution.ts#L257-L303) и [подключение EVM, 465-470](../pay3low-svelte-frontend/src/lib/wallet-execution.ts#L465-L470) |
-| Solana/Sui/TON коннекторы и множественный выбор | [`pay3low-svelte-frontend/src/lib/wallet-multichain.ts`, строки 135-199](../pay3low-svelte-frontend/src/lib/wallet-multichain.ts#L135-L199), [TON Connect, 277-310](../pay3low-svelte-frontend/src/lib/wallet-multichain.ts#L277-L310) и [общий выбор, 355-390](../pay3low-svelte-frontend/src/lib/wallet-multichain.ts#L355-L390) |
-| Стабильные ID кошельковых коннекторов | [`pay3low-svelte-frontend/src/lib/wallet-connector-choice.ts`, строки 1-20](../pay3low-svelte-frontend/src/lib/wallet-connector-choice.ts#L1-L20) |
-| Unit-тесты выбора коннекторов | [`pay3low-svelte-frontend/tests/wallet-connector-choice.test.ts`](../pay3low-svelte-frontend/tests/wallet-connector-choice.test.ts) |
-| E2E-сценарии wallet и OTC | [`pay3low-svelte-frontend/tests/wallet-execution.spec.ts`](../pay3low-svelte-frontend/tests/wallet-execution.spec.ts) и [`pay3low-svelte-frontend/tests/otc.spec.ts`](../pay3low-svelte-frontend/tests/otc.spec.ts) |
+| Выбор временного кошелька OTC и создание settlement | [`otc/src/otc/p2p.rs`, строки 452-525](../otc/src/otc/p2p.rs#L452-L525) |
+| Обработка `intents_submitted` и переход к выходному payout | [`otc/src/otc/temp_settle.rs`, строки 549-678](../otc/src/otc/temp_settle.rs#L549-L678) |
+| Кросс-сетевой quote через NEAR Intents | [`otc/src/otc/temp_settle.rs`, строки 733-862](../otc/src/otc/temp_settle.rs#L733-L862) |
+| Выплата получателю после успешного вывода Intents | [`otc/src/otc/temp_settle.rs`, строки 864-1030](../otc/src/otc/temp_settle.rs#L864-L1030) |
+| Хранение состояний временных settlement и quote | [`shared/migrations/otc_temp_settlements.sql`, строки 1-64](../shared/migrations/otc_temp_settlements.sql#L1-L64) |
+| Реестр OTC-сессий и привязанных кошельков | [`shared/migrations/otc.sql`, строки 1-20 и 121-126](../shared/migrations/otc.sql#L1-L20) и [отдельный блок login-wallets](../shared/migrations/otc.sql#L121-L126) |
+| SQL-очередь и данные settlement worker | [`otc/src/otc/repo/temp_wallets.rs`, строки 27-48](../otc/src/otc/repo/temp_wallets.rs#L27-L48) |
+| Главный wallet picker и вложенные списки коннекторов | [`pay3flow-svelte-frontend/src/lib/components/WalletMenu.svelte`, строки 185-235](../pay3flow-svelte-frontend/src/lib/components/WalletMenu.svelte#L185-L235) и [разметка выбора, 309-350](../pay3flow-svelte-frontend/src/lib/components/WalletMenu.svelte#L309-L350) |
+| Состояние и переключение modes wallet dialog | [`pay3flow-svelte-frontend/src/lib/wallet-dialog.ts`, строки 1-32](../pay3flow-svelte-frontend/src/lib/wallet-dialog.ts#L1-L32) |
+| Хранение активных wallet-сессий в frontend | [`pay3flow-svelte-frontend/src/lib/wallet-session.ts`, строки 1-68](../pay3flow-svelte-frontend/src/lib/wallet-session.ts#L1-L68) |
+| Reown/AppKit и выбор EVM connector | [`pay3flow-svelte-frontend/src/lib/wallet-execution.ts`, строки 257-303](../pay3flow-svelte-frontend/src/lib/wallet-execution.ts#L257-L303) и [подключение EVM, 465-470](../pay3flow-svelte-frontend/src/lib/wallet-execution.ts#L465-L470) |
+| Solana/Sui/TON коннекторы и множественный выбор | [`pay3flow-svelte-frontend/src/lib/wallet-multichain.ts`, строки 135-199](../pay3flow-svelte-frontend/src/lib/wallet-multichain.ts#L135-L199), [TON Connect, 277-310](../pay3flow-svelte-frontend/src/lib/wallet-multichain.ts#L277-L310) и [общий выбор, 355-390](../pay3flow-svelte-frontend/src/lib/wallet-multichain.ts#L355-L390) |
+| Стабильные ID кошельковых коннекторов | [`pay3flow-svelte-frontend/src/lib/wallet-connector-choice.ts`, строки 1-20](../pay3flow-svelte-frontend/src/lib/wallet-connector-choice.ts#L1-L20) |
+| Unit-тесты выбора коннекторов | [`pay3flow-svelte-frontend/tests/wallet-connector-choice.test.ts`](../pay3flow-svelte-frontend/tests/wallet-connector-choice.test.ts) |
+| E2E-сценарии wallet и OTC | [`pay3flow-svelte-frontend/tests/wallet-execution.spec.ts`](../pay3flow-svelte-frontend/tests/wallet-execution.spec.ts) и [`pay3flow-svelte-frontend/tests/otc.spec.ts`](../pay3flow-svelte-frontend/tests/otc.spec.ts) |
 | Runtime-переменные WalletConnect/Reown | [`docs/configuration.md`, раздел frontend runtime configuration](configuration.md#L155-L189) |
-| Схема API backend | [`backend/src/server/openapi.rs`](../backend/src/server/openapi.rs) |
+| Схема API backend | [`swap/src/server/openapi.rs`](../swap/src/server/openapi.rs) |
 | Требования OTC multi-chain | [`docs/OTC_MULTI_CHAIN_REQUIREMENTS.md`](OTC_MULTI_CHAIN_REQUIREMENTS.md) |
 | Архитектура временных multichain кошельков | [`docs/OTC_TEMP_MULTICHAIN_WALLETS.md`](OTC_TEMP_MULTICHAIN_WALLETS.md) |
 | Маршрутизация NEAR Intents | [`docs/near-intents-routes.md`](near-intents-routes.md) |
@@ -171,7 +171,7 @@ Intents либо доставку через выходной временный
   Проверять адрес, сеть, права и/или подтверждённое владение в рамках
   используемого OTC-сеанса; не доверять произвольным `network/address` из
   request body.
-- Включить API-схему в `backend/src/server/openapi.rs`, ошибки и ограничения
+- Включить API-схему в `swap/src/server/openapi.rs`, ошибки и ограничения
   описать явно.
 
 ### 2. Подключить переключатель и server-side persistence во frontend
@@ -268,7 +268,7 @@ Intents либо доставку через выходной временный
 - Обновить описание frontend runtime-переменных и сетевой поддержки
   WalletConnect в `docs/configuration.md` и при необходимости
   `docs/project-overview.md`.
-- Обновить `backend/src/server/openapi.rs` и frontend/backend API-контракт.
+- Обновить `swap/src/server/openapi.rs` и frontend/backend API-контракт.
 - Backend: `cargo fmt --check`, `cargo check`,
   `cargo test --all-features`.
 - Frontend: `pnpm run check`, `pnpm run test:unit`, `pnpm run build`.

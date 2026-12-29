@@ -8,7 +8,7 @@ into the backend.
 
 Providerfiles are build inputs, not runtime configuration. The generator
 validates their declarative sections and writes
-`backend/migrations/providers.sql`; `backend/build.rs` compiles optional
+`shared/migrations/providers.sql`; `swap/build.rs` compiles optional
 `[code]` sections into the backend crate. The running service reads the
 generated database rows and compiled modules, never the Providerfiles.
 
@@ -34,7 +34,7 @@ generated database rows and compiled modules, never the Providerfiles.
 
 ## Location, slug, and lifecycle
 
-Place each file at `backend/providers/<provider-slug>/Providerfile`. Nested
+Place each file at `swap/providers/<provider-slug>/Providerfile`. Nested
 directories are allowed; their path components are joined with `-`. For
 example, `providers/acme/eu/Providerfile` gets the slug `acme-eu`.
 
@@ -44,16 +44,16 @@ Two files cannot declare the same `(slug, operation)` pair.
 Start from the template:
 
 ```bash
-mkdir -p backend/providers/my-provider
-cp backend/providers/Providerfile.example \
-  backend/providers/my-provider/Providerfile
+mkdir -p swap/providers/my-provider
+cp swap/providers/Providerfile.example \
+  swap/providers/my-provider/Providerfile
 ```
 
 After a change, regenerate and commit the catalog migration:
 
 ```bash
-cargo run --manifest-path backend/Cargo.toml --bin providerfile -- generate
-cargo run --manifest-path backend/Cargo.toml --bin providerfile -- check
+cargo run --bin providerfile -- generate
+cargo run --bin providerfile -- check
 ```
 
 Adding, changing, or removing a Providerfile changes the generated migration.
@@ -110,7 +110,7 @@ payment_methods = [
 `id` is the stable picker identity. `p2p_query` is the canonical payment label
 sent to P2P search. Provider-specific spellings belong in
 `adapter.p2p.payment_method_aliases`, not in application code. The checked-in
-catalog is `backend/providers/payment-methods/Providerfile`.
+catalog is `swap/providers/payment-methods/Providerfile`.
 
 ## Catalog-only provider
 
@@ -233,7 +233,7 @@ stored in a Providerfile. `language` defaults to `"en"` and must be 1–8
 characters. `timeout_ms` defaults to `10000` and must be 250–30000.
 `max_results` defaults to `100` and must be positive.
 
-Complete example: `backend/providers/bestchange/Providerfile`.
+Complete example: `swap/providers/bestchange/Providerfile`.
 
 ## Papa Change adapter
 
@@ -251,7 +251,7 @@ cache_ttl_ms = 30000
 max_results = 100
 ```
 
-Complete example: `backend/providers/papa-change/Providerfile`.
+Complete example: `swap/providers/papa-change/Providerfile`.
 
 ## HTTP/JSON P2P adapter
 
@@ -519,8 +519,8 @@ merchant_default = true
 verified_default = true
 ```
 
-Complete examples: `backend/providers/skylabs/Providerfile` and
-`backend/providers/whitebird/Providerfile`.
+Complete examples: `swap/providers/skylabs/Providerfile` and
+`swap/providers/whitebird/Providerfile`.
 
 ## Rate-table API
 
@@ -564,7 +564,7 @@ source_url = "https://provider.example/trade"
 
 All six pointers are required. `fiat_codes` is optional. `source_url` is
 optional and must use HTTP or HTTPS. An offer mapping is not needed for this
-mode. Complete example: `backend/providers/cifra-broker/Providerfile`.
+mode. Complete example: `swap/providers/cifra-broker/Providerfile`.
 
 ## Authenticated API
 
@@ -675,7 +675,7 @@ or by compiled Rust code instead.
 The historical `[workflow]` step format (actions `fill`, `click`, `press`,
 `select_option`, `react_select`, `wait_for`, `wait`, `evaluate`, result
 readers, and `{{fiat}}`/`{{asset}}`/`{{amount}}` templates) is preserved in
-`backend/providers/Providerfile.example` and in the `workflow` field reference
+`swap/providers/Providerfile.example` and in the `workflow` field reference
 below; it is parsed and validated at generation time but produces no live
 quotes.
 
@@ -720,7 +720,7 @@ Changes to it trigger a Cargo rebuild.
 Each code block becomes a module below `crate::compiled_provider_code`.
 Hyphens in the slug become underscores, so `my-provider` becomes
 `crate::compiled_provider_code::my_provider`. Add third-party dependencies to
-`backend/Cargo.toml`; Providerfiles cannot declare dependencies. `[code]` is
+`otc/Cargo.toml`; Providerfiles cannot declare dependencies. `[code]` is
 not copied into SQL and is never evaluated as a runtime script.
 
 Checked-in Rust examples: CoW Swap, NEAR Intents, and ID Pay.
@@ -1014,43 +1014,43 @@ non-empty `steps` array, and required `fiat_amount`/`asset_amount` readers.
 Generate SQL without applying it:
 
 ```bash
-cargo run --manifest-path backend/Cargo.toml --bin providerfile -- generate
+cargo run --bin providerfile -- generate
 ```
 
 Verify all Providerfiles and ensure the committed migration is current:
 
 ```bash
-cargo run --manifest-path backend/Cargo.toml --bin providerfile -- check
+cargo run --bin providerfile -- check
 ```
 
 Validate and run optional tests without writing the migration:
 
 ```bash
-cargo run --manifest-path backend/Cargo.toml --bin providerfile -- test
+cargo run --bin providerfile -- test
 ```
 
 Print generated SQL:
 
 ```bash
-cargo run --manifest-path backend/Cargo.toml --bin providerfile -- print
+cargo run --bin providerfile -- print
 ```
 
 Then run the backend checks:
 
 ```bash
-cargo fmt --manifest-path backend/Cargo.toml -- --check
-cargo test --manifest-path backend/Cargo.toml --bin providerfile
-cargo check --manifest-path backend/Cargo.toml
+cargo fmt -- --check
+cargo test --bin providerfile
+cargo check
 ```
 
 ## Checked-in examples
 
 | Capability | Providerfile |
 | --- | --- |
-| Payment-method picker catalog | `backend/providers/payment-methods/Providerfile` |
-| Catalog only | `backend/providers/Providerfile.example` after removing `[workflow]` |
-| BestChange | `backend/providers/bestchange/Providerfile` |
-| Papa Change joined public APIs | `backend/providers/papa-change/Providerfile` |
+| Payment-method picker catalog | `swap/providers/payment-methods/Providerfile` |
+| Catalog only | `swap/providers/Providerfile.example` after removing `[workflow]` |
+| BestChange | `swap/providers/bestchange/Providerfile` |
+| Papa Change joined public APIs | `swap/providers/papa-change/Providerfile` |
 | POST P2P ads and rich offer mapping | Binance, Bybit, Bitget |
 | GET P2P ads | OKX, Rapira |
 | Direct quote with per-direction amount mapping | Whitebird |
@@ -1058,6 +1058,6 @@ cargo check --manifest-path backend/Cargo.toml
 | Direct quote with a fixed output fee | Bitcoin Center |
 | Aligned rate table | Cifra Markets |
 | Spot tickers | Binance, Bybit, Bitget, OKX, Cifra Markets, Dzengi |
-| Legacy browser-workflow template (parsed/validated only; not executed) | `backend/providers/Providerfile.example` |
+| Legacy browser-workflow template (parsed/validated only; not executed) | `swap/providers/Providerfile.example` |
 | Inline Rust | CoW Swap, NEAR Intents, ID Pay |
-| External Rust | Use `source = path["adapter.rs"]`; parsing and build coverage live in `backend/providerfile.rs` |
+| External Rust | Use `source = path["adapter.rs"]`; parsing and build coverage live in `swap/providerfile.rs` |

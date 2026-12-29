@@ -108,8 +108,8 @@ The [frontend crypto audit](frontend-crypto-audit.md) records actual picker
 clicks for BTC, AVAX, DOT and TON, the GRAM rebrand, and missing spot intermediaries.
 
 Provider capabilities live in
-[`backend/providers/*/Providerfile`](../backend/providers). They are compiled
-into [`backend/migrations/providers.sql`](../backend/migrations/providers.sql) and
+[`swap/providers/*/Providerfile`](../swap/providers). They are compiled
+into [`shared/migrations/providers.sql`](../shared/migrations/providers.sql) and
 loaded into PostgreSQL when the backend starts.
 Providerfiles also define provider-specific guidance shown in route and order
 instructions. P2P providers can declare `currency = ["all"]` and use
@@ -218,12 +218,13 @@ flowchart LR
 
 ## Backend services
 
-Compose and Kubernetes run four independent processes from one Rust image.
+Each service has its own Cargo package, executable and container image.
+Compose and Kubernetes use the same four build targets.
 The gateway keeps the existing origin, methods, paths, query strings and
 WebSocket upgrades. The frontend and Fmatch continue to use `backend:8080`
 in Compose. Kubernetes keeps `pay3flow-backend:8080` and NodePort 30081.
 
-| Command argument | Responsibility | Public paths |
+| Project directory | Responsibility | Public paths |
 | --- | --- | --- |
 | `swap` | Search, route graph, providers, exchanges, instructions, payments, shared links, ActivityPub and API docs | Remaining routes, including `/api/p2p/*`, `/ws/rates` and `/openapi.json` |
 | `users` | Accounts, anonymous sessions, referrals, avatars, wallet connections and Telegram | `/api/auth/*`, `/api/anonymous/*`, `/api/referrals/*`, `/api/otc/avatar`, `/api/otc/session` and descendants, `/api/otc/wallet/*` |
@@ -237,11 +238,10 @@ receives OTC offer events through PostgreSQL LISTEN/NOTIFY. Delivery remains
 best effort. One listener holds a session advisory lock during rolling updates.
 Each process that consumes the NEAR token catalog refreshes its local copy.
 
-Use `cargo run --manifest-path backend/Cargo.toml --bin pay3flow-backend -- users`
-to start one role. Set `PAY3FLOW_CONFIG_FILE` to a TOML file with a distinct
-`http_addr` for each process running outside containers. Omitting the argument
-keeps the single-process development command. The default Cargo workspace
-includes the shared engine, OTC and wallet code, and HTTP entry points.
+Run `cargo run -p pay3flow-users` to start users after SWAP has migrated the
+database. Assign a distinct `http_addr` via `PAY3FLOW_CONFIG_FILE` for each
+process running outside containers. The workspace shares the lockfile,
+migrations and libraries. Each application can be built separately.
 See the [Kubernetes migration and verification guide](../deploy/README.md).
 
 ## Quick start with Docker
@@ -251,16 +251,16 @@ Requirements: Docker with Compose support.
 Start the live-routing stack:
 
 ```bash
-cp backend/.env.example backend/.env
+cp .env.example .env
 # Add BESTCHANGE_API_KEY if you use the BestChange source.
-docker compose up -d --build postgres redis backend pay3low-svelte-frontend
+docker compose up -d --build postgres redis backend pay3flow-svelte-frontend
 curl -fsS http://localhost:8080/health
 ```
 
 Open <http://localhost:3000>. The API is available at
 <http://localhost:8080>.
 
-The backend image does not bundle a browser driver; Whitebird itself uses its anonymous quote API. The
+The SWAP image does not bundle a browser driver; Whitebird itself uses its anonymous quote API. The
 compose file also contains the older `fmatch` stack; that stack needs a
 separate `fmatch/` checkout. Production direct-exchanger discovery can use
 Lefine's Fmatch actor, while P2P advertisements are queried live from each
@@ -434,9 +434,9 @@ and interoperability details.
 Requirements: Rust 1.97+, PostgreSQL 16, and Redis 7.
 
 ```bash
-cargo test --manifest-path backend/Cargo.toml
-set -a; source backend/.env; set +a
-cargo run --manifest-path backend/Cargo.toml --bin pay3flow-backend
+cargo test
+set -a; source .env; set +a
+cargo run -p pay3flow-swap
 ```
 
 The default local database URL uses port `5432`. The Docker PostgreSQL service
@@ -445,18 +445,18 @@ is exposed on port `5435`, so set the URL when running the backend on the host:
 ```bash
 DATABASE_URL=postgres://pay3flow:pay3flow@localhost:5435/pay3flow \
 REDIS_URL=redis://localhost:6379 \
-cargo run --manifest-path backend/Cargo.toml --bin pay3flow-backend
+cargo run -p pay3flow-swap
 ```
 
 When a Providerfile changes, regenerate its embedded SQL and check the diff:
 
 ```bash
-cargo run --manifest-path backend/Cargo.toml --bin providerfile -- generate
-cargo run --manifest-path backend/Cargo.toml --bin providerfile -- check
+cargo run --bin providerfile -- generate
+cargo run --bin providerfile -- check
 ```
 
 Optional `[test]` sections run before SQL generation and stop it on failure.
-Use `cargo run --manifest-path backend/Cargo.toml --bin providerfile -- test`
+Use `cargo run --bin providerfile -- test`
 to validate and run them without writing SQL;
 HTTP assertions and standalone Rust examples are documented in [Providerfile.md](Providerfile.md#tests-before-sql-generation).
 
@@ -469,9 +469,9 @@ environment file before running the command:
 
 ```bash
 set -a
-source backend/.env
+source .env
 set +a
-cargo run --manifest-path backend/Cargo.toml --bin TgPost -- "Post text"
+cargo run --bin TgPost -- "Post text"
 ```
 
 The command accepts the post text as one quoted argument; multiple arguments
@@ -485,7 +485,7 @@ schedule posts.
 The command is:
 
 ```text
-cargo run --manifest-path backend/Cargo.toml --bin TgPost -- "Post text"
+cargo run --bin TgPost -- "Post text"
 ```
 
 In production, configure `TG_BOT_TOKEN` and `TG_CHANNEL_ID` in the process
@@ -496,7 +496,7 @@ environment or secret manager used to run Cargo. Never echo or log the token.
 Requirements: Node.js 24 and pnpm (Corepack).
 
 ```bash
-cd pay3low-svelte-frontend
+cd pay3flow-svelte-frontend
 corepack enable
 pnpm install --frozen-lockfile
 PUBLIC_API_URL=http://localhost:8080 pnpm run dev
@@ -512,7 +512,7 @@ pnpm run test:e2e
 ```
 
 Production builds run with `pnpm start`, which serves the adapter-node output
-through [`server.mjs`](../pay3low-svelte-frontend/server.mjs).
+through [`server.mjs`](../pay3flow-svelte-frontend/server.mjs).
 
 ## Configuration
 
@@ -530,15 +530,16 @@ Whitebird currently uses a 5-second HTTP timeout for its anonymous quote API.
 
 ```text
 pay3flow/
-├── backend/
-│   ├── providers/             # Providerfiles and adapter definitions
-│   ├── migrations/            # Schema, catalogs and generated provider SQL
-│   └── src/                   # Rust API and routing logic
-├── pay3low-svelte-frontend/   # SvelteKit application
+├── swap/                      # Providers, routing, exchanges and API docs
+├── otc/                       # OTC offers, trades, settlement and chat
+├── b2b/                       # Merchant API and checkout
+├── users/                     # Accounts, wallets and Telegram
+├── shared/                    # Rust libraries and SQL migrations
+├── pay3flow-svelte-frontend/   # SvelteKit application
 ├── deploy/                    # Kubernetes templates and render scripts
 ├── docs/                      # Design, API and operations notes
 ├── scripts/                   # Health, smoke and secret-audit scripts
-├── docker-compose.yml
+├── docker-compose.yaml
 └── flake.nix                  # Nix deployment helpers
 ```
 

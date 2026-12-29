@@ -171,10 +171,10 @@ its [native EVER workspace](../../../docs/otc-everscale-multisig.md). These
 commands do not mark desk service trades complete or move Ethereum Safe funds.
 
 ```bash
-cargo test --locked --manifest-path backend/Cargo.toml -p evernode-multisig --test otc -- --nocapture
+cargo test --locked --manifest-path Cargo.toml -p evernode-multisig --test otc -- --nocapture
 
 EVERNODE_TEST_BACKEND=/path/to/ever-cli \
-  cargo test --locked --manifest-path backend/Cargo.toml -p evernode-multisig --test otc real_tvm -- --nocapture
+  cargo test --locked --manifest-path Cargo.toml -p evernode-multisig --test otc real_tvm -- --nocapture
 ```
 
 Tests cover all ordered owner pairs for release and refund, isolated stores,

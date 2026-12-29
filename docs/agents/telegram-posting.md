@@ -6,7 +6,7 @@ Use the `TgPost` Cargo binary to publish a text post to the configured Telegram
 channel:
 
 ```bash
-cargo run --manifest-path backend/Cargo.toml --bin TgPost -- "Post text"
+cargo run --bin TgPost -- "Post text"
 ```
 
 The command reads `TG_BOT_TOKEN` and `TG_CHANNEL_ID` from the process

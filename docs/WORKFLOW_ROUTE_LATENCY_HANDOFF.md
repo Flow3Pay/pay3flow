@@ -128,7 +128,7 @@ P2P-only с теми же параметрами и `exchange_mode=p2p`:
 
 Основные 49–52 секунды возникают после Fmatch внутри Pay3Flow: синхронный fan-out live quote-запросов к внешним провайдерам находится на критическом пути построения workflow routes.
 
-В `backend/src/p2p/routes.rs` используются пределы:
+В `swap/src/p2p/routes.rs` используются пределы:
 
 ```rust
 MAX_PROVIDER_ASSETS = 12
@@ -136,7 +136,7 @@ MAX_PROVIDER_NETWORK_PAIRS = 32
 MAX_PROVIDER_OFFERS_PER_LEG = 8
 ```
 
-В `backend/src/p2p/service.rs` quote semaphore ограничен `MAX_CONCURRENT_PROVIDER_QUOTES = 16`. `quote_provider` и `quote_provider_many` сначала неограниченно ждут semaphore, а 12-секундный timeout начинается лишь вокруг внешнего вызова после получения permit. Сотни задач проходят очередями, поэтому суммарное ожидание запроса не ограничено.
+В `swap/src/p2p/service.rs` quote semaphore ограничен `MAX_CONCURRENT_PROVIDER_QUOTES = 16`. `quote_provider` и `quote_provider_many` сначала неограниченно ждут semaphore, а 12-секундный timeout начинается лишь вокруг внешнего вызова после получения permit. Сотни задач проходят очередями, поэтому суммарное ожидание запроса не ограничено.
 
 `search_fiat_provider_routes` перебирает entry offers × providers × network pairs, затем соединяет каждый quote с exit offers. В итоге рассчитываются тысячи маршрутов, хотя клиент просит только 40.
 
@@ -147,7 +147,7 @@ Production logs подтверждают quote flood и rate limiting:
 - Symbiosis: `limit of requests exceeded`;
 - множество запросов Symbiosis сразу отклоняются с `amount has more precision than the token supports`.
 
-У Symbiosis есть отдельная ошибка нормализации: `backend/providers/symbiosis/symbiosis.rs` передаёт `Amount::from_f64` прямо в `decimal_to_atomic`, хотя число может иметь больше знаков, чем decimals токена. Перед конвертацией нужно применять уже существующий `truncate_decimal`, а возвращаемый quote input должен отражать фактически усечённое значение.
+У Symbiosis есть отдельная ошибка нормализации: `swap/providers/symbiosis/symbiosis.rs` передаёт `Amount::from_f64` прямо в `decimal_to_atomic`, хотя число может иметь больше знаков, чем decimals токена. Перед конвертацией нужно применять уже существующий `truncate_decimal`, а возвращаемый quote input должен отражать фактически усечённое значение.
 
 Дополнительные проблемы:
 

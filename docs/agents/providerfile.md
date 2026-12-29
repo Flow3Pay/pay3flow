@@ -7,11 +7,11 @@ The full format reference, field definitions, and examples are in
 ## What it controls
 
 A Providerfile is a build-time declaration at
-`backend/providers/<provider-slug>/Providerfile`. It describes provider
+`swap/providers/<provider-slug>/Providerfile`. It describes provider
 catalog metadata and may declare quote adapters, market data, browser
 workflows, tests, and compiled Rust adapter code. It is not runtime
-configuration. The generator produces `backend/migrations/providers.sql`;
-`backend/build.rs` compiles supported embedded code.
+configuration. The generator produces `shared/migrations/providers.sql`;
+`swap/build.rs` compiles supported embedded code.
 
 ## Workflow
 
@@ -29,16 +29,16 @@ configuration. The generator produces `backend/migrations/providers.sql`;
 5. Regenerate and verify the SQL migration:
 
    ```bash
-   cargo run --manifest-path backend/Cargo.toml --bin providerfile -- generate
-   cargo run --manifest-path backend/Cargo.toml --bin providerfile -- check
+   cargo run --bin providerfile -- generate
+   cargo run --bin providerfile -- check
    ```
 
 6. Run the focused providerfile validation and relevant backend checks:
 
    ```bash
-   cargo run --manifest-path backend/Cargo.toml --bin providerfile -- test
-   cargo test --manifest-path backend/Cargo.toml --bin providerfile
-   cargo check --manifest-path backend/Cargo.toml
+   cargo run --bin providerfile -- test
+   cargo test --bin providerfile
+   cargo check
    ```
 
 Include the generated migration with the Providerfile change. Review its diff

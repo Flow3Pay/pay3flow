@@ -2,7 +2,7 @@
 
 Pay3Flow reads non-secret runtime settings from the repository-root
 [`config.toml`](../config.toml). The backend also searches the parent directory
-when launched from `backend/`. Set `PAY3FLOW_CONFIG_FILE` only when a deployment
+when launched from a service directory. Set `PAY3FLOW_CONFIG_FILE` only when a deployment
 needs to mount the TOML at another path.
 
 For example:
@@ -184,7 +184,7 @@ can set it to `live` after the [B2B launch checks](b2b-launch-blockers.md).
 The dashboard offers only the environment of its backend. An active merchant
 is required to issue production keys.
 
-Use ignored `pay3low-svelte-frontend/.env.local` during local development. Local
+Use ignored `pay3flow-svelte-frontend/.env.local` during local development. Local
 environment files are excluded from the frontend Docker context. The public
 Aurora widget key is delivered to the browser; backend credentials such as
 `NEAR_INTENTS_JWT`, `ZEROX_API_KEY` and `BARTER_API_KEY` stay server-only.
@@ -256,7 +256,7 @@ reference so tracking can resume without signing again.
 
 ## OTC route
 
-`OTC_CONFIG_FILE` selects a private JSON configuration file; the route is disabled when absent. See [OTC setup](otc-service.md) and `backend/otc.example.json`. Initial booking state is paused. Record the independent RPCs, deployed wallet profile, desk/operator policies, tested alert routes and live-gate evidence before enabling it. Demo and live deployments require separate databases; the database mode and each quote are bound to their original environment.
+`OTC_CONFIG_FILE` selects a private JSON configuration file; the route is disabled when absent. See [OTC setup](otc-service.md) and `otc/otc.example.json`. Initial booking state is paused. Record the independent RPCs, deployed wallet profile, desk/operator policies, tested alert routes and live-gate evidence before enabling it. Demo and live deployments require separate databases; the database mode and each quote are bound to their original environment.
 
 Direct same-network OTC transfers on non-Ethereum EVM chains additionally
 require `p2p_evm_rpcs` in that private JSON file. It maps a canonical network

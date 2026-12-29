@@ -5,17 +5,17 @@ A `Trustfile` describes **how** Pay3Flow executes the swap that a
 what does it quote?"; the Trustfile answers "can this provider execute inside a
 wallet, and through which quote, build, submit, and status steps?"
 
-Trustfiles are build inputs, not runtime configuration. `backend/build.rs`
-parses every `backend/providers/**/Trustfile`, rejects unknown or malformed
+Trustfiles are build inputs, not runtime configuration. `swap/build.rs`
+parses every `swap/providers/**/Trustfile`, rejects unknown or malformed
 fields, validates the declared execution path, and embeds the original TOML in
-the backend binary. The runtime registry in `backend/src/trustfile.rs` then
+the backend binary. The runtime registry in `swap/src/trustfile.rs` then
 answers `execution_enabled(provider)` from that embedded data. The running
 service never reads a Trustfile from disk and never lets a client decide
 whether a provider is executable.
 
 ## Location and lifecycle
 
-Place each file at `backend/providers/<provider-slug>/Trustfile`, next to its
+Place each file at `swap/providers/<provider-slug>/Trustfile`, next to its
 Providerfile. Nested directories are joined with `-`, exactly like
 Providerfile slugs: `providers/acme/eu/Trustfile` declares
 `provider = "acme-eu"`.
@@ -182,14 +182,14 @@ file advertises a swap widget.
 The backend build validates Trustfiles automatically:
 
 ```bash
-cargo check --manifest-path backend/Cargo.toml --all-targets
+cargo check --all-targets
 ```
 
 The registry tests also assert that every embedded file parses, matches its
 slug, validates, and produces the expected enabled/disabled answer:
 
 ```bash
-cargo test --manifest-path backend/Cargo.toml trustfile
+cargo test trustfile
 ```
 
 Before enabling a provider, add an end-to-end test that covers the quote,
