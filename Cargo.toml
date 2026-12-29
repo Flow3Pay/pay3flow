@@ -1,0 +1,33 @@
+[workspace]
+exclude = ["flowaml"]
+members = ["swap", "otc", "b2b", "users", "shared/runtime", "shared/wallets", "otc/crates/evernode-multisig"]
+default-members = ["swap", "otc", "b2b", "users", "shared/runtime", "shared/wallets"]
+resolver = "2"
+
+[workspace.dependencies]
+blake2 = "0.10"
+pay3flow-runtime = { path = "shared/runtime" }
+pay3flow-wallets = { path = "shared/wallets" }
+anyhow = "1"
+aes-gcm = "0.10"
+async-trait = "0.1"
+axum = { version = "0.7", features = ["ws", "macros"] }
+base64 = "0.22"
+bs58 = "0.5"
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+deadpool-postgres = "0.12"
+futures = "0.3"
+hmac = "0.12"
+rand = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+rsa = { version = "0.9", features = ["sha2", "pem"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+sha2 = "0.10"
+thiserror = "1"
+teloxide = { version = "0.17", default-features = false, features = ["rustls"] }
+tokio = { version = "1", features = ["full"] }
+tokio-postgres = { version = "0.7", features = ["with-uuid-1", "with-chrono-0_4", "with-serde_json-1"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v4", "serde"] }

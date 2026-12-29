@@ -5,9 +5,9 @@ from uuid import uuid4
 
 import psycopg
 
-root = Path(__file__).resolve().parents[1] / "backend"
-files = re.findall(r'migrations/(otc.*?\.sql)', (root / "src/db/mod.rs").read_text())
-repo = root / "src/otc/repo"
+root = Path(__file__).resolve().parents[1] / "shared"
+files = re.findall(r'migrations/(otc.*?\.sql)', (root / "runtime/src/db/mod.rs").read_text())
+repo = root.parent / "otc/src/otc/repo"
 offers = (repo / "public_offers.rs").read_text()
 funding = (repo / "funding.rs").read_text()
 mine = re.search(r'const OFFERS_BY_ACTOR: &str =\s*"([^"]+)"', offers)[1]

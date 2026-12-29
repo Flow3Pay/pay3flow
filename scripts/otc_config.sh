@@ -57,7 +57,7 @@ case "${1:-}" in
     [[ $# == 3 && -f "$2" ]] || usage
     # Prepare the ConfigMap locally. Keep the original file for rollback.
     umask 077
-    python3 - "$2" "$3" "$(dirname "$0")/../backend/otc.example.json" <<'PY'
+    python3 - "$2" "$3" "$(dirname "$0")/../otc/otc.example.json" <<'PY'
 import json
 import sys
 

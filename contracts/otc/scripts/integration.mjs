@@ -40,7 +40,7 @@ try {
   console.log("Local chain checkpoints:", (await publicClient.getBlock({blockTag:"latest"})).number.toString(), (await publicClient.getBlock({blockTag:"finalized"})).number.toString());
   const env = { ...process.env, ESCROW_TEST_RPC_URL: rpc, ESCROW_TEST_FACTORY: factory.toLowerCase(), ESCROW_TEST_FACTORY_CODE_HASH: keccak256(await publicClient.getCode({address:factory})), ESCROW_TEST_SINGLETON:singleton.toLowerCase(), ESCROW_TEST_SINGLETON_CODE_HASH:keccak256(await publicClient.getCode({address:singleton})), ESCROW_TEST_ARBITRATOR:arbitrator.toLowerCase() };
   const cargo = process.env.CARGO_BIN || "cargo";
-  const child = spawn(cargo, ["test", "--manifest-path", "../../backend/Cargo.toml", "--lib", "otc::escrow::tests::local_chain_roundtrip", "--", "--ignored", "--nocapture", "--test-threads=1"], { cwd: directory, env, stdio: "inherit" });
+  const child = spawn(cargo, ["test", "--manifest-path", "../../otc/Cargo.toml", "--lib", "otc::escrow::tests::local_chain_roundtrip", "--", "--ignored", "--nocapture", "--test-threads=1"], { cwd: directory, env, stdio: "inherit" });
   const code = await new Promise((resolve, reject) => { child.on("error", reject); child.on("exit", code => resolve(code ?? 1)); });
   process.exitCode = code;
 } finally { anvil.kill("SIGTERM"); }

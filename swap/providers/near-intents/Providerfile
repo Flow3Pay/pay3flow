@@ -1,0 +1,40 @@
+# NEAR Intents is a selectable direct quote provider. Runtime token support is
+# loaded from the 1Click token catalog. Its Rust implementation is shared by
+# SWAP, OTC and B2B.
+
+exchange_methods = ["exchanger"]
+
+[code]
+language = "rust"
+source = '''
+pub use pay3flow_runtime::near_intents::NearIntentsProvider;
+'''
+
+[sell]
+source_url = "https://1click.chaindefuser.com"
+name = "NEAR Intents Sell"
+currency = ["btc", "eth", "usdc", "usdt", "dai", "near", "sol", "xrp"]
+banks = []
+
+[buy]
+source_url = "https://1click.chaindefuser.com"
+name = "NEAR Intents Buy"
+currency = ["btc", "eth", "usdc", "usdt", "dai", "near", "sol", "xrp"]
+banks = []
+
+[fees]
+kind = "quote_dependent"
+description = "Fees and the guaranteed output are returned by each live NEAR Intents quote and may differ from other providers."
+docs_url = "https://docs.near-intents.org/near-intents"
+
+[guidance]
+description = "Eligible swaps can be funded in Pay3Flow from Ethereum, NEAR, or TRON wallets. Check the fresh NEAR Intents quote and destination before confirming the deposit in your wallet."
+
+[[guidance.review_sources]]
+kind = "trustpilot"
+url = "https://www.trustpilot.com/review/near.com"
+
+
+[review_code]
+language = "rust"
+source = { path = "reviews.rs" }
