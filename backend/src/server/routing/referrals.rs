@@ -3,15 +3,15 @@ use axum::http::HeaderMap;
 use axum::Json;
 
 use crate::core::error::AppError;
-use crate::core::state::AppState;
+use crate::core::state::UsersState;
 use crate::referrals::ReferralProfile;
-use crate::server::routing::payments::auth_user_id;
+use crate::server::routing::payments::authenticated_subject as auth_user_id;
 
 pub async fn profile(
-    State(state): State<AppState>,
+    State(state): State<UsersState>,
     headers: HeaderMap,
 ) -> Result<Json<ReferralProfile>, AppError> {
-    let user_id = auth_user_id(&state, &headers)?;
+    let user_id = auth_user_id(&state.jwt, &headers)?;
     let profile = crate::referrals::profile(&state.pool, &user_id)
         .await
         .map_err(AppError::from)?;

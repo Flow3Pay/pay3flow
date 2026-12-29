@@ -65,9 +65,15 @@ pub async fn get(
 
 /// Resolve the caller's user id from the Bearer token.
 pub fn auth_user_id(state: &AppState, headers: &HeaderMap) -> Result<Uuid, AppError> {
+    authenticated_subject(&state.jwt, headers)
+}
+
+pub(super) fn authenticated_subject(
+    jwt: &crate::core::jwt::Jwt,
+    headers: &HeaderMap,
+) -> Result<Uuid, AppError> {
     let token = bearer_token(headers)?;
-    let sub = state
-        .jwt
+    let sub = jwt
         .verify(token)
         .map_err(|_| AppError::Unauthorized("invalid or expired token".into()))?;
     Uuid::parse_str(&sub).map_err(|_| AppError::Unauthorized("malformed token subject".into()))

@@ -18,9 +18,9 @@ use crate::b2b::model::{
 use crate::b2b::receiving::{ReceivingAsset, ValidateAddress};
 use crate::b2b::{keys, portal, testnet, wallet_login, Error};
 use crate::core::error::AppError;
-use crate::core::state::AppState;
+use crate::core::state::B2bState;
 
-use super::payments::auth_user_id;
+use super::payments::authenticated_subject as auth_user_id;
 
 const IDEMPOTENCY_HEADER: &str = "Idempotency-Key";
 
@@ -39,7 +39,7 @@ impl From<Error> for AppError {
 }
 
 pub async fn receiving_assets(
-    State(state): State<AppState>,
+    State(state): State<B2bState>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<ReceivingAsset>>, AppError> {
     project_key(&state, &headers, keys::Scope::OrdersRead)
@@ -49,7 +49,7 @@ pub async fn receiving_assets(
 }
 
 pub async fn validate_receiving_address(
-    State(state): State<AppState>,
+    State(state): State<B2bState>,
     headers: HeaderMap,
     Json(body): Json<ValidateAddress>,
 ) -> Result<Json<ReceivingAsset>, AppError> {
@@ -75,11 +75,11 @@ fn idempotency_key(headers: &HeaderMap) -> Option<String> {
 
 /// `POST /api/v1/quotes`
 pub async fn create_quote(
-    State(state): State<AppState>,
+    State(state): State<B2bState>,
     headers: HeaderMap,
     Json(body): Json<QuoteRequest>,
 ) -> Result<Json<crate::b2b::model::QuoteView>, AppError> {
-    let user_id = auth_user_id(&state, &headers)?;
+    let user_id = auth_user_id(&state.jwt, &headers)?;
     let quote = state
         .b2b
         .create_quote(user_id, &body, idempotency_key(&headers).as_deref())
@@ -89,11 +89,11 @@ pub async fn create_quote(
 
 /// `POST /api/v1/transfers`
 pub async fn create_transfer(
-    State(state): State<AppState>,
+    State(state): State<B2bState>,
     headers: HeaderMap,
     Json(body): Json<CreateTransferRequest>,
 ) -> Result<Json<crate::b2b::model::TransferView>, AppError> {
-    let user_id = auth_user_id(&state, &headers)?;
+    let user_id = auth_user_id(&state.jwt, &headers)?;
     let key = idempotency_key(&headers)
         .ok_or_else(|| AppError::BadRequest("Idempotency-Key header is required".into()))?;
     let transfer = state.b2b.create_transfer(user_id, &body, &key).await?;
@@ -102,7 +102,7 @@ pub async fn create_transfer(
 
 /// `GET /api/v1/transfers/:id`
 pub async fn get_transfer(
-    State(state): State<AppState>,
+    State(state): State<B2bState>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<crate::b2b::model::TransferView>, AppError> {
@@ -111,7 +111,7 @@ pub async fn get_transfer(
         None => {
             state
                 .b2b
-                .transfer(auth_user_id(&state, &headers)?, id)
+                .transfer(auth_user_id(&state.jwt, &headers)?, id)
                 .await?
         }
     };
@@ -126,7 +126,7 @@ pub struct ListQuery {
 
 /// `GET /api/v1/transfers`
 pub async fn list_transfers(
-    State(state): State<AppState>,
+    State(state): State<B2bState>,
     headers: HeaderMap,
     Query(query): Query<ListQuery>,
 ) -> Result<Json<Vec<crate::b2b::model::TransferView>>, AppError> {
@@ -136,7 +136,7 @@ pub async fn list_transfers(
         None => {
             state
                 .b2b
-                .transfers(auth_user_id(&state, &headers)?, limit)
+                .transfers(auth_user_id(&state.jwt, &headers)?, limit)
                 .await?
         }
     };
@@ -145,18 +145,18 @@ pub async fn list_transfers(
 
 /// `POST /api/v1/transfers/:id/cancel`
 pub async fn cancel_transfer(
-    State(state): State<AppState>,
+    State(state): State<B2bState>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<crate::b2b::model::TransferView>, AppError> {
-    let user_id = auth_user_id(&state, &headers)?;
+    let user_id = auth_user_id(&state.jwt, &headers)?;
     let transfer = state.b2b.cancel_transfer(user_id, id).await?;
     Ok(Json(transfer))
 }
 
 /// `POST /api/v1/payments` — quote plus a hosted checkout page.
 pub async fn create_checkout(
-    State(state): State<AppState>,
+    State(state): State<B2bState>,
     headers: HeaderMap,
     Json(body): Json<CreateCheckoutRequest>,
 ) -> Result<Json<crate::b2b::model::CheckoutView>, AppError> {
@@ -172,7 +172,7 @@ pub async fn create_checkout(
             state
                 .b2b
                 .create_checkout(
-                    auth_user_id(&state, &headers)?,
+                    auth_user_id(&state.jwt, &headers)?,
                     &body,
                     idempotency.as_deref(),
                 )
@@ -183,7 +183,7 @@ pub async fn create_checkout(
 }
 
 async fn project_key(
-    state: &AppState,
+    state: &B2bState,
     headers: &HeaderMap,
     scope: keys::Scope,
 ) -> Result<Option<keys::AuthenticatedKey>, AppError> {
@@ -201,7 +201,7 @@ async fn project_key(
 }
 
 async fn check_project_key(
-    state: &AppState,
+    state: &B2bState,
     key: &keys::AuthenticatedKey,
     scope: keys::Scope,
 ) -> Result<(), AppError> {
@@ -235,7 +235,7 @@ async fn check_project_key(
 /// when the handler did not answer `401`, so an unverified secret can never
 /// inflate another key's counters, and the write happens off the response path.
 pub async fn record_key_usage(
-    State(state): State<AppState>,
+    State(pool): State<crate::db::DbPool>,
     request: Request,
     next: Next,
 ) -> Response {
@@ -252,7 +252,6 @@ pub async fn record_key_usage(
         return response;
     };
     let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let pool = state.pool.clone();
     tokio::spawn(async move {
         let recorded = match keys::id_by_prefix(&pool, &prefix).await {
             Ok(Some(key_id)) => {
@@ -285,7 +284,7 @@ fn private_json(status: StatusCode, value: impl serde::Serialize) -> Response {
 }
 
 pub async fn route_pilot(
-    State(state): State<AppState>,
+    State(state): State<B2bState>,
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
     let owner = portal_owner(&state, &headers).await?;
@@ -300,7 +299,7 @@ pub async fn route_pilot(
 }
 
 pub async fn preview_routes(
-    State(state): State<AppState>,
+    State(state): State<B2bState>,
     headers: HeaderMap,
     Json(mut body): Json<QuoteRequest>,
 ) -> Result<Response, AppError> {
@@ -324,7 +323,7 @@ pub async fn preview_routes(
 }
 
 pub async fn create_route_checkout(
-    State(state): State<AppState>,
+    State(state): State<B2bState>,
     headers: HeaderMap,
     Json(body): Json<CreateCheckoutRequest>,
 ) -> Result<Response, AppError> {
@@ -347,7 +346,7 @@ fn wallet_bearer(headers: &HeaderMap) -> Option<&str> {
 }
 
 async fn portal_owner(
-    state: &AppState,
+    state: &B2bState,
     headers: &HeaderMap,
 ) -> Result<portal::MerchantOwner, AppError> {
     if let Some(token) = wallet_bearer(headers) {
@@ -356,7 +355,7 @@ async fn portal_owner(
             user_id: None,
         });
     }
-    let user_id = auth_user_id(state, headers)?;
+    let user_id = auth_user_id(&state.jwt, headers)?;
     Ok(portal::MerchantOwner {
         id: state.b2b.merchant(user_id).await?,
         user_id: Some(user_id),
@@ -364,7 +363,7 @@ async fn portal_owner(
 }
 
 pub async fn wallet_challenge(
-    State(state): State<AppState>,
+    State(state): State<B2bState>,
     Json(body): Json<wallet_login::WalletChallengeRequest>,
 ) -> Result<Response, AppError> {
     Ok(private_json(
@@ -374,7 +373,7 @@ pub async fn wallet_challenge(
 }
 
 pub(crate) async fn wallet_proof(
-    State(state): State<AppState>,
+    State(state): State<B2bState>,
     Json(body): Json<wallet_login::WalletProof>,
 ) -> Result<Response, AppError> {
     Ok(private_json(
@@ -383,12 +382,12 @@ pub(crate) async fn wallet_proof(
     ))
 }
 
-pub async fn wallet_chains(State(state): State<AppState>) -> Response {
+pub async fn wallet_chains(State(state): State<B2bState>) -> Response {
     private_json(StatusCode::OK, wallet_login::wallet_chains(&state.otc))
 }
 
 pub async fn revoke_wallet_session(
-    State(state): State<AppState>,
+    State(state): State<B2bState>,
     headers: HeaderMap,
 ) -> Result<StatusCode, AppError> {
     let token = wallet_bearer(&headers)
@@ -398,7 +397,7 @@ pub async fn revoke_wallet_session(
 }
 
 pub async fn projects(
-    State(state): State<AppState>,
+    State(state): State<B2bState>,
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
     let owner = portal_owner(&state, &headers).await?;
@@ -409,7 +408,7 @@ pub async fn projects(
 }
 
 pub async fn project_token_environment(
-    State(state): State<AppState>,
+    State(state): State<B2bState>,
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
     let owner = portal_owner(&state, &headers).await?;
@@ -424,7 +423,7 @@ pub async fn project_token_environment(
 }
 
 pub async fn create_project(
-    State(state): State<AppState>,
+    State(state): State<B2bState>,
     headers: HeaderMap,
     Json(body): Json<portal::CreateProject>,
 ) -> Result<Response, AppError> {
@@ -440,7 +439,7 @@ pub async fn create_project(
 }
 
 pub async fn project_tokens(
-    State(state): State<AppState>,
+    State(state): State<B2bState>,
     headers: HeaderMap,
     Path(project_id): Path<Uuid>,
 ) -> Result<Response, AppError> {
@@ -456,7 +455,7 @@ pub async fn project_tokens(
 }
 
 pub async fn testnet_capability(
-    State(state): State<AppState>,
+    State(state): State<B2bState>,
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
     state.b2b.require_tidepool_checkout()?;
@@ -468,7 +467,7 @@ pub async fn testnet_capability(
 }
 
 pub async fn create_testnet_checkout(
-    State(state): State<AppState>,
+    State(state): State<B2bState>,
     headers: HeaderMap,
     Path((project_id, token_id)): Path<(Uuid, Uuid)>,
     Json(body): Json<testnet::TestCheckout>,
@@ -514,7 +513,7 @@ pub async fn create_testnet_checkout(
 }
 
 pub async fn create_project_token(
-    State(state): State<AppState>,
+    State(state): State<B2bState>,
     headers: HeaderMap,
     Path(project_id): Path<Uuid>,
     Json(body): Json<portal::CreateToken>,
@@ -533,7 +532,7 @@ pub async fn create_project_token(
 /// `GET /api/b2b/activity` — usage series and limit meters across the
 /// merchant's projects (§5.2).
 pub async fn activity(
-    State(state): State<AppState>,
+    State(state): State<B2bState>,
     headers: HeaderMap,
     Query(query): Query<ActivityQuery>,
 ) -> Result<Response, AppError> {
@@ -551,7 +550,7 @@ pub async fn activity(
 /// `GET /api/b2b/projects/:project_id/activity` — the same series scoped to
 /// one project.
 pub async fn project_activity(
-    State(state): State<AppState>,
+    State(state): State<B2bState>,
     headers: HeaderMap,
     Path(project_id): Path<Uuid>,
     Query(query): Query<ActivityQuery>,
@@ -568,7 +567,7 @@ pub async fn project_activity(
 }
 
 pub async fn revoke_project_token(
-    State(state): State<AppState>,
+    State(state): State<B2bState>,
     headers: HeaderMap,
     Path((project_id, token_id)): Path<(Uuid, Uuid)>,
 ) -> Result<StatusCode, AppError> {
@@ -583,7 +582,7 @@ pub async fn revoke_project_token(
 
 /// `GET /pay/:token` — the public hosted payment page.
 pub async fn checkout_page(
-    State(state): State<AppState>,
+    State(state): State<B2bState>,
     Path(token): Path<String>,
 ) -> Result<Response, AppError> {
     let view = state.b2b.checkout(&token).await?;
@@ -603,7 +602,7 @@ pub async fn checkout_page(
 
 /// `GET /pay/:token/status` — polling endpoint used by the page.
 pub async fn checkout_status(
-    State(state): State<AppState>,
+    State(state): State<B2bState>,
     Path(token): Path<String>,
 ) -> Result<Json<crate::b2b::model::CheckoutStatusView>, AppError> {
     Ok(Json(state.b2b.checkout(&token).await?))
@@ -612,7 +611,7 @@ pub async fn checkout_status(
 /// `POST /pay/:token/quote` — re-quote an expired page with a new deposit
 /// address.
 pub async fn checkout_requote(
-    State(state): State<AppState>,
+    State(state): State<B2bState>,
     Path(token): Path<String>,
 ) -> Result<Json<crate::b2b::model::CheckoutStatusView>, AppError> {
     Ok(Json(state.b2b.requote_checkout(&token).await?))
@@ -620,22 +619,22 @@ pub async fn checkout_requote(
 
 /// `POST /api/b2b/webhooks`
 pub async fn create_webhook(
-    State(state): State<AppState>,
+    State(state): State<B2bState>,
     headers: HeaderMap,
     Json(body): Json<CreateWebhookRequest>,
 ) -> Result<Json<crate::b2b::model::WebhookEndpointView>, AppError> {
-    let user_id = auth_user_id(&state, &headers)?;
+    let user_id = auth_user_id(&state.jwt, &headers)?;
     let endpoint = state.b2b.create_webhook(user_id, &body).await?;
     Ok(Json(endpoint))
 }
 
 /// `GET /api/b2b/orders` — dashboard view of the merchant's orders.
 pub async fn list_orders(
-    State(state): State<AppState>,
+    State(state): State<B2bState>,
     headers: HeaderMap,
     Query(query): Query<ListQuery>,
 ) -> Result<Json<Vec<crate::b2b::model::TransferView>>, AppError> {
-    let user_id = auth_user_id(&state, &headers)?;
+    let user_id = auth_user_id(&state.jwt, &headers)?;
     let orders = state
         .b2b
         .transfers(user_id, query.limit.unwrap_or(50))
@@ -645,9 +644,9 @@ pub async fn list_orders(
 
 /// `GET /api/b2b/analytics`
 pub async fn analytics(
-    State(state): State<AppState>,
+    State(state): State<B2bState>,
     headers: HeaderMap,
 ) -> Result<Json<crate::b2b::model::AnalyticsView>, AppError> {
-    let user_id = auth_user_id(&state, &headers)?;
+    let user_id = auth_user_id(&state.jwt, &headers)?;
     Ok(Json(state.b2b.analytics(user_id).await?))
 }

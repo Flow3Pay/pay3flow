@@ -592,8 +592,8 @@ return {count, spam}
             .collect())
     }
 
-    pub async fn count_searches_last_hour(&self) -> Result<i64, ReputationError> {
-        let client = self.pool.get().await?;
+    pub async fn count_searches_last_hour(pool: &DbPool) -> Result<i64, ReputationError> {
+        let client = pool.get().await?;
         crate::db::repo::reputation::count_searches_last_hour(&client)
             .await
             .map_err(ReputationError::from)

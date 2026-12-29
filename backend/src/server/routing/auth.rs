@@ -5,7 +5,7 @@ use axum::Json;
 use serde::{Deserialize, Serialize};
 
 use crate::core::error::AppError;
-use crate::core::state::AppState;
+use crate::core::state::UsersState;
 use crate::service::user::{self, UserError};
 
 #[derive(Deserialize)]
@@ -34,7 +34,7 @@ pub struct UserRes {
 }
 
 pub async fn register(
-    State(state): State<AppState>,
+    State(state): State<UsersState>,
     Json(req): Json<RegisterReq>,
 ) -> Result<Json<AuthRes>, AppError> {
     let id = user::register_user(
@@ -51,7 +51,7 @@ pub async fn register(
 }
 
 pub async fn login(
-    State(state): State<AppState>,
+    State(state): State<UsersState>,
     Json(req): Json<LoginReq>,
 ) -> Result<Json<AuthRes>, AppError> {
     let token = user::login(&state.pool, &state.jwt, &req.email, &req.code)
@@ -61,7 +61,7 @@ pub async fn login(
 }
 
 pub async fn me(
-    State(state): State<AppState>,
+    State(state): State<UsersState>,
     headers: HeaderMap,
 ) -> Result<Json<UserRes>, AppError> {
     let token = bearer_token(&headers)?;

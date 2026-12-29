@@ -15,6 +15,7 @@ use crate::routing::RoutePicker;
 use crate::service_reputation::ServiceReputation;
 use std::sync::Arc;
 
+/// State for the swap, search, provider and federation handlers.
 #[derive(Clone)]
 pub struct AppState {
     pub pool: DbPool,
@@ -48,12 +49,6 @@ pub struct AppState {
     pub market_prices: MarketPriceService,
     /// Informational local FX references, separate from executable quotes.
     pub reference_rates: crate::reference_rates::ReferenceRateService,
-    /// Durable customer-first OTC settlement.
-    pub otc: crate::otc::Service,
-    /// Optional Telegram notifications for new anonymous users.
-    pub telegram: Option<crate::tg::bot::BotNotifier>,
-    /// B2B crypto routing API and hosted payment page.
-    pub b2b: crate::b2b::Service,
 }
 
 impl AppState {
@@ -76,9 +71,6 @@ impl AppState {
         reputation: ServiceReputation,
         route_executions: RouteExecutionService,
         market_prices: MarketPriceService,
-        otc: crate::otc::Service,
-        telegram: Option<crate::tg::bot::BotNotifier>,
-        b2b: crate::b2b::Service,
     ) -> Self {
         Self {
             pool,
@@ -99,9 +91,29 @@ impl AppState {
             route_executions,
             market_prices,
             reference_rates: crate::reference_rates::ReferenceRateService::default(),
-            otc,
-            telegram,
-            b2b,
         }
     }
+}
+
+#[derive(Clone)]
+pub struct OtcState {
+    pub otc: crate::otc::Service,
+    pub market_prices: MarketPriceService,
+}
+
+#[derive(Clone)]
+pub struct UsersState {
+    pub pool: DbPool,
+    pub jwt: Jwt,
+    pub otc: crate::otc::Service,
+    pub telegram: Option<crate::tg::bot::BotNotifier>,
+}
+
+#[derive(Clone)]
+pub struct B2bState {
+    pub pool: DbPool,
+    pub jwt: Jwt,
+    // Merchant login uses the same wallet proof verifier as user login.
+    pub otc: crate::otc::Service,
+    pub b2b: crate::b2b::Service,
 }

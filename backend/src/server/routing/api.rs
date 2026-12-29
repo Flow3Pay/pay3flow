@@ -13,7 +13,8 @@ use tower_http::cors::CorsLayer;
 use tower_http::trace::{DefaultMakeSpan, TraceLayer};
 use tracing::Level;
 
-use crate::core::state::AppState;
+use crate::core::state::{AppState, B2bState, OtcState, UsersState};
+use crate::db::DbPool;
 use crate::external_reviews;
 use crate::market_prices;
 use crate::server::openapi;
@@ -23,29 +24,18 @@ use crate::server::routing::{
     solver, ws,
 };
 
-pub fn router(state: AppState) -> Router {
-    let b2b_enabled = state.b2b.is_enabled();
-    let scalar_configuration = json!({
-        "url": "/openapi.json",
-        "pageTitle": "Pay3Flow API Reference",
-        "hideClientButton": true,
-        "hideModels": false
-    });
+pub fn users(state: UsersState) -> Router {
+    crate::otc::http::user_routes()
+        .route("/api/anonymous/register", post(anonymous::register))
+        .route("/api/auth/register", post(auth::register))
+        .route("/api/auth/login", post(auth::login))
+        .route("/api/auth/me", get(auth::me))
+        .route("/api/referrals/me", get(referrals::profile))
+        .route("/api/auth/oauth/{provider}", post(oauth::oauth))
+        .with_state(state)
+}
 
-    // `scalar_api_reference` 0.1.x does not include its `scalar.js` asset in
-    // the published crate. Its router therefore serves an HTML page that
-    // points at a guaranteed 404 (`/scalar/scalar.js`). Use the crate's CDN
-    // fallback instead, which keeps the documentation page functional.
-    let scalar_routes = Router::new()
-        .route(
-            "/scalar",
-            get(move || {
-                let configuration = scalar_configuration.clone();
-                async move { scalar_response(&configuration, None) }
-            }),
-        )
-        .with_state(());
-
+pub fn otc(state: OtcState) -> Router {
     let test_otc = crate::otc::TestOtc::default();
     Router::new()
         .route(
@@ -53,28 +43,12 @@ pub fn router(state: AppState) -> Router {
             get(move |ws| crate::server::routing::otc::ws(ws, test_otc.clone())),
         )
         .route("/ws/otc/chat", get(crate::otc::chat::ws))
-        .merge(scalar_routes)
         .merge(crate::otc::http::router())
-        .merge(crate::hex::router())
-        .route("/openapi.json", get(openapi::document))
-        .route("/health", get(health).post(health))
-        .route("/health/ready", get(ready))
-        .route("/metrics", get(metrics))
-        .route("/api/share-links", post(share_links::create))
-        .route("/api/share-links/:id", get(share_links::get))
-        .route("/api/anonymous/register", post(anonymous::register))
-        .route("/api/auth/register", post(auth::register))
-        .route("/api/auth/login", post(auth::login))
-        .route("/api/auth/me", get(auth::me))
-        .route("/api/referrals/me", get(referrals::profile))
-        .route("/api/auth/oauth/{provider}", post(oauth::oauth))
-        .route("/ws", get(ws::ws_handler))
-        .route("/ws/rates", get(rates::rates_ws))
-        .route("/ws/payments", get(payments_ws::payments_ws))
-        .route("/ws/p2p/routes", get(p2p::routes_ws))
-        .route("/api/payments", post(payments::create))
-        .route("/api/payments", get(payments::list))
-        .route("/api/payments/:id", get(payments::get))
+        .with_state(state)
+}
+
+pub fn b2b(state: B2bState) -> Router {
+    Router::new()
         .route("/api/v1/quotes", post(b2b::create_quote))
         .route("/api/v1/transfers", post(b2b::create_transfer))
         .route("/api/v1/transfers", get(b2b::list_transfers))
@@ -137,6 +111,47 @@ pub fn router(state: AppState) -> Router {
             "/api/b2b/projects/:project_id/activity",
             get(b2b::project_activity),
         )
+        .with_state(state)
+}
+
+pub fn swap(state: AppState, b2b_enabled: bool) -> Router {
+    let scalar_configuration = json!({
+        "url": "/openapi.json",
+        "pageTitle": "Pay3Flow API Reference",
+        "hideClientButton": true,
+        "hideModels": false
+    });
+
+    // `scalar_api_reference` 0.1.x does not include its `scalar.js` asset in
+    // the published crate. Its router therefore serves an HTML page that
+    // points at a guaranteed 404 (`/scalar/scalar.js`). Use the crate's CDN
+    // fallback instead, which keeps the documentation page functional.
+    let scalar_routes = Router::new()
+        .route(
+            "/scalar",
+            get(move || {
+                let configuration = scalar_configuration.clone();
+                async move { scalar_response(&configuration, None) }
+            }),
+        )
+        .with_state(());
+
+    Router::new()
+        .merge(scalar_routes)
+        .merge(crate::hex::router())
+        .route(
+            "/openapi.json",
+            get(openapi::document).with_state(b2b_enabled),
+        )
+        .route("/api/share-links", post(share_links::create))
+        .route("/api/share-links/:id", get(share_links::get))
+        .route("/ws", get(ws::ws_handler))
+        .route("/ws/rates", get(rates::rates_ws))
+        .route("/ws/payments", get(payments_ws::payments_ws))
+        .route("/ws/p2p/routes", get(p2p::routes_ws))
+        .route("/api/payments", post(payments::create))
+        .route("/api/payments", get(payments::list))
+        .route("/api/payments/:id", get(payments::get))
         .route("/api/exchange/orders", post(exchange::create_order))
         .route("/api/exchange/orders", get(exchange::list_orders))
         .route("/api/exchange/corridors", get(exchange::list_corridors))
@@ -287,6 +302,15 @@ pub fn router(state: AppState) -> Router {
         .route("/api/debug/task", post(activitypub::debug_task))
         .route("/inbox", post(activitypub::inbox_shared))
         .route("/inbox/:handle", post(activitypub::inbox_named))
+        .with_state(state)
+}
+
+/// Install the same outer layers once, including in the combined local server.
+pub fn serve(routes: Router, pool: DbPool, b2b_enabled: bool) -> Router {
+    routes
+        .route("/health", get(health).post(health))
+        .route("/health/ready", get(ready).with_state(pool.clone()))
+        .route("/metrics", get(metrics).with_state(pool.clone()))
         .layer(
             TraceLayer::new_for_http()
                 .make_span_with(DefaultMakeSpan::new().level(Level::INFO))
@@ -310,15 +334,11 @@ pub fn router(state: AppState) -> Router {
         )
         .layer(CorsLayer::permissive())
         .layer(middleware::from_fn_with_state(
-            state.clone(),
+            pool.clone(),
             anonymous::track_request,
         ))
-        .layer(middleware::from_fn_with_state(
-            state.clone(),
-            b2b::record_key_usage,
-        ))
+        .layer(middleware::from_fn_with_state(pool, b2b::record_key_usage))
         .layer(middleware::from_fn_with_state(b2b_enabled, b2b_launch_gate))
-        .with_state(state)
 }
 
 pub async fn health() -> &'static str {
@@ -329,8 +349,8 @@ pub async fn health() -> &'static str {
 /// touch the pool: a process whose pool can no longer hand out a connection
 /// still answers /health, and without this the Ingress keeps sending it API
 /// traffic it can only hang on.
-pub async fn ready(State(state): State<AppState>) -> impl IntoResponse {
-    match crate::db::ping(&state.pool).await {
+pub async fn ready(State(pool): State<DbPool>) -> impl IntoResponse {
+    match crate::db::ping(&pool).await {
         Ok(()) => (StatusCode::OK, "ok"),
         Err(error) => {
             tracing::error!(error = %error, "readiness probe could not reach the database");
@@ -344,25 +364,23 @@ fn observe_request<B>(_: &Request<B>, _: &tracing::Span) {
 }
 
 pub async fn metrics(
-    State(state): axum::extract::State<AppState>,
+    State(pool): State<DbPool>,
 ) -> Result<impl IntoResponse, crate::core::error::AppError> {
-    let (anonymous_users, registered_users) = anonymous::count_users(&state.pool)
-        .await
-        .unwrap_or_default();
+    let (anonymous_users, registered_users) =
+        anonymous::count_users(&pool).await.unwrap_or_default();
     let (
         active_anonymous_users_last_7_days,
         active_anonymous_users_previous_7_days,
         sessions_last_7_days,
         sessions_previous_7_days,
-    ) = anonymous::activity_counts(&state.pool).await?;
-    let completed_swaps_last_hour = route_executions::count_completed_last_hour(&state.pool)
+    ) = anonymous::activity_counts(&pool).await?;
+    let completed_swaps_last_hour = route_executions::count_completed_last_hour(&pool)
         .await
         .unwrap_or_default();
-    let swap_searches_last_hour = state
-        .reputation
-        .count_searches_last_hour()
-        .await
-        .unwrap_or_default();
+    let swap_searches_last_hour =
+        crate::service_reputation::ServiceReputation::count_searches_last_hour(&pool)
+            .await
+            .unwrap_or_default();
     Ok((
         [(
             CONTENT_TYPE,

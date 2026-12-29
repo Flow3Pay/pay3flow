@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::core::error::AppError;
-use crate::core::state::AppState;
+use crate::core::state::UsersState;
 use crate::db::{repo, DbPool};
 
 const ANONYMOUS_USER_HEADER: &str = "x-anonymous-user-id";
@@ -33,7 +33,7 @@ pub struct RegisterResponse {
 /// from the browser; the request IP is relayed to the operator notification and
 /// never stored.
 pub async fn register(
-    State(state): State<AppState>,
+    State(state): State<UsersState>,
     headers: HeaderMap,
     Json(request): Json<RegisterRequest>,
 ) -> Result<Json<RegisterResponse>, AppError> {
@@ -84,7 +84,7 @@ pub async fn record_request(pool: &DbPool, anonymous_id: Uuid) -> anyhow::Result
 }
 
 fn notify_new_user(
-    state: &AppState,
+    state: &UsersState,
     anonymous_id: Uuid,
     ip: Option<IpAddr>,
     region: Option<String>,
@@ -162,14 +162,10 @@ pub async fn activity_counts(pool: &DbPool) -> anyhow::Result<(i64, i64, i64, i6
 /// Attach usage accounting to every request carrying the anonymous ID. The
 /// ID is deliberately read only from a client-provided pseudonymous header;
 /// no identifying request metadata is stored.
-pub async fn track_request(
-    State(state): State<AppState>,
-    request: Request,
-    next: Next,
-) -> Response {
+pub async fn track_request(State(pool): State<DbPool>, request: Request, next: Next) -> Response {
     if request.uri().path() != "/api/anonymous/register" {
         if let Some(anonymous_id) = request_anonymous_id(&request) {
-            match record_request(&state.pool, anonymous_id).await {
+            match record_request(&pool, anonymous_id).await {
                 Ok(_) => {}
                 Err(error) => tracing::warn!(error = %error, "anonymous request accounting failed"),
             }

@@ -3,9 +3,9 @@ use serde_json::{json, Map, Value};
 
 /// Return the OpenAPI document used by the Scalar API reference.
 pub async fn document(
-    axum::extract::State(state): axum::extract::State<crate::core::state::AppState>,
+    axum::extract::State(b2b_enabled): axum::extract::State<bool>,
 ) -> Json<Value> {
-    Json(api_document(state.b2b.is_enabled()))
+    Json(api_document(b2b_enabled))
 }
 
 fn api_document(b2b_enabled: bool) -> Value {

@@ -8,7 +8,7 @@ use super::{
     transfers::{PrepareRequest, SubmitRequest},
     wallet::{ChallengeRequest, LinkRequest, ProofRequest},
 };
-use crate::core::state::AppState;
+use crate::core::state::{OtcState, UsersState};
 use axum::{
     extract::{Path, Query, State},
     http::HeaderMap,
@@ -21,9 +21,8 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use uuid::Uuid;
 
-pub(crate) fn router() -> Router<AppState> {
+pub(crate) fn user_routes() -> Router<UsersState> {
     Router::new()
-        .route("/api/otc/config", get(config))
         .route("/api/otc/session", get(session_info).post(link))
         .route("/api/otc/avatar", post(set_avatar))
         .route("/api/otc/session/guest", post(guest_session))
@@ -38,6 +37,12 @@ pub(crate) fn router() -> Router<AppState> {
             "/api/otc/wallet/custody",
             get(wallet_custody).put(set_wallet_custody),
         )
+        .layer(axum::middleware::from_fn(no_store))
+}
+
+pub(crate) fn router() -> Router<OtcState> {
+    Router::new()
+        .route("/api/otc/config", get(config))
         .route("/api/otc/listings", get(listings))
         .route("/api/otc/history", get(history))
         .route(
@@ -115,7 +120,7 @@ fn key(headers: &HeaderMap) -> Result<&str> {
         .filter(|s| !s.is_empty() && s.len() <= 128)
         .ok_or_else(|| invalid("Idempotency-Key required (1–128 characters)"))
 }
-async fn config(State(state): State<AppState>) -> Json<Value> {
+async fn config(State(state): State<OtcState>) -> Json<Value> {
     let cfg = &state.otc.cfg;
     let available = state.otc.ready().await.is_ok();
     let connection_fee_units = cfg
@@ -128,15 +133,15 @@ async fn config(State(state): State<AppState>) -> Json<Value> {
     )
 }
 async fn link(
-    State(state): State<AppState>,
+    State(state): State<UsersState>,
     Json(request): Json<LinkRequest>,
 ) -> Result<Json<Value>> {
     Ok(Json(state.otc.link(request).await?))
 }
-async fn guest_session(State(state): State<AppState>) -> Result<Json<Value>> {
+async fn guest_session(State(state): State<UsersState>) -> Result<Json<Value>> {
     Ok(Json(state.otc.guest_session().await?))
 }
-async fn session_info(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>> {
+async fn session_info(State(state): State<UsersState>, headers: HeaderMap) -> Result<Json<Value>> {
     Ok(Json(state.otc.session_info(bearer(&headers)?).await?))
 }
 #[derive(Deserialize)]
@@ -145,7 +150,7 @@ struct AvatarRequest {
     avatar: String,
 }
 async fn set_avatar(
-    State(state): State<AppState>,
+    State(state): State<UsersState>,
     headers: HeaderMap,
     Json(request): Json<AvatarRequest>,
 ) -> Result<Json<Value>> {
@@ -153,18 +158,18 @@ async fn set_avatar(
     Ok(Json(state.otc.set_avatar(&actor, &request.avatar).await?))
 }
 async fn login_challenge(
-    State(state): State<AppState>,
+    State(state): State<UsersState>,
     Json(request): Json<ChallengeRequest>,
 ) -> Result<Json<Value>> {
     Ok(Json(state.otc.login_challenge(request).await?))
 }
 async fn login_prove(
-    State(state): State<AppState>,
+    State(state): State<UsersState>,
     Json(request): Json<ProofRequest>,
 ) -> Result<Json<Value>> {
     Ok(Json(state.otc.login_prove(request).await?))
 }
-async fn revoke(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>> {
+async fn revoke(State(state): State<UsersState>, headers: HeaderMap) -> Result<Json<Value>> {
     let (session, _) = state.otc.order_session(bearer(&headers)?).await?;
     let client = state.pool.get().await?;
     repo::login::revoke_session(&client, &session).await?;
@@ -172,7 +177,7 @@ async fn revoke(State(state): State<AppState>, headers: HeaderMap) -> Result<Jso
     Ok(Json(json!({"revoked":true})))
 }
 async fn challenge(
-    State(state): State<AppState>,
+    State(state): State<UsersState>,
     headers: HeaderMap,
     Json(request): Json<ChallengeRequest>,
 ) -> Result<Json<Value>> {
@@ -180,7 +185,7 @@ async fn challenge(
     Ok(Json(state.otc.challenge(id, &actor, request).await?))
 }
 async fn prove(
-    State(state): State<AppState>,
+    State(state): State<UsersState>,
     headers: HeaderMap,
     Json(request): Json<ProofRequest>,
 ) -> Result<Json<Value>> {
@@ -189,7 +194,7 @@ async fn prove(
 }
 
 async fn wallet_qr(
-    State(state): State<AppState>,
+    State(state): State<UsersState>,
     Json(input): Json<super::qr::Request>,
 ) -> Result<Json<Value>> {
     let cfg = &state.otc.cfg;
@@ -207,7 +212,7 @@ async fn wallet_qr(
 
 // A connection can precede OTC login. This lookup confers no wallet authority.
 async fn wallet_aml(
-    State(state): State<AppState>,
+    State(state): State<UsersState>,
     Json(key): Json<WalletCustodyKey>,
 ) -> Result<Json<Value>> {
     let wallet = super::aml::key(&key.network, &key.address)?;
@@ -220,7 +225,7 @@ async fn wallet_aml(
 }
 
 async fn wallet_custody(
-    State(state): State<AppState>,
+    State(state): State<UsersState>,
     headers: HeaderMap,
     Query(key): Query<WalletCustodyKey>,
 ) -> Result<Json<Value>> {
@@ -228,31 +233,31 @@ async fn wallet_custody(
     Ok(Json(state.otc.wallet_custody(&actor, key).await?))
 }
 async fn set_wallet_custody(
-    State(state): State<AppState>,
+    State(state): State<UsersState>,
     headers: HeaderMap,
     Json(request): Json<SetWalletCustodyRequest>,
 ) -> Result<Json<Value>> {
     let (_, actor) = state.otc.session(bearer(&headers)?).await?;
     Ok(Json(state.otc.set_wallet_custody(&actor, request).await?))
 }
-async fn listings(State(state): State<AppState>) -> Result<Json<Value>> {
+async fn listings(State(state): State<OtcState>) -> Result<Json<Value>> {
     Ok(Json(state.otc.listings().await?))
 }
-async fn public_offers(State(state): State<AppState>) -> Result<Json<Value>> {
+async fn public_offers(State(state): State<OtcState>) -> Result<Json<Value>> {
     Ok(Json(state.otc.public_offers(None).await?))
 }
-async fn public_offer_history(State(state): State<AppState>) -> Result<Json<Value>> {
+async fn public_offer_history(State(state): State<OtcState>) -> Result<Json<Value>> {
     Ok(Json(state.otc.public_offer_history().await?))
 }
 /// Settled EVER/USDT volume for the last 24 hours, 7 days and all time.
-async fn volumes(State(state): State<AppState>) -> Result<Json<Value>> {
+async fn volumes(State(state): State<OtcState>) -> Result<Json<Value>> {
     Ok(Json(state.otc.volumes().await?))
 }
 /// Time-bucketed chart data: candles and book levels from the desk's own
 /// records, real exchange OHLC for the selected range, plus the indicative
 /// series the converter is priced from.
 async fn history(
-    State(state): State<AppState>,
+    State(state): State<OtcState>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>> {
     let market = params
@@ -301,14 +306,14 @@ async fn history(
     })))
 }
 async fn my_public_offers(
-    State(state): State<AppState>,
+    State(state): State<OtcState>,
     headers: HeaderMap,
 ) -> Result<Json<Value>> {
     let (_, actor) = state.otc.order_session(bearer(&headers)?).await?;
     Ok(Json(state.otc.public_offers(Some(&actor)).await?))
 }
 async fn fund_offer(
-    State(state): State<AppState>,
+    State(state): State<OtcState>,
     headers: HeaderMap,
     Json(input): Json<super::funding::FundingRequest>,
 ) -> Result<Json<Value>> {
@@ -318,7 +323,7 @@ async fn fund_offer(
     ))
 }
 async fn funding_address(
-    State(state): State<AppState>,
+    State(state): State<OtcState>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
     Json(input): Json<super::funding::FundingAddress>,
@@ -327,7 +332,7 @@ async fn funding_address(
     Ok(Json(state.otc.funding_address(&actor, id, input).await?))
 }
 async fn offer_funding(
-    State(state): State<AppState>,
+    State(state): State<OtcState>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>> {
@@ -336,7 +341,7 @@ async fn offer_funding(
     Ok(Json(repo::funding::view(&client, &actor, id).await?))
 }
 async fn post_public_offer(
-    State(state): State<AppState>,
+    State(state): State<OtcState>,
     headers: HeaderMap,
     Json(draft): Json<super::public_offers::PublicOfferDraft>,
 ) -> Result<Json<Value>> {
@@ -352,7 +357,7 @@ async fn post_public_offer(
     ))
 }
 async fn cancel_public_offer(
-    State(state): State<AppState>,
+    State(state): State<OtcState>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>> {
@@ -360,7 +365,7 @@ async fn cancel_public_offer(
     Ok(Json(state.otc.cancel_public_offer(&actor, id).await?))
 }
 async fn accept_offer(
-    State(state): State<AppState>,
+    State(state): State<OtcState>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
     destination: Option<Json<AcceptOfferRequest>>,
@@ -378,11 +383,11 @@ async fn accept_offer(
             .await?,
     ))
 }
-async fn p2p_trades(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>> {
+async fn p2p_trades(State(state): State<OtcState>, headers: HeaderMap) -> Result<Json<Value>> {
     let (_, actor) = state.otc.order_session(bearer(&headers)?).await?;
     Ok(Json(state.otc.p2p_trades(&actor).await?))
 }
-async fn p2p_assets(State(state): State<AppState>) -> Result<Json<Value>> {
+async fn p2p_assets(State(state): State<OtcState>) -> Result<Json<Value>> {
     let min_units = state.otc.cfg.min_stablecoin_units()?;
     let min_stablecoin_amount = super::amount::decimal(min_units, 6);
     let custody_readiness = state.otc.temp_custody_readiness().await;
@@ -717,7 +722,7 @@ async fn p2p_assets(State(state): State<AppState>) -> Result<Json<Value>> {
     })))
 }
 async fn p2p_deal(
-    State(state): State<AppState>,
+    State(state): State<OtcState>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>> {
@@ -725,7 +730,7 @@ async fn p2p_deal(
     Ok(Json(state.otc.p2p_deal(&actor, id).await?))
 }
 async fn p2p_prepare(
-    State(state): State<AppState>,
+    State(state): State<OtcState>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
     Json(request): Json<DealPrepareRequest>,
@@ -739,7 +744,7 @@ async fn p2p_prepare(
     ))
 }
 async fn p2p_cancel(
-    State(state): State<AppState>,
+    State(state): State<OtcState>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>> {
@@ -747,7 +752,7 @@ async fn p2p_cancel(
     Ok(Json(state.otc.p2p_cancel(&actor, id).await?))
 }
 async fn p2p_confirm(
-    State(state): State<AppState>,
+    State(state): State<OtcState>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>> {
@@ -755,7 +760,7 @@ async fn p2p_confirm(
     Ok(Json(state.otc.p2p_confirm(&actor, id).await?))
 }
 async fn p2p_submit(
-    State(state): State<AppState>,
+    State(state): State<OtcState>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
     Json(request): Json<DealSubmitRequest>,
@@ -774,7 +779,7 @@ struct SolanaExpiryRequest {
 }
 
 async fn p2p_solana_expiry(
-    State(state): State<AppState>,
+    State(state): State<OtcState>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
     Json(request): Json<SolanaExpiryRequest>,
@@ -793,7 +798,7 @@ async fn p2p_solana_expiry(
 }
 
 async fn p2p_reserve_solana_broadcast(
-    State(state): State<AppState>,
+    State(state): State<OtcState>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
     Json(request): Json<SolanaExpiryRequest>,
@@ -811,23 +816,23 @@ async fn p2p_reserve_solana_broadcast(
     Ok(Json(json!({"reserved": reserved})))
 }
 async fn rfq(
-    State(state): State<AppState>,
+    State(state): State<OtcState>,
     headers: HeaderMap,
     Json(request): Json<RfqRequest>,
 ) -> Result<Json<Value>> {
     let (_, actor) = state.otc.session(bearer(&headers)?).await?;
     Ok(Json(state.otc.rfq(&actor, key(&headers)?, request).await?))
 }
-async fn trades(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>> {
+async fn trades(State(state): State<OtcState>, headers: HeaderMap) -> Result<Json<Value>> {
     let (_, actor) = state.otc.order_session(bearer(&headers)?).await?;
     Ok(Json(state.otc.trades(&actor).await?))
 }
-async fn balances(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>> {
+async fn balances(State(state): State<OtcState>, headers: HeaderMap) -> Result<Json<Value>> {
     let (_, actor) = state.otc.order_session(bearer(&headers)?).await?;
     Ok(Json(state.otc.balances(&actor).await))
 }
 async fn details(
-    State(state): State<AppState>,
+    State(state): State<OtcState>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>> {
@@ -835,7 +840,7 @@ async fn details(
     Ok(Json(state.otc.details(&actor, id).await?))
 }
 async fn apply(
-    State(state): State<AppState>,
+    State(state): State<OtcState>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>> {
@@ -843,7 +848,7 @@ async fn apply(
     Ok(Json(state.otc.apply(&actor, id).await?))
 }
 async fn prepare(
-    State(state): State<AppState>,
+    State(state): State<OtcState>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
     Json(request): Json<PrepareRequest>,
@@ -857,7 +862,7 @@ async fn prepare(
     ))
 }
 async fn submit(
-    State(state): State<AppState>,
+    State(state): State<OtcState>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
     Json(request): Json<SubmitRequest>,
@@ -865,12 +870,12 @@ async fn submit(
     let (_, actor) = state.otc.session(bearer(&headers)?).await?;
     Ok(Json(state.otc.submit(&actor, id, request).await?))
 }
-async fn publish(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>> {
+async fn publish(State(state): State<OtcState>, headers: HeaderMap) -> Result<Json<Value>> {
     let (_, actor) = state.otc.session(bearer(&headers)?).await?;
     Ok(Json(state.otc.publish_listings(&actor).await?))
 }
 async fn quote(
-    State(state): State<AppState>,
+    State(state): State<OtcState>,
     headers: HeaderMap,
     Json(request): Json<QuoteRequest>,
 ) -> Result<Json<Value>> {
@@ -883,7 +888,7 @@ struct Decision {
     accept: bool,
 }
 async fn decide(
-    State(state): State<AppState>,
+    State(state): State<OtcState>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
     Json(request): Json<Decision>,
@@ -897,19 +902,19 @@ struct Control {
     paused: bool,
 }
 async fn control(
-    State(state): State<AppState>,
+    State(state): State<OtcState>,
     headers: HeaderMap,
     Json(request): Json<Control>,
 ) -> Result<Json<Value>> {
     let (_, actor) = state.otc.session(bearer(&headers)?).await?;
     Ok(Json(state.otc.control(&actor, request.paused).await?))
 }
-async fn dashboard(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>> {
+async fn dashboard(State(state): State<OtcState>, headers: HeaderMap) -> Result<Json<Value>> {
     let (_, actor) = state.otc.session(bearer(&headers)?).await?;
     Ok(Json(state.otc.dashboard(&actor).await?))
 }
 async fn incident(
-    State(state): State<AppState>,
+    State(state): State<OtcState>,
     headers: HeaderMap,
     Path(key): Path<String>,
     Json(request): Json<IncidentAction>,
@@ -921,7 +926,7 @@ async fn incident(
 }
 
 async fn accounting(
-    State(state): State<AppState>,
+    State(state): State<OtcState>,
     headers: HeaderMap,
     Json(request): Json<super::accounting::EntryRequest>,
 ) -> Result<Json<Value>> {
@@ -935,7 +940,7 @@ struct Retry {
     evidence: Value,
 }
 async fn retry(
-    State(state): State<AppState>,
+    State(state): State<OtcState>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
     Json(request): Json<Retry>,
@@ -950,7 +955,7 @@ async fn retry(
 }
 
 async fn metrics(
-    State(state): State<AppState>,
+    State(state): State<OtcState>,
     headers: HeaderMap,
 ) -> Result<impl axum::response::IntoResponse> {
     let (_, actor) = state.otc.session(bearer(&headers)?).await?;
@@ -973,7 +978,7 @@ async fn no_store(
 }
 
 async fn escrow_details(
-    State(state): State<AppState>,
+    State(state): State<OtcState>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>> {
@@ -981,7 +986,7 @@ async fn escrow_details(
     Ok(Json(state.otc.escrow_details(&actor, id).await?))
 }
 async fn escrow_consent(
-    State(state): State<AppState>,
+    State(state): State<OtcState>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
     Json(request): Json<super::escrow::ConsentRequest>,
@@ -995,7 +1000,7 @@ async fn escrow_consent(
     ))
 }
 async fn escrow_propose(
-    State(state): State<AppState>,
+    State(state): State<OtcState>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
     Json(request): Json<super::escrow::ProposalRequest>,
@@ -1009,7 +1014,7 @@ async fn escrow_propose(
     ))
 }
 async fn escrow_approve(
-    State(state): State<AppState>,
+    State(state): State<OtcState>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
     Json(request): Json<super::escrow::ApprovalRequest>,
@@ -1019,7 +1024,7 @@ async fn escrow_approve(
     Ok(Json(state.otc.escrow_approve(&actor, id, request).await?))
 }
 async fn escrow_prepare(
-    State(state): State<AppState>,
+    State(state): State<OtcState>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
     Json(request): Json<super::escrow::CallRequest>,
@@ -1033,7 +1038,7 @@ async fn escrow_prepare(
     ))
 }
 async fn escrow_reference(
-    State(state): State<AppState>,
+    State(state): State<OtcState>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
     Json(request): Json<super::escrow::ReferenceRequest>,
@@ -1044,7 +1049,7 @@ async fn escrow_reference(
 }
 
 async fn multisig_review(
-    State(state): State<AppState>,
+    State(state): State<OtcState>,
     headers: HeaderMap,
     Json(request): Json<super::multisig::ReviewRequest>,
 ) -> Result<Json<Value>> {
@@ -1052,7 +1057,7 @@ async fn multisig_review(
     Ok(Json(state.otc.multisig_review(request).await?))
 }
 async fn multisig_prepare(
-    State(state): State<AppState>,
+    State(state): State<OtcState>,
     headers: HeaderMap,
     Json(request): Json<super::multisig::PrepareRequest>,
 ) -> Result<Json<Value>> {
@@ -1065,7 +1070,7 @@ async fn multisig_prepare(
     ))
 }
 async fn multisig_call(
-    State(state): State<AppState>,
+    State(state): State<OtcState>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>> {
@@ -1073,7 +1078,7 @@ async fn multisig_call(
     Ok(Json(state.otc.multisig_call(id).await?))
 }
 async fn multisig_reference(
-    State(state): State<AppState>,
+    State(state): State<OtcState>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
     Json(request): Json<super::multisig::ReferenceRequest>,
