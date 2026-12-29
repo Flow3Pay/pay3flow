@@ -37,7 +37,7 @@ test("switching SWAP and OTC never repeats the startup animation", async ({ page
   expect(await startupModes(page)).toEqual(["swap"]);
 });
 
-test("loading and reloading OTC shows its slogan and keeps the requested market", async ({ page }) => {
+test("OTC shows its slogan once and keeps the requested market on reload", async ({ page }) => {
   await prepare(page);
   await page.route("**/api/hex/**", route => {
     const path = new URL(route.request().url()).pathname;
@@ -48,16 +48,17 @@ test("loading and reloading OTC shows its slogan and keeps the requested market"
   });
   await page.goto("/#/otc?market=GNK-USDT");
   const intro = page.locator(".introOverlay");
+  await expect(intro).toHaveAttribute("data-startup-mode", "otc");
+  await expect(intro.locator(".introTitle")).toHaveText("Trade on your terms.");
   for (let load = 0; load < 2; load++) {
-    await expect(intro).toHaveAttribute("data-startup-mode", "otc");
-    await expect(intro.locator(".introTitle")).toHaveText("Trade on your terms.");
-    await expect(page.getByRole("link", { name: "OTC", exact: true })).toHaveAttribute("aria-current", "page");
+    if (load === 1) await page.reload();
+    await expect(page.getByRole("link", { name: "OTC EVER", exact: true })).toHaveAttribute("aria-current", "page");
     await expect(intro).toHaveCount(0, { timeout: 6000 });
     await expect(page.getByTestId("otc-workspace")).toBeVisible();
-    await expect(page.getByRole("combobox", { name: "OTC market" })).toHaveValue("GNK-USDT");
+    await expect(page.getByTestId("otc-workspace")).toHaveAttribute("data-market", "GNK-USDT");
+    await expect(page.getByRole("button", { name: "GNK / USDT" })).toBeVisible();
     await expect(page.locator(".workspace")).toHaveCount(0);
-    expect(await startupModes(page)).toEqual(["otc"]);
-    if (load === 0) await page.reload();
+    expect(await startupModes(page)).toEqual(load === 0 ? ["otc"] : []);
   }
 });
 
