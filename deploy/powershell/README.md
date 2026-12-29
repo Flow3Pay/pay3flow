@@ -13,8 +13,9 @@ From the repository root:
 .\deploy\deploy.ps1
 ```
 
-That deploys the current committed `HEAD`: archives it, builds both images
-on the host, snapshots the running deployments, rolls out backend then
+Follow the [first rollout procedure](../README.md) once for older clusters.
+The script archives the current committed `HEAD`, builds both images
+on the host, snapshots the running deployments, rolls out SWAP, users, OTC, B2B and then
 frontend, verifies readiness + fiat benchmarks + the public home page, and
 restores the previous deployments automatically if anything fails.
 
@@ -72,7 +73,7 @@ Identical to `deploy/release.nix`:
 3. Current deployments + ConfigMap are saved to
    `/var/lib/pay3flow/backups/<tag>/` (an existing snapshot is never
    overwritten).
-4. Both deployments are patched to the new images and waited on; public
+4. All five deployments roll out in sequence and public
    readiness must pass. Any failure restores the snapshot.
 5. On success, `pay3flow-config` gets the new `IMAGE_TAG`/`SOURCE_REVISION`
    and the snapshot path is printed for `rollback.ps1`.

@@ -216,6 +216,34 @@ flowchart LR
   quotes such as Whitebird and SkyLabs are retained as independent quotes
   rather than compared as if they were P2P ads.
 
+## Backend services
+
+Compose and Kubernetes run four independent processes from one Rust image.
+The gateway keeps the existing origin, methods, paths, query strings and
+WebSocket upgrades. The frontend and Fmatch continue to use `backend:8080`
+in Compose. Kubernetes keeps `pay3flow-backend:8080` and NodePort 30081.
+
+| Command argument | Responsibility | Public paths |
+| --- | --- | --- |
+| `swap` | Search, route graph, providers, exchanges, instructions, payments, shared links, ActivityPub and API docs | Remaining routes, including `/api/p2p/*`, `/ws/rates` and `/openapi.json` |
+| `users` | Accounts, anonymous sessions, referrals, avatars, wallet connections and Telegram | `/api/auth/*`, `/api/anonymous/*`, `/api/referrals/*`, `/api/otc/avatar`, `/api/otc/session` and descendants, `/api/otc/wallet/*` |
+| `otc` | Orders, balances, settlement, AML processing and chat | Other `/api/otc/*` routes, `/ws/otc` and `/ws/otc/chat` |
+| `b2b` | Merchant wallet proofs, projects, payments, webhooks, checkout and workers | `/api/v1/*`, `/api/b2b/*`, `/pay/*` |
+
+All four processes use the same PostgreSQL database, JWT and encryption
+settings. SWAP applies the existing schema before the others start. Each
+process tracks requests through the existing middleware. The bot in users
+receives OTC offer events through PostgreSQL LISTEN/NOTIFY. Delivery remains
+best effort. One listener holds a session advisory lock during rolling updates.
+Each process that consumes the NEAR token catalog refreshes its local copy.
+
+Use `cargo run --manifest-path backend/Cargo.toml --bin pay3flow-backend -- users`
+to start one role. Set `PAY3FLOW_CONFIG_FILE` to a TOML file with a distinct
+`http_addr` for each process running outside containers. Omitting the argument
+keeps the single-process development command. The default Cargo workspace
+includes the shared engine, OTC and wallet code, and HTTP entry points.
+See the [Kubernetes migration and verification guide](../deploy/README.md).
+
 ## Quick start with Docker
 
 Requirements: Docker with Compose support.
