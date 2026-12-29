@@ -1,0 +1,39 @@
+[package]
+name = "pay3flow-services"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "AGPL-3.0-or-later"
+
+[[bin]]
+name = "pay3flow-backend"
+path = "../../src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+async-trait.workspace = true
+axum.workspace = true
+base64.workspace = true
+bech32 = "0.9"
+bs58.workspace = true
+chrono.workspace = true
+deadpool-postgres.workspace = true
+futures.workspace = true
+hmac.workspace = true
+rand.workspace = true
+reqwest.workspace = true
+data-encoding = "2"
+scalar_api_reference = { version = "=0.1.0", features = ["axum"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-postgres.workspace = true
+tower-http = { version = "0.5", features = ["cors", "trace"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+argon2 = { version = "0.5", features = ["password-hash"] }
+pay3flow-backend.workspace = true
+pay3flow-otc = { path = "../otc" }

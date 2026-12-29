@@ -6,10 +6,9 @@ use pay3flow_backend::{
     referrals, route_engine, route_execution, routing, service, service_reputation,
 };
 mod b2b;
-mod otc;
+use pay3flow_otc::{otc, tg};
 mod server;
 mod services;
-mod tg;
 
 use config::Config;
 use services::Service;

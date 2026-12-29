@@ -94,7 +94,7 @@ pub(crate) fn call(leg: &Leg, jetton: &str) -> Value {
     })
 }
 
-pub(crate) fn canonical_address(address: &str) -> Option<String> {
+pub fn canonical_address(address: &str) -> Option<String> {
     if let Some((workchain, hash)) = address.split_once(':') {
         let workchain: i8 = workchain.parse().ok()?;
         if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {

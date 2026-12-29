@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 use sha3::Keccak256;
 use uuid::Uuid;
 
-pub(crate) fn address(chain: &str, value: &str) -> Result<String> {
+pub fn address(chain: &str, value: &str) -> Result<String> {
     let valid = match chain {
         "ethereum" => {
             value.len() == 42
@@ -65,7 +65,7 @@ pub(crate) fn custody_wallet(network: &str, value: &str) -> Result<(String, Stri
     Ok((network, address))
 }
 
-pub(crate) fn proof_wallet(network: &str, value: &str) -> Result<(String, String)> {
+pub fn proof_wallet(network: &str, value: &str) -> Result<(String, String)> {
     if network == "everscale" {
         return Ok((
             network.to_string(),
@@ -95,7 +95,7 @@ pub(crate) fn unhex(value: &str) -> Result<Vec<u8>> {
         })
         .collect()
 }
-pub(crate) fn verify_evm(message: &str, signature: &str, expected: &str) -> Result<()> {
+pub fn verify_evm(message: &str, signature: &str, expected: &str) -> Result<()> {
     let bytes = unhex(signature)?;
     if bytes.len() != 65 {
         return Err(Error::Unauthorized);
@@ -221,7 +221,7 @@ fn tron_address_from_signature(message: &[u8], signature: &[u8]) -> Result<Strin
     Ok(bs58::encode(payload).into_string())
 }
 
-pub(crate) fn origin_host(origin: &str) -> Result<String> {
+pub fn origin_host(origin: &str) -> Result<String> {
     let origin = origin.trim().trim_end_matches('/');
     let authority = origin
         .strip_prefix("https://")
@@ -294,7 +294,7 @@ pub(crate) struct ChallengeRequest {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ProofRequest {
+pub struct ProofRequest {
     pub challenge_id: Uuid,
     pub signature: String,
     pub public_key: Option<String>,
@@ -303,7 +303,7 @@ pub(crate) struct ProofRequest {
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum WalletProofData {
+pub enum WalletProofData {
     Near {
         account_id: String,
         recipient: String,
@@ -447,7 +447,7 @@ impl Service {
             .await
     }
 
-    pub(crate) async fn verify_wallet_signature_at_origin(
+    pub async fn verify_wallet_signature_at_origin(
         &self,
         chain: &str,
         address: &str,
@@ -664,7 +664,7 @@ impl Service {
         }
         Ok(())
     }
-    pub(crate) fn wallet_proof_chain_available(&self, chain: &str) -> bool {
+    pub fn wallet_proof_chain_available(&self, chain: &str) -> bool {
         match chain {
             "ethereum" => self.cfg.ethereum_rpc.len() >= 2,
             "everscale" => {

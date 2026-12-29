@@ -10,18 +10,18 @@ pub(crate) mod avatar;
 mod balances;
 mod booking;
 mod chain;
-pub(crate) use chain::ton::canonical_address as canonical_ton_address;
-pub(crate) mod chat;
+pub use chain::ton::canonical_address as canonical_ton_address;
+pub mod chat;
 mod config;
 mod custody;
 mod error;
-pub(crate) use error::Error;
+pub use error::Error;
 mod escrow;
 mod everwallet;
 mod federation;
 mod funding;
 mod history;
-pub(crate) mod http;
+pub mod http;
 mod login;
 mod metrics;
 mod model;
@@ -43,7 +43,7 @@ mod tests;
 mod transfers;
 mod volumes;
 mod wallet;
-pub(crate) use wallet::{
+pub use wallet::{
     address as wallet_address, origin_host as wallet_origin_host, proof_wallet,
     verify_evm as verify_evm_message, ProofRequest as WalletProofRequest,
 };

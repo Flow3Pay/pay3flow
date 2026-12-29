@@ -1,17 +1,5 @@
-use crate::{core::jwt::Jwt, db::DbPool, market_prices::MarketPriceService};
-#[derive(Clone)]
-pub struct OtcState {
-    pub otc: crate::otc::Service,
-    pub market_prices: MarketPriceService,
-}
-
-#[derive(Clone)]
-pub struct UsersState {
-    pub pool: DbPool,
-    pub jwt: Jwt,
-    pub otc: crate::otc::Service,
-    pub telegram: Option<crate::tg::bot::BotNotifier>,
-}
+use crate::{core::jwt::Jwt, db::DbPool};
+pub use pay3flow_otc::{OtcState, UsersState};
 
 #[derive(Clone)]
 pub struct B2bState {

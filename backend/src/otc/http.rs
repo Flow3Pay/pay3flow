@@ -8,7 +8,7 @@ use super::{
     transfers::{PrepareRequest, SubmitRequest},
     wallet::{ChallengeRequest, LinkRequest, ProofRequest},
 };
-use crate::services::state::{OtcState, UsersState};
+use crate::{OtcState, UsersState};
 use axum::{
     extract::{Path, Query, State},
     http::HeaderMap,
@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use uuid::Uuid;
 
-pub(crate) fn user_routes() -> Router<UsersState> {
+pub fn user_routes() -> Router<UsersState> {
     Router::new()
         .route("/api/otc/session", get(session_info).post(link))
         .route("/api/otc/avatar", post(set_avatar))
@@ -40,7 +40,7 @@ pub(crate) fn user_routes() -> Router<UsersState> {
         .layer(axum::middleware::from_fn(no_store))
 }
 
-pub(crate) fn router() -> Router<OtcState> {
+pub fn router() -> Router<OtcState> {
     Router::new()
         .route("/api/otc/config", get(config))
         .route("/api/otc/listings", get(listings))
