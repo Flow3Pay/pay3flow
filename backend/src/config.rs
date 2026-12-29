@@ -2,6 +2,31 @@ use anyhow::Context;
 use serde::Deserialize;
 use std::{env, fs, path::PathBuf};
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum KeyEnv {
+    #[default]
+    Test,
+    Live,
+}
+
+impl KeyEnv {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Test => "test",
+            Self::Live => "live",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "test" => Some(Self::Test),
+            "live" => Some(Self::Live),
+            _ => None,
+        }
+    }
+}
+
 /// Runtime configuration loaded from `config.toml` plus secret values supplied
 /// through the process environment.
 pub struct Config {
@@ -73,7 +98,7 @@ pub struct Config {
     pub wallet_execution_enabled: bool,
     /// Enables the separately gated, unfinished merchant payment API.
     pub b2b_enabled: bool,
-    pub b2b_project_token_environment: crate::b2b::keys::KeyEnv,
+    pub b2b_project_token_environment: crate::config::KeyEnv,
     pub b2b_tidepool_checkout: bool,
     /// B2B margin embedded in the quoted rate, in basis points. Capped below so
     /// a bad route can never be sold at a large markup.
@@ -144,7 +169,7 @@ struct FileConfig {
     symbiosis_execution_contracts: Vec<String>,
     wallet_execution_enabled: bool,
     b2b_enabled: bool,
-    b2b_project_token_environment: crate::b2b::keys::KeyEnv,
+    b2b_project_token_environment: crate::config::KeyEnv,
     b2b_tidepool_checkout: bool,
     b2b_margin_bps: u32,
     b2b_margin_cap_bps: u32,
@@ -393,7 +418,7 @@ mod tests {
 
     #[test]
     fn project_token_environment_defaults_to_test_and_requires_an_exact_value() {
-        use crate::b2b::keys::KeyEnv;
+        use crate::config::KeyEnv;
 
         assert_eq!(
             FileConfig::default().b2b_project_token_environment,

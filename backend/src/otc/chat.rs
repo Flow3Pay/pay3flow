@@ -142,7 +142,7 @@ impl Service {
 
 pub(crate) async fn ws(
     ws: WebSocketUpgrade,
-    State(state): State<crate::core::state::OtcState>,
+    State(state): State<crate::services::state::OtcState>,
 ) -> Response {
     ws.max_message_size(16 * 1024)
         .on_upgrade(move |socket| handle(socket, state.otc))

@@ -1,6 +1,17 @@
+// Cargo builds the swap engine and shared adapters as a reusable library.
+// The HTTP entry points and their domain workers link against that library.
+use pay3flow_backend::{
+    activitypub, banks, config, core, db, exchange, external_reviews, hex, market_prices, networks,
+    observability, p2p, pairs, payments, provider_profile, providers, quotes, reference_rates,
+    referrals, route_engine, route_execution, routing, service, service_reputation,
+};
+mod b2b;
+mod otc;
+mod server;
 mod services;
+mod tg;
 
-use pay3flow_backend::{config::Config, db};
+use config::Config;
 use services::Service;
 use tracing_subscriber::EnvFilter;
 

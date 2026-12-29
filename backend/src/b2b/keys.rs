@@ -50,30 +50,7 @@ impl Scope {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum KeyEnv {
-    #[default]
-    Test,
-    Live,
-}
-
-impl KeyEnv {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Test => "test",
-            Self::Live => "live",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "test" => Some(Self::Test),
-            "live" => Some(Self::Live),
-            _ => None,
-        }
-    }
-}
+pub use crate::config::KeyEnv;
 
 /// Fresh key material ready to insert. `secret` is shown once and never stored.
 #[derive(Clone)]

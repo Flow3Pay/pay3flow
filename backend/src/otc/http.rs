@@ -8,7 +8,7 @@ use super::{
     transfers::{PrepareRequest, SubmitRequest},
     wallet::{ChallengeRequest, LinkRequest, ProofRequest},
 };
-use crate::core::state::{OtcState, UsersState};
+use crate::services::state::{OtcState, UsersState};
 use axum::{
     extract::{Path, Query, State},
     http::HeaderMap,

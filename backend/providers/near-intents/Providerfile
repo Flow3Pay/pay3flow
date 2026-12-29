@@ -258,8 +258,8 @@ impl NearIntentsProvider {
         self.tokens.read().await.clone()
     }
 
-    #[cfg(test)]
-    pub(crate) fn set_supported_tokens(&self, tokens: Vec<NearToken>) {
+    #[doc(hidden)]
+    pub fn set_supported_tokens(&self, tokens: Vec<NearToken>) {
         if let Ok(mut guard) = self.tokens.try_write() {
             *guard = tokens;
         }
@@ -385,7 +385,7 @@ impl NearIntentsProvider {
         })
     }
 
-    pub(crate) async fn request_quote(&self, request: NearQuoteRequest) -> Result<NearQuote> {
+    pub async fn request_quote(&self, request: NearQuoteRequest) -> Result<NearQuote> {
         let exact_output = request.amount.asset == request.to;
         if !exact_output && request.amount.asset != request.from {
             bail!("quote amount asset must equal the origin or destination asset");

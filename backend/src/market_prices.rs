@@ -36,7 +36,7 @@ const EMPTY_TTL: Duration = Duration::from_secs(60);
 const OPEN_CANDLE_TTL: Duration = Duration::from_secs(5);
 /// Upper bound on the source candles one chart may page in, so the provider
 /// archive cannot be walked indefinitely.
-pub(crate) const MAX_SOURCE_CANDLES: u32 = 10_100;
+pub const MAX_SOURCE_CANDLES: u32 = 10_100;
 /// Gate returns at most 1000 rows per candlestick page.
 const GATE_PAGE: u32 = 1_000;
 /// Safety stop for catching the tail up after a long idle period.

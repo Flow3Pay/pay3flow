@@ -102,7 +102,7 @@ fn normalized_code(value: &str, field: &str) -> Result<String> {
     Ok(code)
 }
 
-pub(crate) fn normalize_sources(value: Option<String>) -> Result<Option<String>> {
+pub fn normalize_sources(value: Option<String>) -> Result<Option<String>> {
     let Some(value) = value else {
         return Ok(None);
     };
@@ -378,7 +378,7 @@ pub struct P2pSearchService {
     pub(crate) default_assets: Arc<[String]>,
     pub(crate) fiat_intermediaries: Arc<[String]>,
     pub(crate) networks: NetworkCatalog,
-    pub(crate) route_providers: Arc<[Arc<dyn PublicRouteProvider>]>,
+    pub route_providers: Arc<[Arc<dyn PublicRouteProvider>]>,
     pub(crate) fiat_route_providers: Arc<[Arc<dyn PublicFiatRouteProvider>]>,
     pub(crate) quote_semaphore: Arc<Semaphore>,
     pub(in crate::p2p) cycle_quote_lanes: crate::p2p::r#virtual::model::provider::CycleQuoteLanes,

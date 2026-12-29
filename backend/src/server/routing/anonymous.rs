@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::core::error::AppError;
-use crate::core::state::UsersState;
 use crate::db::{repo, DbPool};
+use crate::services::state::UsersState;
 
 const ANONYMOUS_USER_HEADER: &str = "x-anonymous-user-id";
 

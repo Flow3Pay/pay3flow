@@ -5,8 +5,8 @@ use axum::Json;
 use serde::{Deserialize, Serialize};
 
 use crate::core::error::AppError;
-use crate::core::state::UsersState;
 use crate::service::user::{self, UserError};
+use crate::services::state::UsersState;
 
 #[derive(Deserialize)]
 pub struct RegisterReq {

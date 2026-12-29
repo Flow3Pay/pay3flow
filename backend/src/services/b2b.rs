@@ -1,9 +1,9 @@
+use crate::otc;
+use crate::server::routing::api;
+use crate::{core::jwt::Jwt, services::state::B2bState};
 use pay3flow_backend::config::Config;
-use pay3flow_backend::core::{jwt::Jwt, state::B2bState};
 use pay3flow_backend::db::DbPool;
-use pay3flow_backend::otc;
 use pay3flow_backend::route_engine::NearIntentsProvider;
-use pay3flow_backend::server::routing::api;
 
 pub(super) fn router(
     cfg: &Config,
@@ -11,7 +11,7 @@ pub(super) fn router(
     otc: otc::Service,
     near_intents: NearIntentsProvider,
 ) -> anyhow::Result<axum::Router> {
-    let b2b = pay3flow_backend::b2b::Service::new(
+    let b2b = crate::b2b::Service::new(
         pool.clone(),
         near_intents,
         &cfg.secrets_key,

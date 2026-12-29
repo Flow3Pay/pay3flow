@@ -1,3 +1,4 @@
+use crate::server::routing::api;
 use pay3flow_backend::activitypub::actor::ActorIdentity;
 use pay3flow_backend::config::Config;
 use pay3flow_backend::core::jwt::Jwt;
@@ -11,7 +12,6 @@ use pay3flow_backend::route_engine::{
     RouteEngine, RouteGraphConfig, RouteQuoteService, RouteRefreshConfig, SymbiosisRouteProvider,
 };
 use pay3flow_backend::route_execution::RouteExecutionService;
-use pay3flow_backend::server::routing::api;
 use std::sync::Arc;
 
 pub(super) async fn router(
@@ -78,7 +78,7 @@ pub(super) async fn router(
     let mut public_route_providers: Vec<Arc<dyn PublicRouteProvider>> =
         vec![Arc::new(near_intents.clone())];
     if public_offers_available {
-        public_route_providers.push(Arc::new(pay3flow_backend::otc::OtcRouteProvider::new(
+        public_route_providers.push(Arc::new(crate::otc::OtcRouteProvider::new(
             pool.clone(),
             &cfg.ap_origin,
         )));

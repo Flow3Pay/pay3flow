@@ -37,7 +37,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::core::crypto::SecretBox;
-use crate::db::repo::b2b as repo;
+mod repo;
 use crate::db::DbPool;
 use crate::route_engine::{
     Amount, AppFee, Asset, NearIntentsProvider, NearQuoteHttpError, NearQuoteRequest,

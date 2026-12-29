@@ -1,5 +1,4 @@
 pub mod anonymous;
-pub mod b2b;
 pub mod exchange;
 pub mod exchange_control;
 pub mod external_reviews;

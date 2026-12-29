@@ -18,7 +18,7 @@ use crate::b2b::model::{
 use crate::b2b::receiving::{ReceivingAsset, ValidateAddress};
 use crate::b2b::{keys, portal, testnet, wallet_login, Error};
 use crate::core::error::AppError;
-use crate::core::state::B2bState;
+use crate::services::state::B2bState;
 
 use super::payments::authenticated_subject as auth_user_id;
 

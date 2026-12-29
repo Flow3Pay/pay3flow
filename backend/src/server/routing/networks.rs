@@ -6,6 +6,8 @@ use crate::core::error::AppError;
 use crate::core::state::AppState;
 use crate::networks::{self, CryptoNetwork};
 use crate::p2p::P2pSearchService;
+use crate::route_engine::PublicRouteProvider;
+use std::sync::Arc;
 
 #[derive(Debug, Default, Deserialize)]
 pub struct NetworkFilters {
@@ -20,7 +22,7 @@ pub async fn list(
     let catalog = networks::list(&state.pool, None)
         .await
         .map_err(AppError::from)?;
-    let mut catalog = provider_catalog(catalog, &state.p2p).await;
+    let mut catalog = provider_catalog(catalog, &state.p2p.route_providers).await;
     if let Some(currency) = filters.currency.as_deref() {
         catalog.retain(|network| {
             network
@@ -34,9 +36,9 @@ pub async fn list(
 
 async fn provider_catalog(
     mut catalog: Vec<CryptoNetwork>,
-    service: &P2pSearchService,
+    providers: &[Arc<dyn PublicRouteProvider>],
 ) -> Vec<CryptoNetwork> {
-    let assets = P2pSearchService::provider_assets_for(&service.route_providers).await;
+    let assets = P2pSearchService::provider_assets_for(providers).await;
     for asset in assets {
         let Some(network) = catalog.iter_mut().find(|network| {
             network
@@ -60,9 +62,7 @@ async fn provider_catalog(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::route_engine::{Amount, Asset, PublicRouteProvider, PublicRouteQuote};
-    use std::sync::Arc;
-    use std::time::Duration;
+    use crate::route_engine::{Amount, Asset, PublicRouteQuote};
 
     struct CatalogProvider {
         name: &'static str,
@@ -84,29 +84,28 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn network_picker_includes_assets_from_every_provider_without_duplicates() {
-        let service = P2pSearchService::with_sources(Vec::new(), Duration::from_secs(1))
-            .with_route_providers(vec![
-                Arc::new(CatalogProvider {
-                    name: "near-intents",
-                    assets: vec![Asset::parse("TON@ton").unwrap()],
-                }),
-                Arc::new(CatalogProvider {
-                    name: "another-provider",
-                    assets: vec![
-                        Asset::parse("GRAM@ethereum").unwrap(),
-                        Asset::parse("TON@ton").unwrap(),
-                        Asset::parse("NEWCOIN@ethereum").unwrap(),
-                    ],
-                }),
-                Arc::new(CatalogProvider {
-                    name: "symbiosis",
-                    assets: vec![
-                        Asset::parse("USDC@sei").unwrap(),
-                        Asset::parse("USDC.n@sei").unwrap(),
-                        Asset::parse("USDT@sei").unwrap(),
-                    ],
-                }),
-            ]);
+        let providers: Vec<Arc<dyn PublicRouteProvider>> = vec![
+            Arc::new(CatalogProvider {
+                name: "near-intents",
+                assets: vec![Asset::parse("TON@ton").unwrap()],
+            }),
+            Arc::new(CatalogProvider {
+                name: "another-provider",
+                assets: vec![
+                    Asset::parse("GRAM@ethereum").unwrap(),
+                    Asset::parse("TON@ton").unwrap(),
+                    Asset::parse("NEWCOIN@ethereum").unwrap(),
+                ],
+            }),
+            Arc::new(CatalogProvider {
+                name: "symbiosis",
+                assets: vec![
+                    Asset::parse("USDC@sei").unwrap(),
+                    Asset::parse("USDC.n@sei").unwrap(),
+                    Asset::parse("USDT@sei").unwrap(),
+                ],
+            }),
+        ];
         let catalog = provider_catalog(
             vec![
                 CryptoNetwork {
@@ -125,7 +124,7 @@ mod tests {
                     currencies: Vec::new(),
                 },
             ],
-            &service,
+            &providers,
         )
         .await;
         assert_eq!(catalog[0].currencies, ["ETH", "GRAM", "NEWCOIN"]);

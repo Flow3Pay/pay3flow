@@ -34,7 +34,7 @@ impl P2pSearchService {
         self.run_route_search(query, Uuid::new_v4(), None).await
     }
 
-    pub(crate) async fn stream_routes(
+    pub async fn stream_routes(
         &self,
         query: P2pRouteSearchQuery,
         search_id: Uuid,

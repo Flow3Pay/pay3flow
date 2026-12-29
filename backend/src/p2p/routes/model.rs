@@ -146,7 +146,7 @@ pub struct P2pRoute {
     /// Amount entering the route-provider leg. It is kept out of the public
     /// response except through a signed execution descriptor.
     #[serde(skip)]
-    pub(crate) provider_input_amount: Option<String>,
+    pub provider_input_amount: Option<String>,
     pub target_fiat: String,
     pub target_amount: String,
     /// Target-fiat units per one source-fiat unit.

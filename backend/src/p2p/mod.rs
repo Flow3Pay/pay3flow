@@ -1,5 +1,5 @@
 mod declarative;
-pub(crate) mod discovery;
+pub mod discovery;
 mod futures;
 mod latency;
 mod models;
@@ -21,5 +21,6 @@ pub use routes::{
     P2pRouteSearchResponse, RouteAssetStatus, RouteCostKind, RouteExecutionDescriptor, RouteFee,
     RouteProfitability,
 };
-pub(crate) use service::{normalize_sources, P2pSource};
+pub use service::normalize_sources;
+pub(crate) use service::P2pSource;
 pub use service::{P2pSearchService, PublicFiatRouteProvider};

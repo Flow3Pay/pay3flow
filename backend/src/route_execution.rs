@@ -795,7 +795,7 @@ const OTC_WALLET_NETWORKS: &[&str] = &[
     "aptos",
 ];
 
-pub(crate) fn otc_wallet_networks() -> &'static [&'static str] {
+pub fn otc_wallet_networks() -> &'static [&'static str] {
     OTC_WALLET_NETWORKS
 }
 
@@ -880,11 +880,11 @@ fn ton_crc16(bytes: &[u8]) -> u16 {
     crc
 }
 
-pub(crate) fn supports_otc_wallet_network(network: &str) -> bool {
+pub fn supports_otc_wallet_network(network: &str) -> bool {
     supported_wallet_network(network)
 }
 
-pub(crate) fn validate_otc_wallet_address(
+pub fn validate_otc_wallet_address(
     network: &str,
     address: &str,
 ) -> Result<(), RouteExecutionError> {

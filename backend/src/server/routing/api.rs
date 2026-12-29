@@ -13,7 +13,7 @@ use tower_http::cors::CorsLayer;
 use tower_http::trace::{DefaultMakeSpan, TraceLayer};
 use tracing::Level;
 
-use crate::core::state::{AppState, B2bState, OtcState, UsersState};
+use crate::core::state::AppState;
 use crate::db::DbPool;
 use crate::external_reviews;
 use crate::market_prices;
@@ -23,6 +23,7 @@ use crate::server::routing::{
     p2p, pairs, payments, payments_ws, providers, rates, referrals, route_executions, share_links,
     solver, ws,
 };
+use crate::services::state::{B2bState, OtcState, UsersState};
 
 pub fn users(state: UsersState) -> Router {
     crate::otc::http::user_routes()

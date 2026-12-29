@@ -1,20 +1,19 @@
 mod b2b;
+pub(crate) mod state;
 mod swap;
 
-use axum::Router;
-use pay3flow_backend::{
+use crate::{
     config::Config,
-    core::{
-        jwt::Jwt,
-        state::{OtcState, UsersState},
-    },
+    core::jwt::Jwt,
     db::DbPool,
     market_prices::MarketPriceService,
     otc,
     route_engine::NearIntentsProvider,
     server::routing::api,
+    services::state::{OtcState, UsersState},
     tg::bot::BotNotifier,
 };
+use axum::Router;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Service {

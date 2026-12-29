@@ -461,7 +461,7 @@ pub struct PublicRouteQuote {
 /// A valid provider response that cannot quote this route or amount.
 #[derive(Debug, thiserror::Error)]
 #[error("{provider}: {reason}")]
-pub(crate) struct QuoteUnavailable {
+pub struct QuoteUnavailable {
     pub provider: &'static str,
     pub reason: String,
 }
@@ -469,14 +469,14 @@ pub(crate) struct QuoteUnavailable {
 /// 1Click declined the pair before issuing any deposit instructions.
 #[derive(Debug, thiserror::Error)]
 #[error("1Click cannot quote {from} -> {to}")]
-pub(crate) struct NearPairUnavailable {
+pub struct NearPairUnavailable {
     pub from: Asset,
     pub to: Asset,
 }
 
 #[derive(Debug, thiserror::Error)]
 #[error("request NEAR Intents quote failed with HTTP {status}: {detail}")]
-pub(crate) struct NearQuoteHttpError {
+pub struct NearQuoteHttpError {
     pub status: reqwest::StatusCode,
     pub detail: String,
 }
@@ -850,7 +850,7 @@ pub(crate) fn parse_near_quote_with_decimals(
     })
 }
 
-pub(crate) fn decimal_to_atomic(value: &str, decimals: Option<u8>) -> Result<String> {
+pub fn decimal_to_atomic(value: &str, decimals: Option<u8>) -> Result<String> {
     let Some(decimals) = decimals else {
         return Ok(value.trim().to_string());
     };
@@ -887,7 +887,7 @@ pub(crate) fn truncate_decimal(value: &str, decimals: Option<u8>) -> Result<Stri
     Ok(format!("{whole}.{}", &fraction[..usize::from(decimals)]))
 }
 
-pub(crate) fn atomic_to_decimal(value: &str, decimals: u8) -> Result<String> {
+pub fn atomic_to_decimal(value: &str, decimals: u8) -> Result<String> {
     let value = value.trim();
     if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
         bail!("atomic amount must be an unsigned integer");
@@ -913,7 +913,7 @@ pub(crate) fn atomic_to_decimal(value: &str, decimals: u8) -> Result<String> {
     }
 }
 
-pub(crate) fn first_string(value: &Value, keys: &[&str]) -> Option<String> {
+pub fn first_string(value: &Value, keys: &[&str]) -> Option<String> {
     keys.iter().find_map(|key| {
         value.get(*key).and_then(|value| match value {
             Value::String(value) => Some(value.clone()),

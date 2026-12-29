@@ -190,9 +190,7 @@ impl P2pSearchService {
         capabilities.into()
     }
 
-    pub(crate) async fn provider_assets_for(
-        providers: &[Arc<dyn PublicRouteProvider>],
-    ) -> Vec<Asset> {
+    pub async fn provider_assets_for(providers: &[Arc<dyn PublicRouteProvider>]) -> Vec<Asset> {
         let mut loads = providers
             .iter()
             .cloned()
