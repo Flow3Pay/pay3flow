@@ -38,7 +38,7 @@ def methods(source):
 
 def routes():
     files = {
-        "swap": ["swap/src/server/routing/api.rs", "swap/src/hex.rs", "swap/crates/runtime/src/http.rs"],
+        "swap": ["swap/src/server/routing/api.rs", "swap/src/hex.rs", "core/runtime/src/http.rs"],
         "otc": ["otc/src/main.rs", "otc/src/otc/http.rs"],
         "users": ["users/src/http/mod.rs", "users/src/http/wallet.rs"],
         "b2b": ["b2b/src/main.rs"],
@@ -63,15 +63,19 @@ def independent_packages():
         ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"]))
     packages = {package["name"]: package for package in metadata["packages"]}
     root = Path(metadata["workspace_root"])
-    owners = {Path(p["manifest_path"]).relative_to(root).parts[0] for p in packages.values()}
-    assert owners == set(ROLES), owners
+    locations = {name: Path(p["manifest_path"]).parent.relative_to(root) for name, p in packages.items()}
+    assert {p.parts[0] for p in locations.values()} == set(ROLES) | {"core"}, locations
     for service in SERVICES:
         package = packages[service]
         assert Path(package["manifest_path"]).parent == Path(service.removeprefix("pay3flow-")).resolve()
         assert any(t["kind"] == ["bin"] and t["name"] == service for t in package["targets"])
-    for library in ("pay3flow-runtime", "pay3flow-wallets"):
+    libraries = {name for name, path in locations.items() if path.parts[0] == "core"}
+    assert libraries == {"pay3flow-runtime", "pay3flow-wallets"}, libraries
+    for library in libraries:
+        assert locations[library] == Path("core") / library.removeprefix("pay3flow-")
         assert all(t["kind"] == ["lib"] for t in packages[library]["targets"]), library
-    # Only the SWAP image includes the SQL tree. Test fixtures may use it as well.
+    # Only SWAP embeds the migrations in production. Tests may use them too.
+    assert (root / "core/migrations/schema.sql").is_file()
     migrators = {p["name"] for p in packages.values() for dep in p["dependencies"]
                  if dep["name"] == "pay3flow-runtime" and dep["kind"] != "dev"
                  and "migrations" in dep["features"]}
@@ -79,7 +83,7 @@ def independent_packages():
     # Check library dependencies too, to catch indirect application coupling.
     for package in packages.values():
         assert SERVICES.isdisjoint(d["name"] for d in package["dependencies"]), package["name"]
-    print("Four service directories with independent executables and no application dependencies")
+    print("Four independent services, two libraries under core and one schema owner")
 
 
 def resources(raw):

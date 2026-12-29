@@ -472,7 +472,7 @@ the EVER Wallet tooling that still uses them.
 
 `p2p_enabled` turns an open advertisement into a deal: `POST /offers/:id/accept`
 reserves the offer, books both wallets from the two verified accounts and writes
-`otc_p2p_trades` (startup applies `swap/migrations/otc_p2p.sql`). The offer
+`otc_p2p_trades` (startup applies `core/migrations/otc_p2p.sql`). The offer
 author and the taker then each sign one ordinary transfer in their own wallet
 through `POST /p2p/trades/:id/prepare` and `POST /p2p/attempts/:id/reference`:
 USDT first, EVER after that leg verifies. There is no escrow, no atomic swap and
@@ -528,7 +528,7 @@ the route catalog. Acceptance checks the booked source for cross-network
 payouts. Same-network deals use the exact booked token.
 
 Each P2P deal accrues a service fee exactly once from the gross USDT
-leg (`otc_p2p_fees`; startup also applies `swap/migrations/otc_p2p_fees.sql`).
+leg (`otc_p2p_fees`; startup also applies `core/migrations/otc_p2p_fees.sql`).
 The stablecoin payer pays 3%, rounded up to six decimals. Only a payer
 booking WalletConnect adds the operator's `OTC_CONNECTION_FEE_USDT`
 supplement (default `0.50`, set `0` to disable). For a permitted 1 USDT order
@@ -664,7 +664,7 @@ that may already be on chain.
 
 ### Desk settlement setup
 
-1. Run the normal backend database setup. Startup applies the additive `swap/migrations/otc.sql` and `swap/migrations/otc_escrow.sql` migrations. Use separate databases for demo and live: the first enabled worker binds the database mode, and demo quotes remain unsignable after a configuration switch. OTC records use separate tables from the legacy acquiring/exchange simulation ledger. Preserve the database, JWT secret and encryption key across restarts.
+1. Run the normal backend database setup. Startup applies the additive `core/migrations/otc.sql` and `core/migrations/otc_escrow.sql` migrations. Use separate databases for demo and live: the first enabled worker binds the database mode, and demo quotes remain unsignable after a configuration switch. OTC records use separate tables from the legacy acquiring/exchange simulation ledger. Preserve the database, JWT secret and encryption key across restarts.
 2. Copy `otc/otc.example.json` outside version control. Set `OTC_CONFIG_FILE` to that absolute path in the backend environment. Without it the route is disabled. The example intentionally cannot enable live quotes.
 3. Record the onboarded desk identity, canonical lowercase desk wallets, inventory and gas, two independently operated HTTPS RPC endpoints per chain, approved deployed single-key EverWallet code hashes, limits, UTC staffed hours, three deadline durations, refund/net-delivery policies, support owner, incident lead and backup, tested alert webhook, independent external heartbeat receiver, and operating/live-gate evidence. Configure stable asset-definition IRIs that identify the precise chain and deployment. The issuer address is fixed in the adapter and its precision is checked on chain.
 4. Set the normal backend `SECRETS_KEY` and `JWT_SECRET` to strong persistent values (at least 32 characters for live OTC), and configure the externally served ActivityPub origin. Check the repository's normal configuration mapping for these values. Actor credentials are encrypted with the application encryption key; customer and desk login wallet signing keys are never uploaded or stored. Platform-owned temporary intermediary wallets are the only custody exception. With `OTC_TEMP_WALLETS=1` (default off), configured EVM, NEAR, Solana and TON routes can accept stablecoins into a temporary wallet. That wallet pays a same-network recipient directly. For cross-network deals it funds the exact-output NEAR Intents quote. Intents pays the booked recipient directly when the receiving wallet has custody turned off (the default), or delivers to `usd_out` when custody is enabled and the destination has a configured signer. `usd_out` then pays the booked net. The treasury funds the gas shortfall on each temporary wallet. Solana includes live ATA rent, and NEAR can register the recipient as part of the transfer at the token contract's current NEP-145 minimum. The worker persists each signed transfer before broadcasting and records final customer delivery before settling the fee. The booked refund path can return a deposit to its payer when the deal expires or is cancelled before a payout was signed. `/api/otc/p2p/assets` shows readiness for each configured custody network.

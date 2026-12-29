@@ -230,7 +230,7 @@ async fn durable_wallet_lock_and_receipt_uniqueness_survive_service_restart() {
     let client = service.pool.get().await.unwrap();
     client
         .batch_execute(include_str!(
-            "../../../../swap/migrations/otc_ever_multisig.sql"
+            "../../../../core/migrations/otc_ever_multisig.sql"
         ))
         .await
         .unwrap();
@@ -459,7 +459,7 @@ async fn configured_service_prepares_replays_blocks_and_reconciles_original_call
     let client = service.pool.get().await.unwrap();
     client
         .batch_execute(include_str!(
-            "../../../../swap/migrations/otc_ever_multisig.sql"
+            "../../../../core/migrations/otc_ever_multisig.sql"
         ))
         .await
         .unwrap();

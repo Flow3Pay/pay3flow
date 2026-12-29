@@ -8,7 +8,7 @@ use std::path::PathBuf;
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let source = root.join("providers");
-    let destination = root.join("migrations/providers.sql");
+    let destination = root.join("../core/migrations/providers.sql");
     let command = env::args().nth(1).unwrap_or_else(|| "generate".into());
     if !matches!(command.as_str(), "generate" | "check" | "print" | "test") {
         return Err("usage: providerfile [generate|check|print|test]".into());

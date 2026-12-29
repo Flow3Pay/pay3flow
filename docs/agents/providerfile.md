@@ -10,7 +10,7 @@ A Providerfile is a build-time declaration at
 `swap/providers/<provider-slug>/Providerfile`. It describes provider
 catalog metadata and may declare quote adapters, market data, browser
 workflows, tests, and compiled Rust adapter code. It is not runtime
-configuration. The generator produces `swap/migrations/providers.sql`;
+configuration. The generator produces `core/migrations/providers.sql`;
 `swap/build.rs` compiles supported embedded code.
 
 ## Workflow

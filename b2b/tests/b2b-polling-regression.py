@@ -15,7 +15,7 @@ source=(root/'b2b/src/b2b/repo.rs').read_text()
 match=re.search(r'const ACCEPTED_ORDERS: &str = r#"(.*?)"#;',source,re.S)
 if not match: raise RuntimeError('cannot find the ACCEPTED_ORDERS query in b2b/src/b2b/repo.rs')
 query=match.group(1)
-sql('DROP SCHEMA public CASCADE; CREATE SCHEMA public; CREATE TABLE users (id UUID PRIMARY KEY);'+(root/'swap/migrations/b2b.sql').read_text()+(root/'swap/migrations/b2b_api_keys.sql').read_text())
+sql('DROP SCHEMA public CASCADE; CREATE SCHEMA public; CREATE TABLE users (id UUID PRIMARY KEY);'+(root/'core/migrations/b2b.sql').read_text()+(root/'core/migrations/b2b_api_keys.sql').read_text())
 sql("INSERT INTO users VALUES ('00000000-0000-4000-8000-000000000001'); INSERT INTO b2b_merchants(id,user_id,name) VALUES ('00000000-0000-4000-8000-000000000002','00000000-0000-4000-8000-000000000001','Test');")
 def seed(extra):
     sql("TRUNCATE b2b_orders CASCADE; INSERT INTO b2b_orders(merchant_id,env,kind,input_asset,input_network,output_asset,output_network,recipient,status,created_at,updated_at) SELECT '00000000-0000-4000-8000-000000000002','test','checkout','USDT','ethereum','USDT','tron','test','awaiting_deposit',now()+i*interval '1 second',now()+i*interval '1 second' FROM generate_series(1,51) i;"+extra+" INSERT INTO b2b_quotes(order_id,provider,provider_quote_id,exact,input_amount,output_amount,best_output,deposit_address,refund_address,expires_at,raw) SELECT id,'test',id::text,'input','10','9','9','test','test',now()+interval '5 minutes','{}' FROM b2b_orders; UPDATE b2b_orders o SET accepted_quote_id=q.id FROM b2b_quotes q WHERE q.order_id=o.id;")

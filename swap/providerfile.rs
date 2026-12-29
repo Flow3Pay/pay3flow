@@ -1171,7 +1171,7 @@ price_pointer = "/price"
 
     #[test]
     fn p2p_venues_have_services_for_route_links_and_reputation() {
-        let services = include_str!("migrations/schema.sql")
+        let services = include_str!("../core/migrations/schema.sql")
             .split_once("INSERT INTO services (slug, display_name)")
             .unwrap()
             .1

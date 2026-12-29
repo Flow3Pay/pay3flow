@@ -5,8 +5,8 @@ from uuid import uuid4
 
 import psycopg
 
-root = Path(__file__).resolve().parents[1] / "swap"
-files = re.findall(r'migrations/(.*?\.sql)', (root / "crates/runtime/src/db/mod.rs").read_text())
+root = Path(__file__).resolve().parents[1] / "core"
+files = re.findall(r'migrations/(.*?\.sql)', (root / "runtime/src/db/mod.rs").read_text())
 tables = {
     'otc_avatars': "(%s,'address',null,'svg')",
     'otc_inventory': "(%s,0,0,now())",

@@ -1323,7 +1323,7 @@ mod topup_tests {
         assert!(STALL_EXPIRED_GAS_TOPUP.contains("state='stalled'"));
         assert!(STALL_EXPIRED_GAS_TOPUP.contains("2 hours"));
         assert!(
-            include_str!("../../../../swap/migrations/otc_temp_gas_topup.sql")
+            include_str!("../../../../core/migrations/otc_temp_gas_topup.sql")
                 .contains("'stalled'")
         );
     }

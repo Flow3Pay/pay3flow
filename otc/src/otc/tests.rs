@@ -2000,7 +2000,7 @@ async fn ever_receipt_migration_preserves_history_and_rejects_reuse() {
         .await
         .unwrap();
     let client = service.pool.get().await.unwrap();
-    let migration = include_str!("../../../swap/migrations/otc_p2p_unique_evidence.sql");
+    let migration = include_str!("../../../core/migrations/otc_p2p_unique_evidence.sql");
     client
         .batch_execute("DROP INDEX otc_ever_evidence_once")
         .await

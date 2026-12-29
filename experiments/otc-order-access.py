@@ -5,8 +5,8 @@ from uuid import uuid4
 
 import psycopg
 
-root = Path(__file__).resolve().parents[1] / "swap"
-files = re.findall(r'migrations/(otc.*?\.sql)', (root / "crates/runtime/src/db/mod.rs").read_text())
+root = Path(__file__).resolve().parents[1] / "core"
+files = re.findall(r'migrations/(otc.*?\.sql)', (root / "runtime/src/db/mod.rs").read_text())
 repo = root.parent / "otc/src/otc/repo"
 offers = (repo / "public_offers.rs").read_text()
 funding = (repo / "funding.rs").read_text()

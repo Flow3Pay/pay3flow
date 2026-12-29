@@ -55,127 +55,119 @@ pub async fn build_pool_with_size(url: &str, max_size: usize) -> Result<DbPool> 
 pub async fn apply_schema(pool: &DbPool) -> Result<()> {
     let client = pool.get().await?;
     client
-        .batch_execute(include_str!("../../../../migrations/schema.sql"))
+        .batch_execute(include_str!("../../../migrations/schema.sql"))
         .await?;
     client
-        .batch_execute(include_str!("../../../../migrations/otc.sql"))
+        .batch_execute(include_str!("../../../migrations/otc.sql"))
         .await?;
     client
-        .batch_execute(include_str!(
-            "../../../../migrations/otc_wallet_custody.sql"
-        ))
+        .batch_execute(include_str!("../../../migrations/otc_wallet_custody.sql"))
         .await
         .context("apply OTC wallet custody migration")?;
     client
-        .batch_execute(include_str!("../../../../migrations/otc_wallet_aml.sql"))
+        .batch_execute(include_str!("../../../migrations/otc_wallet_aml.sql"))
         .await
         .context("apply OTC wallet AML migration")?;
     client
-        .batch_execute(include_str!("../../../../migrations/otc_wallet_qr.sql"))
+        .batch_execute(include_str!("../../../migrations/otc_wallet_qr.sql"))
         .await
         .context("apply OTC wallet QR migration")?;
     client
-        .batch_execute(include_str!("../../../../migrations/otc_escrow.sql"))
+        .batch_execute(include_str!("../../../migrations/otc_escrow.sql"))
         .await?;
     client
-        .batch_execute(include_str!("../../../../migrations/otc_public_offers.sql"))
+        .batch_execute(include_str!("../../../migrations/otc_public_offers.sql"))
         .await?;
     client
-        .batch_execute(include_str!("../../../../migrations/otc_p2p.sql"))
+        .batch_execute(include_str!("../../../migrations/otc_p2p.sql"))
         .await?;
     client
-        .batch_execute(include_str!("../../../../migrations/otc_p2p_fees.sql"))
+        .batch_execute(include_str!("../../../migrations/otc_p2p_fees.sql"))
         .await?;
     client
-        .batch_execute(include_str!("../../../../migrations/otc_p2p_fee_basis.sql"))
+        .batch_execute(include_str!("../../../migrations/otc_p2p_fee_basis.sql"))
         .await?;
     client
-        .batch_execute(include_str!("../../../../migrations/otc_p2p_fee_payer.sql"))
-        .await?;
-    client
-        .batch_execute(include_str!(
-            "../../../../migrations/otc_p2p_fee_collection.sql"
-        ))
+        .batch_execute(include_str!("../../../migrations/otc_p2p_fee_payer.sql"))
         .await?;
     client
         .batch_execute(include_str!(
-            "../../../../migrations/otc_p2p_evm_networks.sql"
+            "../../../migrations/otc_p2p_fee_collection.sql"
         ))
         .await?;
     client
-        .batch_execute(include_str!("../../../../migrations/otc_p2p_ui.sql"))
+        .batch_execute(include_str!("../../../migrations/otc_p2p_evm_networks.sql"))
+        .await?;
+    client
+        .batch_execute(include_str!("../../../migrations/otc_p2p_ui.sql"))
         .await
         .context("apply OTC P2P UI migration")?;
     client
         .batch_execute(include_str!(
-            "../../../../migrations/otc_wallet_chain_checks.sql"
+            "../../../migrations/otc_wallet_chain_checks.sql"
         ))
         .await
         .context("align OTC wallet chain constraints")?;
     client
-        .batch_execute(include_str!("../../../../migrations/otc_p2p_chat.sql"))
+        .batch_execute(include_str!("../../../migrations/otc_p2p_chat.sql"))
         .await
         .context("apply OTC P2P chat migration")?;
     client
-        .batch_execute(include_str!("../../../../migrations/otc_p2p_deposit.sql"))
+        .batch_execute(include_str!("../../../migrations/otc_p2p_deposit.sql"))
         .await
         .context("apply OTC P2P deposit migration")?;
     client
-        .batch_execute(include_str!("../../../../migrations/otc_temp_wallets.sql"))
+        .batch_execute(include_str!("../../../migrations/otc_temp_wallets.sql"))
         .await
         .context("apply OTC temporary wallet migration")?;
     client
-        .batch_execute(include_str!("../../../../migrations/otc_temp_treasury.sql"))
+        .batch_execute(include_str!("../../../migrations/otc_temp_treasury.sql"))
         .await
         .context("apply OTC temporary treasury migration")?;
     client
-        .batch_execute(include_str!(
-            "../../../../migrations/otc_temp_settlements.sql"
-        ))
+        .batch_execute(include_str!("../../../migrations/otc_temp_settlements.sql"))
         .await
         .context("apply OTC temporary settlement migration")?;
     client
-        .batch_execute(include_str!("../../../../migrations/otc_temp_ever.sql"))
+        .batch_execute(include_str!("../../../migrations/otc_temp_ever.sql"))
         .await
         .context("apply OTC temporary EVER settlement migration")?;
     client
-        .batch_execute(include_str!(
-            "../../../../migrations/otc_temp_gas_topup.sql"
-        ))
+        .batch_execute(include_str!("../../../migrations/otc_temp_gas_topup.sql"))
         .await
         .context("apply OTC treasury gas top-up migration")?;
     client
-        .batch_execute(include_str!("../../../../migrations/otc_offer_funding.sql"))
+        .batch_execute(include_str!("../../../migrations/otc_offer_funding.sql"))
         .await
         .context("apply OTC offer funding migration")?;
     client
         .batch_execute(include_str!(
-            "../../../../migrations/otc_p2p_unique_evidence.sql"
+            "../../../migrations/otc_p2p_unique_evidence.sql"
         ))
         .await
         .context("protect OTC evidence against duplicate settlement")?;
     client
-        .batch_execute(include_str!("../../../../migrations/otc_history.sql"))
+        .batch_execute(include_str!("../../../migrations/otc_history.sql"))
         .await?;
     client
-        .batch_execute(include_str!("../../../../migrations/otc_ever_multisig.sql"))
+        .batch_execute(include_str!("../../../migrations/otc_ever_multisig.sql"))
         .await?;
     client
-        .batch_execute(include_str!("../../../../migrations/catalogs.sql"))
+        .batch_execute(include_str!("../../../migrations/catalogs.sql"))
         .await?;
     client
-        .batch_execute(include_str!("../../../../migrations/providers.sql"))
+        .batch_execute(include_str!("../../../migrations/providers.sql"))
         .await?;
     client
-        .batch_execute(include_str!("../../../../migrations/b2b.sql"))
+        .batch_execute(include_str!("../../../migrations/b2b.sql"))
         .await
         .context("apply B2B migration")?;
     client
-        .batch_execute(include_str!("../../../../migrations/b2b_api_keys.sql"))
+        .batch_execute(include_str!("../../../migrations/b2b_api_keys.sql"))
         .await
         .context("apply B2B API keys migration")?;
     client
-        .batch_execute(include_str!("../../../../migrations/b2b_wallet_login.sql"))
+        .batch_execute(include_str!("../../../migrations/b2b_wallet_login.sql"))
         .await
         .context("apply B2B wallet login migration")?;
     Ok(())
