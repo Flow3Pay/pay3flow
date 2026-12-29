@@ -95,7 +95,7 @@ mod tests {
             .unwrap();
         let db = pool.get().await.unwrap();
         db.batch_execute(
-            &include_str!("../../../shared/migrations/otc_wallet_qr.sql")
+            &include_str!("../../../swap/migrations/otc_wallet_qr.sql")
                 .replace("UNLOGGED TABLE IF NOT EXISTS", "TEMP TABLE"),
         )
         .await

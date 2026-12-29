@@ -370,7 +370,7 @@ b2b_base_gas_usdc = "0.12"
     with (root / "app.log").open("w+") as log:
         try:
             # Production applies these migrations in SWAP before B2B starts.
-            migrations = Path(__file__).resolve().parents[2] / "shared/migrations"
+            migrations = Path(__file__).resolve().parents[2] / "swap/migrations"
             for name in ("schema", "b2b", "b2b_api_keys", "b2b_wallet_login"):
                 subprocess.run(psql[:-1] + ["-v", "ON_ERROR_STOP=1", "-f", migrations / f"{name}.sql"],
                                check=True, stdout=log, stderr=log)

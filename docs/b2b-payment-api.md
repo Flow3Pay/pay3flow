@@ -283,7 +283,7 @@ webhooks. It does not control the deposit address or the recipient.
 
 ## 10. Data model
 
-New migration `shared/migrations/b2b.sql`. Prefix `b2b_`.
+New migration `swap/migrations/b2b.sql`. Prefix `b2b_`.
 
 ```sql
 CREATE TABLE b2b_merchants (
@@ -750,7 +750,7 @@ ledger; live stays disabled until approval; anonymous checkout still works.
 
 What is in the tree:
 
-- `shared/migrations/b2b.sql` and its registration in `db::apply_schema`.
+- `swap/migrations/b2b.sql` and its registration in `db::apply_schema`.
   Besides the tables above it adds `b2b_orders.accepted_quote_id` (the quote the
   merchant actually funded after a re-quote), `b2b_orders.transfer_key`
   (transfer-creation idempotency, separate from quote idempotency) and

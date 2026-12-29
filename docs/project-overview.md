@@ -109,7 +109,7 @@ clicks for BTC, AVAX, DOT and TON, the GRAM rebrand, and missing spot intermedia
 
 Provider capabilities live in
 [`swap/providers/*/Providerfile`](../swap/providers). They are compiled
-into [`shared/migrations/providers.sql`](../shared/migrations/providers.sql) and
+into [`swap/migrations/providers.sql`](../swap/migrations/providers.sql) and
 loaded into PostgreSQL when the backend starts.
 Providerfiles also define provider-specific guidance shown in route and order
 instructions. P2P providers can declare `currency = ["all"]` and use
@@ -240,8 +240,17 @@ Each process that consumes the NEAR token catalog refreshes its local copy.
 
 Run `cargo run -p pay3flow-users` to start users after SWAP has migrated the
 database. Assign a distinct `http_addr` via `PAY3FLOW_CONFIG_FILE` for each
-process running outside containers. The workspace shares the lockfile,
-migrations and libraries. Each application can be built separately.
+process running outside containers. Each application builds separately
+with the workspace lockfile. Cargo links two libraries into the executables.
+[runtime](../swap/crates/runtime/) provides the database pool, HTTP middleware,
+JWT handling and token catalog. [wallets](../users/crates/wallets/) keeps
+wallet proof and session checks consistent across services. Neither library
+has a server entry point, port, image or Deployment.
+
+The [SQL migrations](../swap/migrations/) are a build input for the SWAP
+image only. The OTC database tests also enable the `migrations` feature to
+prepare a disposable database. Other images can be built without any SQL
+files or the application sources of the other three servers.
 See the [Kubernetes migration and verification guide](../deploy/README.md).
 
 ## Quick start with Docker
@@ -534,7 +543,6 @@ pay3flow/
 ├── otc/                       # OTC offers, trades, settlement and chat
 ├── b2b/                       # Merchant API and checkout
 ├── users/                     # Accounts, wallets and Telegram
-├── shared/                    # Rust libraries and SQL migrations
 ├── pay3flow-svelte-frontend/   # SvelteKit application
 ├── deploy/                    # Kubernetes templates and render scripts
 ├── docs/                      # Design, API and operations notes

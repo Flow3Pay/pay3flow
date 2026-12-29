@@ -37,7 +37,7 @@ def methods(source):
 
 def routes():
     files = {
-        "swap": ["swap/src/server/routing/api.rs", "swap/src/hex.rs", "shared/runtime/src/http.rs"],
+        "swap": ["swap/src/server/routing/api.rs", "swap/src/hex.rs", "swap/crates/runtime/src/http.rs"],
         "otc": ["otc/src/main.rs", "otc/src/otc/http.rs"],
         "users": ["users/src/http/mod.rs", "users/src/http/wallet.rs"],
         "b2b": ["b2b/src/main.rs"],

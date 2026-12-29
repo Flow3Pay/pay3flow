@@ -47,7 +47,7 @@ Intents либо доставку через выходной временный
   Точки реализации: `otc/src/otc/p2p.rs`,
   `otc/src/otc/temp_settle.rs`,
   `otc/src/otc/repo/temp_wallets.rs`,
-  `shared/migrations/otc_temp_settlements.sql`.
+  `swap/migrations/otc_temp_settlements.sql`.
 - Сейчас нет общей записи предпочтения custody по адресу кошелька. В базе
   существуют OTC-сессии и привязанные кошельки, но подтверждённые OTC login
   wallet ограничены Ethereum и Everscale; новый механизм нужно спроектировать
@@ -63,8 +63,8 @@ Intents либо доставку через выходной временный
 | Обработка `intents_submitted` и переход к выходному payout | [`otc/src/otc/temp_settle.rs`, строки 549-678](../otc/src/otc/temp_settle.rs#L549-L678) |
 | Кросс-сетевой quote через NEAR Intents | [`otc/src/otc/temp_settle.rs`, строки 733-862](../otc/src/otc/temp_settle.rs#L733-L862) |
 | Выплата получателю после успешного вывода Intents | [`otc/src/otc/temp_settle.rs`, строки 864-1030](../otc/src/otc/temp_settle.rs#L864-L1030) |
-| Хранение состояний временных settlement и quote | [`shared/migrations/otc_temp_settlements.sql`, строки 1-64](../shared/migrations/otc_temp_settlements.sql#L1-L64) |
-| Реестр OTC-сессий и привязанных кошельков | [`shared/migrations/otc.sql`, строки 1-20 и 121-126](../shared/migrations/otc.sql#L1-L20) и [отдельный блок login-wallets](../shared/migrations/otc.sql#L121-L126) |
+| Хранение состояний временных settlement и quote | [`swap/migrations/otc_temp_settlements.sql`, строки 1-64](../swap/migrations/otc_temp_settlements.sql#L1-L64) |
+| Реестр OTC-сессий и привязанных кошельков | [`swap/migrations/otc.sql`, строки 1-20 и 121-126](../swap/migrations/otc.sql#L1-L20) и [отдельный блок login-wallets](../swap/migrations/otc.sql#L121-L126) |
 | SQL-очередь и данные settlement worker | [`otc/src/otc/repo/temp_wallets.rs`, строки 27-48](../otc/src/otc/repo/temp_wallets.rs#L27-L48) |
 | Главный wallet picker и вложенные списки коннекторов | [`pay3flow-svelte-frontend/src/lib/components/WalletMenu.svelte`, строки 185-235](../pay3flow-svelte-frontend/src/lib/components/WalletMenu.svelte#L185-L235) и [разметка выбора, 309-350](../pay3flow-svelte-frontend/src/lib/components/WalletMenu.svelte#L309-L350) |
 | Состояние и переключение modes wallet dialog | [`pay3flow-svelte-frontend/src/lib/wallet-dialog.ts`, строки 1-32](../pay3flow-svelte-frontend/src/lib/wallet-dialog.ts#L1-L32) |

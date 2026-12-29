@@ -64,7 +64,7 @@ if ($dirty) {
 # Application source must match the revision being deployed; committing is
 # still allowed after the build as long as the backend/frontend source did
 # not move (mirrors the Nix script).
-& $git -C $cfg.RepoRoot diff --quiet $revisionFull HEAD -- swap otc b2b users shared Cargo.toml Cargo.lock deploy/service.Dockerfile deploy/frontend-runtime pay3flow-svelte-frontend config.toml
+& $git -C $cfg.RepoRoot diff --quiet $revisionFull HEAD -- swap otc b2b users Cargo.toml Cargo.lock deploy/service.Dockerfile deploy/frontend-runtime pay3flow-svelte-frontend config.toml
 if ($LASTEXITCODE -ne 0) {
     throw "backend/frontend source changed since $revisionShort - deploy a newer revision or revert the difference."
 }

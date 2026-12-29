@@ -89,7 +89,7 @@ link events from the same anonymous ID for the same search, route, and provider
 are counted once.
 
 Each P2P venue needs a matching slug in the `services` seed in
-`shared/migrations/schema.sql`. Without it the route still carries an offer,
+`swap/migrations/schema.sql`. Without it the route still carries an offer,
 but the API omits the venue's counters and signed link. HTX uses the same
 service ID for buying and selling USDT.
 

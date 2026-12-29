@@ -16,7 +16,7 @@ Related code:
 - =swap/src/activitypub/model.rs= -- activity shape and response parsing;
 - =swap/src/activitypub/delivery.rs= -- HTTP delivery, signing, retries;
 - =swap/src/activitypub/signature.rs= -- HTTP Signature (rsa-sha256);
-- =shared/runtime/src/config.rs= -- fmatch settings.
+- =swap/crates/runtime/src/config.rs= -- fmatch settings.
 
 * Overall flow
 
@@ -41,7 +41,7 @@ If fmatch is unreachable (timeout / network error / 5xx after retries),
 =compute_quote= does not fail; it switches to the local rules-based fallback
 (=routing/matcher.rs=) and =Quote.source= becomes =fallback=.
 
-* fmatch configuration (shared/runtime/src/config.rs)
+* fmatch configuration (swap/crates/runtime/src/config.rs)
 
 | Variable              | Default                              | Meaning                             |
 |-----------------------+--------------------------------------+-------------------------------------|

@@ -587,14 +587,14 @@ recipient on that network must be configured, and the flag must be on.
 | EVM EIP-1559 signing and ERC-20 calldata | `otc/src/otc/temp_wallet.rs` |
 | EVM nonce/gas/fee reads and broadcast | `otc/src/otc/chain/mod.rs` |
 | Payout worker, direct/Intents payout, 3% withhold, fee sweep, recycle | `otc/src/otc/temp_settle.rs` |
-| Settlement state table | `shared/migrations/otc_temp_settlements.sql` |
+| Settlement state table | `swap/migrations/otc_temp_settlements.sql` |
 | Treasury gas funding | `otc/src/otc/temp_settle.rs` (`ensure_temp_gas`, `ensure_token_native_gas`) |
 | Treasury wallet rows | `otc_temp_wallets` (`role = 'treasury'`, one per chain) |
 | EVER temp payout | `otc/src/otc/everwallet.rs` (`transfer`), `otc/src/otc/chain/mod.rs` (`ever_temp_transfer`), `otc/src/otc/temp_settle.rs` (`ever_settlement_tick`) |
 | EVER payout state | `otc_temp_settlements.ever_state/ever_reference/ever_error/ever_attempts` |
 | `usd_out` retirement | `repo::temp_wallets::delete_role` on terminal USD payout states |
 | Two/three wallet role planning | `otc/src/otc/temp_wallet.rs` (`plan`, gated on a supported custody source) |
-| Table | `shared/migrations/otc_temp_wallets.sql` |
+| Table | `swap/migrations/otc_temp_wallets.sql` |
 | Repository helpers | `otc/src/otc/repo/temp_wallets.rs` |
 | Attempt-to-wallet link | `otc_p2p_attempts.temp_wallet_id` (migration `otc_temp_wallets.sql`) |
 | Attempt cap / terminal state | `otc/src/otc/repo/temp_wallets.rs` (`NOTE_ERROR` → `stalled`) |

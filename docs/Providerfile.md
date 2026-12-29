@@ -8,7 +8,7 @@ into the backend.
 
 Providerfiles are build inputs, not runtime configuration. The generator
 validates their declarative sections and writes
-`shared/migrations/providers.sql`; `swap/build.rs` compiles optional
+`swap/migrations/providers.sql`; `swap/build.rs` compiles optional
 `[code]` sections into the backend crate. The running service reads the
 generated database rows and compiled modules, never the Providerfiles.
 

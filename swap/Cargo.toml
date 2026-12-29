@@ -41,7 +41,7 @@ uuid.workspace = true
 salsa20 = "0.10"
 
 scalar_api_reference = { version = "=0.1.0", features = ["axum"] }
-pay3flow-runtime.workspace = true
+pay3flow-runtime = { workspace = true, features = ["migrations"] }
 pay3flow-wallets.workspace = true
 
 [dev-dependencies]

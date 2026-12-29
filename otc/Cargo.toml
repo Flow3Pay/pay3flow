@@ -66,6 +66,6 @@ pay3flow-runtime.workspace = true
 pay3flow-wallets.workspace = true
 
 [dev-dependencies]
-pay3flow-runtime = { workspace = true, features = ["test-support"] }
+pay3flow-runtime = { workspace = true, features = ["test-support", "migrations"] }
 tempfile = "3"
 bip39 = "2"

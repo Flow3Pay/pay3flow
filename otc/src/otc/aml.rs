@@ -158,7 +158,7 @@ mod tests {
             .execute("DELETE FROM otc_wallets WHERE address <> $1", &[&ever])
             .await
             .unwrap();
-        let migration = include_str!("../../../shared/migrations/otc_wallet_aml.sql");
+        let migration = include_str!("../../../swap/migrations/otc_wallet_aml.sql");
         client.batch_execute(migration).await.unwrap();
         let wallet = key("everscale", &ever.to_uppercase()).unwrap();
         assert_eq!(

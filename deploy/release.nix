@@ -87,7 +87,7 @@ in {
       echo "Commit tracked changes before deploying." >&2; exit 1;
     }
     # Deployment documentation can advance after a build; application source must match.
-    git -C "$repo" diff --quiet "$revision" HEAD -- swap otc b2b users shared Cargo.toml Cargo.lock deploy/service.Dockerfile deploy/frontend-runtime pay3flow-svelte-frontend config.toml
+    git -C "$repo" diff --quiet "$revision" HEAD -- swap otc b2b users Cargo.toml Cargo.lock deploy/service.Dockerfile deploy/frontend-runtime pay3flow-svelte-frontend config.toml
     image_tag="''${image_tag:-live-$(date -u +%Y%m%d)-''${revision:0:7}}"
     release="/root/pay3flow-releases/$revision"
     if ! "$reuse_images"; then

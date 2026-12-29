@@ -904,7 +904,7 @@ async function mockBackend(page: Page, options: { includeGeorgia?: boolean; incl
     }
     if (url.pathname === "/api/networks") {
       if (options.includeRestoredTokens) {
-        const sql = readFileSync(new URL("../../shared/migrations/catalogs.sql", import.meta.url), "utf8");
+        const sql = readFileSync(new URL("../../swap/migrations/catalogs.sql", import.meta.url), "utf8");
         return json([...sql.matchAll(/\('([^']+)', '([^']+)', ARRAY\[([^\]]+)\]::TEXT\[\], 'enabled'\)/g)].map(match => ({
           id: match[1], name: match[2], currencies: [...match[3].matchAll(/'([^']+)'/g)].map(currency => currency[1]),
         })));

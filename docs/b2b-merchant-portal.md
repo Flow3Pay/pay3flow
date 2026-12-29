@@ -735,9 +735,9 @@ reconciliation and KYB). The exact balance definition is an open decision
 ## 6. Data model additions
 
 Phase 1.1 (projects, keys, usage, order/fee attribution) ships in
-`shared/migrations/b2b_api_keys.sql`, applied after `b2b.sql`. Portal-only
+`swap/migrations/b2b_api_keys.sql`, applied after `b2b.sql`. Portal-only
 tables (profiles, members, watch addresses, audit) ship later in
-`shared/migrations/b2b_portal.sql`. Money stays as exact decimal strings; no
+`swap/migrations/b2b_portal.sql`. Money stays as exact decimal strings; no
 `f64`.
 
 ```sql
@@ -854,7 +854,7 @@ lands.
 
 ### 6.1 Auth and OAuth2 tables
 
-A separate migration `shared/migrations/auth_oauth.sql` runs before the portal
+A separate migration `swap/migrations/auth_oauth.sql` runs before the portal
 migration. It replaces the demo code with real one-time codes, stores provider
 identities and optional server-side sessions.
 

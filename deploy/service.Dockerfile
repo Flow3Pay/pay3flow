@@ -2,8 +2,8 @@ FROM rust:1.97-bookworm AS builder
 WORKDIR /app
 ENV CARGO_BUILD_JOBS=2
 COPY Cargo.toml Cargo.lock ./
-COPY shared/runtime/Cargo.toml shared/runtime/
-COPY shared/wallets/Cargo.toml shared/wallets/
+COPY swap/crates/runtime/Cargo.toml swap/crates/runtime/
+COPY users/crates/wallets/Cargo.toml users/crates/wallets/
 COPY swap/Cargo.toml swap/
 COPY otc/Cargo.toml otc/
 COPY otc/crates/evernode-multisig/Cargo.toml otc/crates/evernode-multisig/
@@ -17,14 +17,15 @@ RUN set -eu; \
     for package in swap otc users b2b otc/crates/evernode-multisig; do \
         mkdir -p "$package/src"; echo "fn main(){}" > "$package/src/main.rs"; \
     done; \
-    mkdir -p shared/runtime/src shared/wallets/src; \
-    touch shared/runtime/src/lib.rs shared/wallets/src/lib.rs swap/src/lib.rs otc/src/lib.rs otc/crates/evernode-multisig/src/lib.rs; \
+    mkdir -p swap/crates/runtime/src users/crates/wallets/src; \
+    touch swap/crates/runtime/src/lib.rs users/crates/wallets/src/lib.rs swap/src/lib.rs otc/src/lib.rs otc/crates/evernode-multisig/src/lib.rs; \
     cp swap/src/main.rs swap/build.rs; \
     cargo build --locked --release -p "pay3flow-$SERVICE" --bin "pay3flow-$SERVICE"
 
-COPY shared shared
+COPY swap/crates/runtime swap/crates/runtime
+COPY users/crates/wallets users/crates/wallets
 COPY ${SERVICE} ${SERVICE}
-RUN touch shared/runtime/src/lib.rs shared/wallets/src/lib.rs swap/build.rs swap/src/lib.rs otc/src/lib.rs otc/crates/evernode-multisig/src/lib.rs "$SERVICE/src/main.rs" \
+RUN touch swap/crates/runtime/src/lib.rs users/crates/wallets/src/lib.rs swap/build.rs swap/src/lib.rs otc/src/lib.rs otc/crates/evernode-multisig/src/lib.rs "$SERVICE/src/main.rs" \
     && cargo build --locked --release -p "pay3flow-$SERVICE" --bin "pay3flow-$SERVICE" \
     && cp "target/release/pay3flow-$SERVICE" /app/server
 

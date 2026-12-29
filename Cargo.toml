@@ -1,13 +1,13 @@
 [workspace]
 exclude = ["flowaml"]
-members = ["swap", "otc", "b2b", "users", "shared/runtime", "shared/wallets", "otc/crates/evernode-multisig"]
-default-members = ["swap", "otc", "b2b", "users", "shared/runtime", "shared/wallets"]
+members = ["swap", "otc", "b2b", "users", "swap/crates/runtime", "users/crates/wallets", "otc/crates/evernode-multisig"]
+default-members = ["swap", "otc", "b2b", "users", "swap/crates/runtime", "users/crates/wallets"]
 resolver = "2"
 
 [workspace.dependencies]
 blake2 = "0.10"
-pay3flow-runtime = { path = "shared/runtime" }
-pay3flow-wallets = { path = "shared/wallets" }
+pay3flow-runtime = { path = "swap/crates/runtime" }
+pay3flow-wallets = { path = "users/crates/wallets" }
 anyhow = "1"
 aes-gcm = "0.10"
 async-trait = "0.1"
