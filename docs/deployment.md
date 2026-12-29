@@ -7,6 +7,9 @@ For an existing k3s cluster, first follow the
 [cutover and rollback procedure](../deploy/README.md#first-rollout-on-an-existing-cluster)
 to put the gateway behind the existing API Service. Subsequent releases use
 `nix run .#deploy` to build and roll out SWAP, users, OTC, B2B and the frontend.
+Nix and PowerShell rollbacks restore the source revision on all five Pod
+templates. If a template had no revision before the release, rollback removes
+the new annotation. See the [local migration check](../deploy/README.md#local-checks).
 The separate `ruby deploy/deploy.rb` path builds with in-cluster Kaniko Jobs
 and supports persistent in-cluster PostgreSQL and Redis or external databases.
 

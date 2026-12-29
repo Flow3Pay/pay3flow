@@ -88,6 +88,20 @@ dedicated test database and run the following command.
 cargo test users_receives_otc_offers_over_postgres -- --ignored
 ```
 
+For a migration rehearsal, point `BASE_REF` at a local commit from before
+the split and `KUBEBUILDER_ASSETS` at the envtest directory containing
+`etcd`, `kube-apiserver` and `kubectl` (tested with Kubernetes 1.33).
+The check also uses Bash, OpenSSL, jq, Python 3 and Ruby.
+
+```sh
+BASE_REF=327f1536 KUBEBUILDER_ASSETS=/path/to/envtest bash experiments/k8s-api-check.sh
+```
+
+This starts a temporary API server on loopback with its own credentials.
+It checks both database modes, applies the old manifest, switches the Service
+to the gateway and back, and compares the five application Deployment specs
+before and after a release rollback. It does not schedule Pods or pull images.
+
 # Nix release commands
 
 ## PowerShell deploy (Windows workstation)

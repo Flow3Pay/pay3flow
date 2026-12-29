@@ -31,7 +31,7 @@ kube() { k3s kubectl --request-timeout=30s -n "`$namespace" "`$@"; }
 backup="/var/lib/pay3flow/backups/`$image_tag"
 for service in swap users otc b2b frontend; do test -s "`$backup/`$service-before.json"; done
 for service in swap users otc b2b frontend; do
-  jq '{spec:.spec}' "`$backup/`$service-before.json" > "`$backup/`$service-rollback.json"
+  jq '{spec:.spec} | .spec.template.metadata.annotations["pay3flow.io/source-revision"] //= null' "`$backup/`$service-before.json" > "`$backup/`$service-rollback.json"
   kube patch deployment "pay3flow-`$service" --type=merge --patch-file "`$backup/`$service-rollback.json"
 done
 if test -s "`$backup/config-before.json"; then
