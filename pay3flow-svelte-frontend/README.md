@@ -119,7 +119,7 @@ dependency optimization. If Node reaches its heap limit, use
 Run the complete stack from the repository root:
 
 ```bash
-docker compose up --build backend pay3low-svelte-frontend
+docker compose up --build backend pay3flow-svelte-frontend
 ```
 
 The frontend is not a custody or payment-processing component. It must show

@@ -20,7 +20,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const req = createRequire(join(HERE, '..', 'pay3low-svelte-frontend', 'package.json'));
+const req = createRequire(join(HERE, '..', 'pay3flow-svelte-frontend', 'package.json'));
 const { mnemonicToSeedSync } = req('@scure/bip39');
 const { HDKey } = req('@scure/bip32');
 

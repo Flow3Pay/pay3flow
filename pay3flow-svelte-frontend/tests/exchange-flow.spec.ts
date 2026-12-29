@@ -850,7 +850,7 @@ async function mockBackend(page: Page, options: { includeGeorgia?: boolean; incl
     }
     if (url.pathname === "/api/banks") {
       if (options.includeRestoredTokens || options.includeGeorgia) {
-        const methods = readFileSync(new URL("../../backend/providers/payment-methods/Providerfile", import.meta.url), "utf8")
+        const methods = readFileSync(new URL("../../swap/providers/payment-methods/Providerfile", import.meta.url), "utf8")
           .split("\n").filter(line => /^\s*\{ id = /.test(line)).map(line => {
             const fields = Object.fromEntries([...line.matchAll(/(\w+) = "([^"]*)"/g)].map(match => [match[1], match[2]]));
             return { ...fields, method_id: fields.id, display_name: fields.name, role: "both", kind: fields.kind ?? "bank", icon_url: fields.icon_url ?? "", popular: line.includes("popular = true") };
@@ -904,7 +904,7 @@ async function mockBackend(page: Page, options: { includeGeorgia?: boolean; incl
     }
     if (url.pathname === "/api/networks") {
       if (options.includeRestoredTokens) {
-        const sql = readFileSync(new URL("../../backend/migrations/catalogs.sql", import.meta.url), "utf8");
+        const sql = readFileSync(new URL("../../shared/migrations/catalogs.sql", import.meta.url), "utf8");
         return json([...sql.matchAll(/\('([^']+)', '([^']+)', ARRAY\[([^\]]+)\]::TEXT\[\], 'enabled'\)/g)].map(match => ({
           id: match[1], name: match[2], currencies: [...match[3].matchAll(/'([^']+)'/g)].map(currency => currency[1]),
         })));
