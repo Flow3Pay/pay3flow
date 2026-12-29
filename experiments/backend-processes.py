@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Exercise four local backend processes with a disposable PostgreSQL cluster.
 
-Run from the repository root after cargo build --bins. POSTGRES_BIN
+Run from the repository root with Ruby after cargo build --bins. POSTGRES_BIN
 points to the directory containing initdb and pg_ctl. CADDY may point to an
 alternate binary. No environment credentials are passed to the processes.
 """
@@ -40,14 +40,15 @@ def request(port, path, data=None, headers=None, status=200):
 
 
 def stop(process):
-    process.terminate()
+    if process.poll() is None:
+        process.terminate()
     process.wait()
 
 
 def run(directory):
     mock = runpy.run_path("b2b/tests/b2b-route-pilot.py")
     mock["TOKENS"].append(dict(assetId="nep141:tron.omft.near", blockchain="tron", symbol="TRX", decimals=6))
-    ports = {}
+    ports, processes = {}, {}
     signing, encryption = secrets.token_hex(32), secrets.token_hex(32)
     db_port = free_port()
     wallets = directory / "wallets.json"
@@ -85,6 +86,7 @@ def run(directory):
             with log.open("wb") as output:
                 process = subprocess.Popen([binaries / ("pay3flow-" + role)], cwd=directory, env=env,
                                            stdout=output, stderr=subprocess.STDOUT)
+            processes[role] = process
             stack.callback(stop, process)
             for _ in range(300):
                 if process.poll() is not None:
@@ -124,6 +126,19 @@ def run(directory):
                     if role != owner:
                         request(port, path, status=404)
             print("Four services, shared database, cross-service JWT, API isolation and WebSockets passed")
+            subprocess.run(["ruby", "scripts/exchange_flow.rb"], check=True,
+                           env=dict(PATH=os.environ["PATH"], BACKEND_URL=f"http://127.0.0.1:{public}"))
+
+            # A failed application must leave unrelated requests on the gateway usable.
+            stop(processes["swap"])
+            request(public, "/api/otc/config")
+            request(public, "/api/b2b/session/chains")
+            request(public, "/api/auth/me", headers=auth)
+            stop(processes["otc"])
+            request(public, "/api/b2b/session/chains")
+            stop(processes["b2b"])
+            request(public, "/api/auth/me", headers=auth)
+            print("Independent service shutdown passed")
 
 
 if __name__ == "__main__":

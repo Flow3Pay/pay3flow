@@ -77,7 +77,9 @@ POSTGRES_BIN="$(pg_config --bindir)" python3 experiments/backend-processes.py
 
 The first check uses PyYAML, Ruby, Compose and Caddy to exercise the rendered
 resources and public routing against local fixtures. The second requires a
-non-root user with PostgreSQL server binaries and uses a temporary cluster.
+non-root user with PostgreSQL server binaries, Ruby and Caddy. It runs
+the exchange smoke test on a temporary cluster and stops each trading
+service in turn to verify the other servers keep handling requests.
 Set `CADDY` or `COMPOSE` to use standalone executables. To test the event
 bridge without Telegram credentials, set `OTC_TEST_DATABASE_URL` to a
 dedicated test database and run the following command.
