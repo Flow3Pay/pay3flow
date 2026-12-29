@@ -71,5 +71,6 @@ solana-system-interface = { version = "3.3.0", features = ["bincode"] }
 pay3flow-backend.workspace = true
 
 [dev-dependencies]
+pay3flow-backend = { workspace = true, features = ["test-support"] }
 tempfile = "3"
 bip39 = "2"

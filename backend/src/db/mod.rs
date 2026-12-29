@@ -175,6 +175,7 @@ fn manager() -> ManagerConfig {
 /// not open a connection, so tests that only exercise validation or formatting
 /// do not need a running PostgreSQL.
 #[doc(hidden)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn build_pool_for_tests() -> DbPool {
     let mut cfg = PoolCfg::new();
     cfg.url = Some("postgres://pay3flow:pay3flow@127.0.0.1:1/pay3flow".into());

@@ -37,3 +37,6 @@ uuid.workspace = true
 argon2 = { version = "0.5", features = ["password-hash"] }
 pay3flow-backend.workspace = true
 pay3flow-otc = { path = "../otc" }
+
+[dev-dependencies]
+pay3flow-backend = { workspace = true, features = ["test-support"] }

@@ -259,6 +259,7 @@ impl NearIntentsProvider {
     }
 
     #[doc(hidden)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_supported_tokens(&self, tokens: Vec<NearToken>) {
         if let Ok(mut guard) = self.tokens.try_write() {
             *guard = tokens;

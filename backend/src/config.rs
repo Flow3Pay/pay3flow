@@ -98,7 +98,7 @@ pub struct Config {
     pub wallet_execution_enabled: bool,
     /// Enables the separately gated, unfinished merchant payment API.
     pub b2b_enabled: bool,
-    pub b2b_project_token_environment: crate::config::KeyEnv,
+    pub b2b_project_token_environment: KeyEnv,
     pub b2b_tidepool_checkout: bool,
     /// B2B margin embedded in the quoted rate, in basis points. Capped below so
     /// a bad route can never be sold at a large markup.
@@ -169,7 +169,7 @@ struct FileConfig {
     symbiosis_execution_contracts: Vec<String>,
     wallet_execution_enabled: bool,
     b2b_enabled: bool,
-    b2b_project_token_environment: crate::config::KeyEnv,
+    b2b_project_token_environment: KeyEnv,
     b2b_tidepool_checkout: bool,
     b2b_margin_bps: u32,
     b2b_margin_cap_bps: u32,
@@ -388,7 +388,7 @@ fn normalize_assets(values: Vec<String>) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::FileConfig;
+    use super::{FileConfig, KeyEnv};
 
     #[test]
     fn parses_non_secret_toml_configuration() {
@@ -418,8 +418,6 @@ mod tests {
 
     #[test]
     fn project_token_environment_defaults_to_test_and_requires_an_exact_value() {
-        use crate::config::KeyEnv;
-
         assert_eq!(
             FileConfig::default().b2b_project_token_environment,
             KeyEnv::Test

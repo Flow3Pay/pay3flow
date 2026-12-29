@@ -5,8 +5,9 @@ use pay3flow_backend::{
     observability, p2p, pairs, payments, provider_profile, providers, quotes, reference_rates,
     referrals, route_engine, route_execution, routing, service, service_reputation,
 };
-mod b2b;
 use pay3flow_otc::{otc, tg};
+
+mod b2b;
 mod server;
 mod services;
 
