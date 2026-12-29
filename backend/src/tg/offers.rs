@@ -13,7 +13,7 @@ pub enum OfferNotifier {
     Users(DbPool),
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Offer {
     pub id: Uuid,
     pub seller: String,
@@ -52,7 +52,16 @@ impl OfferNotifier {
 pub fn start(database_url: String, bot: BotNotifier) {
     tokio::spawn(async move {
         loop {
-            if let Err(error) = listen(&database_url, &bot).await {
+            if let Err(error) = listen(&database_url, |offer| {
+                let sender = OfferNotifier::Local(bot.clone());
+                tokio::spawn(async move {
+                    if let Err(error) = sender.notify(offer).await {
+                        tracing::warn!(%error, "Telegram OTC offer notification failed");
+                    }
+                });
+            })
+            .await
+            {
                 tracing::warn!(%error, "lost OTC notification listener");
             }
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
@@ -60,7 +69,7 @@ pub fn start(database_url: String, bot: BotNotifier) {
     });
 }
 
-async fn listen(database_url: &str, bot: &BotNotifier) -> Result<()> {
+async fn listen(database_url: &str, on_offer: impl Fn(Offer)) -> Result<()> {
     let (client, mut connection) = tokio_postgres::connect(database_url, NoTls).await?;
     // LISTEN is session-scoped. Elect one listener across rolling updates.
     let subscribe = client.batch_execute(
@@ -78,14 +87,50 @@ async fn listen(database_url: &str, bot: &BotNotifier) -> Result<()> {
                 let Some(message) = message else { return Ok(()) };
                 if let AsyncMessage::Notification(notification) = message? {
                     let Ok(offer) = serde_json::from_str(notification.payload()) else { continue };
-                    let sender = OfferNotifier::Local(bot.clone());
-                    tokio::spawn(async move {
-                        if let Err(error) = sender.notify(offer).await {
-                            tracing::warn!(%error, "Telegram OTC offer notification failed");
-                        }
-                    });
+                    on_offer(offer);
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[tokio::test]
+    #[ignore = "requires a dedicated OTC_TEST_DATABASE_URL"]
+    async fn users_receives_otc_offers_over_postgres() {
+        let url = std::env::var("OTC_TEST_DATABASE_URL").unwrap();
+        let sender = OfferNotifier::Users(crate::db::build_pool(&url).await.unwrap());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let listener = tokio::spawn(async move {
+            listen(&url, move |offer| tx.send(offer).unwrap())
+                .await
+                .unwrap()
+        });
+        let offer = Offer {
+            id: Uuid::new_v4(),
+            seller: "test seller".into(),
+            direction: "sell".into(),
+            ever_amount: "5.5".into(),
+            stablecoin: "USDT".into(),
+            stablecoin_amount: "0.75".into(),
+        };
+        // LISTEN takes effect on commit. Allow the new connection to subscribe.
+        let received = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                sender.notify(offer.clone()).await.unwrap();
+                tokio::select! {
+                    message = rx.recv() => break message.unwrap(),
+                    _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+                }
+            }
+        })
+        .await
+        .unwrap();
+        listener.abort();
+        assert_eq!(received, offer);
     }
 }
