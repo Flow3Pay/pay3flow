@@ -11,8 +11,10 @@ def sql(text):
     if p.returncode: raise RuntimeError(p.stderr)
     return [line.split('|') for line in p.stdout.strip().splitlines() if line]
 if sql('SELECT current_database()') != [['pay3flow_test']]: raise RuntimeError('refusing non-test database')
-source=(root/'b2b/src/b2b/mod.rs').read_text().split('async fn accepted_orders(&self)',1)[1]
-query=re.search(r'r#"(.*?)"#',source,re.S).group(1)
+source=(root/'b2b/src/b2b/repo.rs').read_text()
+match=re.search(r'const ACCEPTED_ORDERS: &str = r#"(.*?)"#;',source,re.S)
+if not match: raise RuntimeError('cannot find the ACCEPTED_ORDERS query in b2b/src/b2b/repo.rs')
+query=match.group(1)
 sql('DROP SCHEMA public CASCADE; CREATE SCHEMA public; CREATE TABLE users (id UUID PRIMARY KEY);'+(root/'swap/migrations/b2b.sql').read_text()+(root/'swap/migrations/b2b_api_keys.sql').read_text())
 sql("INSERT INTO users VALUES ('00000000-0000-4000-8000-000000000001'); INSERT INTO b2b_merchants(id,user_id,name) VALUES ('00000000-0000-4000-8000-000000000002','00000000-0000-4000-8000-000000000001','Test');")
 def seed(extra):
