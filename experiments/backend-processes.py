@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import secrets
 import socket
 import subprocess
 import tempfile
@@ -43,7 +44,15 @@ def stop(process):
 
 def run(directory):
     ports = {}
+    signing, encryption = secrets.token_hex(32), secrets.token_hex(32)
     db_port = free_port()
+    wallets = directory / "wallets.json"
+    endpoints = ["https://127.0.0.1:1", "https://127.0.0.1:2"]
+    wallets.write_text(json.dumps({
+        "public_offers_enabled": True, "p2p_enabled": True, "temp_wallets": True,
+        "relay_origin": endpoints[0], "ethereum_rpc": endpoints,
+        "everscale_graphql": endpoints, "everwallet_code_hashes": ["0" * 64],
+    }))
     cluster = directory / "postgres"
     subprocess.run([pg / "initdb", "--no-locale", "-E", "UTF8", "-U", "pay3flow",
                     "-D", cluster], check=True, stdout=subprocess.DEVNULL)
@@ -59,8 +68,9 @@ def run(directory):
                               'b2b_enabled = true\np2p_search_enabled = false\n'
                               'ap_origin = "http://localhost:8080"\n'
                               'near_intents_url = "http://127.0.0.1:1"\n')
-            env = dict(PAY3FLOW_CONFIG_FILE=str(config), TOKIO_WORKER_THREADS="1",
+            env = dict(PAY3FLOW_CONFIG_FILE=str(config), OTC_CONFIG_FILE=str(wallets), TOKIO_WORKER_THREADS="1",
                        DATABASE_URL=f"postgres://pay3flow@127.0.0.1:{db_port}/postgres",
+                       JWT_SECRET=signing, SECRETS_KEY=encryption,
                        HTTP_PROXY="http://127.0.0.1:1", HTTPS_PROXY="http://127.0.0.1:1")
             log = directory / (role + ".log")
             with log.open("wb") as output:
@@ -86,6 +96,11 @@ def run(directory):
             request(public, "/api/otc/config")
             _, headers = request(public, "/api/otc/session", status=401)
             assert "no-store" in headers["Cache-Control"]
+            body, _ = request(public, "/api/otc/session/guest", {})
+            guest = {"Authorization": "Bearer " + json.loads(body)["token"]}
+            request(public, "/api/otc/offers/mine", headers=guest)
+            request(public, "/api/otc/session/revoke", {}, headers=guest)
+            request(public, "/api/otc/offers/mine", headers=guest, status=401)
             request(public, "/api/b2b/session/chains")
             body, _ = request(public, "/openapi.json")
             assert "/api/v1/quotes" in json.loads(body)["paths"]

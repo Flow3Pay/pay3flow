@@ -22,7 +22,17 @@ import yaml
 
 ROLES = ("swap", "users", "otc", "b2b")
 GATEWAY = Path("deploy/backend.Caddyfile").read_text()
-ROUTES = re.compile(r'\.route\(\s*"([^"]+)"\s*,\s*(\w+)\(')
+ROUTES = re.compile(r'\.route\(\s*"([^"]+)"\s*,\s*(?:axum::routing::)?'
+                    r'(get|post|put|delete)\([^)]*\)(?:\.(get|post|put|delete)\()?')
+
+
+def methods(source):
+    matches = ROUTES.findall(source)
+    assert len(matches) == source.count(".route("), "unrecognized route registration"
+    for path, first, second in matches:
+        yield path, first.upper()
+        if second:
+            yield path, second.upper()
 
 
 def routes():
@@ -31,9 +41,9 @@ def routes():
     for file in files:
         path = Path("backend/src") / file
         source = path.read_text().split("#[cfg(test)]")[0]
-        if (base := os.getenv("BASE_REF")) and file != "otc/users.rs":
+        if (base := os.getenv("BASE_REF")) and subprocess.check_output(["git", "ls-tree", base, str(path)]):
             original = subprocess.check_output(["git", "show", f"{base}:{path}"], text=True)
-            previous.extend(ROUTES.findall(original.split("#[cfg(test)]")[0]))
+            previous.extend(methods(original.split("#[cfg(test)]")[0]))
         for section in re.split(r"(?=pub(?:\(crate\))? fn )", source):
             role = "swap"
             if file == "otc/http.rs":
@@ -42,7 +52,7 @@ def routes():
                 role = "users"
             elif match := re.match(r"pub fn (users|otc|b2b)\(", section):
                 role = match[1]
-            found.extend((path, verb, role) for path, verb in ROUTES.findall(section))
+            found.extend((path, verb, role) for path, verb in methods(section))
     if previous:
         assert sorted(previous) == sorted((path, verb) for path, verb, _ in found)
     assert {role for _, _, role in found} == set(ROLES)
@@ -113,16 +123,20 @@ def deployments(paths):
 
 class Upstream(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        assert self.path == "/health/ready"
-        self.send_response(200 if self.server.ready else 503)
-        self.end_headers()
+        if self.path == "/health/ready" or (self.server.role != "swap" and self.path.startswith("/health/ready?")):
+            self.send_response(200 if self.server.ready else 503)
+            self.end_headers()
+        else:
+            self.echo()
 
-    def do_POST(self):
-        body = self.rfile.read(int(self.headers["Content-Length"]))
+    def echo(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         self.send_response(200)
         self.end_headers()
-        self.wfile.write(json.dumps([self.server.role, self.path,
+        self.wfile.write(json.dumps([self.server.role, self.command, self.path,
                                      self.headers.get("Authorization"), body.decode()]).encode())
+
+    do_POST = do_PUT = do_DELETE = echo
 
     def log_message(self, *args):
         pass
@@ -176,13 +190,14 @@ def proxy(paths):
                 assert response.status == (503 if failed else 200), failed
                 if failed:
                     servers[failed].ready = True
-            for path, _, role in paths:
+            for path, verb, role in paths:
                 url = re.sub(r":\w+|\{\w+\}", "example", path) + "?query=one%2Btwo"
-                client.request("POST", url, "payload", {"Authorization": "Bearer test"})
+                payload = None if verb == "GET" else "payload"
+                client.request(verb, url, payload, {"Authorization": "Bearer test"})
                 response = client.getresponse()
                 assert response.status == 200, (url, response.status)
-                assert json.loads(response.read()) == [role, url, "Bearer test", "payload"], url
-    print(f"Gateway preserved paths, queries, authorization and payloads for {len(paths)} routes")
+                assert json.loads(response.read()) == [role, verb, url, "Bearer test", payload or ""], url
+    print(f"Gateway preserved methods, paths, queries, authorization and payloads for {len(paths)} routes")
 
 
 if __name__ == "__main__":
