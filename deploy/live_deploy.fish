@@ -29,7 +29,7 @@ function usage
     echo 'Use `nix run .#deploy-watch` to deploy with live build-log streaming.'
     echo ''
     echo 'The cluster, Caddy route, pay3flow-secrets Secret, PostgreSQL, and Redis'
-    echo 'must already be bootstrapped. backend/.env is never copied to the server.'
+    echo 'must already be bootstrapped. .env is never copied to the server.'
 end
 
 if test (count $argv) -gt 0
@@ -154,7 +154,7 @@ end
 function prune_old_images
     set keep $PAY3FLOW_KEEP_IMAGE_TAGS
     test -n "$keep"; or set keep 2
-    for repository in backend frontend
+    for repository in $backend_roles frontend
         set prefix "localhost/pay3flow/$repository"
         set tags (remote "sudo '$k3s' crictl images 2>/dev/null | awk '\$1 == \"$prefix\" && \$2 ~ /^live-/ {print \$2}' | sort -u" | string split \n | string match -r '.+' | string match -v -- "$image_tag")
         test (count $tags) -gt $keep; or continue
@@ -174,7 +174,7 @@ set kubectl /run/current-system/sw/bin/k3s
 set k3s /run/current-system/sw/bin/k3s
 set nerdctl /run/current-system/sw/bin/nerdctl
 set containerd_socket /run/k3s/containerd/containerd.sock
-set backend_image localhost/pay3flow/backend:$image_tag
+set backend_roles swap users otc b2b
 set frontend_image localhost/pay3flow/frontend:$image_tag
 set remote_home (remote 'printf %s "$HOME"' | string collect)
 test -n "$remote_home"; or die 'Could not determine the remote home directory.'
@@ -198,7 +198,8 @@ end
 
 if test -n "$PAY3FLOW_SKIP_BUILD"
     echo "Reusing existing images with tag $image_tag."
-    for image in $backend_image $frontend_image
+    for role in $backend_roles frontend
+        set image localhost/pay3flow/$role:$image_tag
         remote "'$nerdctl' --address '$containerd_socket' --namespace k8s.io image inspect '$image' >/dev/null 2>&1"; or die "PAY3FLOW_SKIP_BUILD is set but the image is missing: $image"
     end
 else
@@ -208,14 +209,14 @@ else
     set rsync_ssh (string join -- ' ' ssh $ssh_options)
     rsync -az --delete \
         --exclude .git/ \
-        --exclude backend/.env \
+        --exclude .env \
         --exclude node_modules/ \
         --exclude target/ \
         -e "$rsync_ssh" \
         "$repo_root/" "$remote:$release_dir/"; or die 'Could not synchronize the release source.'
 
-    set backend_log_command "cd $release_dir && '$nerdctl' --address '$containerd_socket' --namespace k8s.io build --tag '$backend_image' --file backend/Dockerfile . >'$backend_log' 2>&1"
-    set frontend_log_command "cd $release_dir && '$nerdctl' --address '$containerd_socket' --namespace k8s.io build --tag '$frontend_image' --file deploy/frontend-runtime/Dockerfile pay3low-svelte-frontend >'$frontend_log' 2>&1"
+    set backend_log_command "cd $release_dir && for role in $backend_roles; do '$nerdctl' --address '$containerd_socket' --namespace k8s.io build --tag localhost/pay3flow/\$role:$image_tag --file deploy/service.Dockerfile --build-arg SERVICE=\$role . || exit 1; done >'$backend_log' 2>&1"
+    set frontend_log_command "cd $release_dir && '$nerdctl' --address '$containerd_socket' --namespace k8s.io build --tag '$frontend_image' --file deploy/frontend-runtime/Dockerfile pay3flow-svelte-frontend >'$frontend_log' 2>&1"
     remote "rm -f '$backend_log' '$frontend_log'"; or die 'Could not clear remote build logs.'
     echo 'Building backend and frontend images in parallel...'
     # ssh is invoked directly here: fish runs a backgrounded function such as
@@ -240,15 +241,16 @@ else
 end
 
 echo 'Verifying images in the k3s containerd namespace...'
-set source_backend_id (remote "'$nerdctl' --address '$containerd_socket' --namespace k8s.io image inspect --format '{{.Id}}' '$backend_image'" | string replace --regex '^sha256:' '' | string trim)
-set source_frontend_id (remote "'$nerdctl' --address '$containerd_socket' --namespace k8s.io image inspect --format '{{.Id}}' '$frontend_image'" | string replace --regex '^sha256:' '' | string trim)
-set runtime_backend_id (remote "sudo '$k3s' crictl images | grep -E '^localhost/pay3flow/backend[[:space:]]+$image_tag' | head -1 | tr -s ' ' | cut -d ' ' -f3" | string trim)
-set runtime_frontend_id (remote "sudo '$k3s' crictl images | grep -E '^localhost/pay3flow/frontend[[:space:]]+$image_tag' | head -1 | tr -s ' ' | cut -d ' ' -f3" | string trim)
-test (string sub --start 1 --length 12 -- $source_backend_id) = (string sub --start 1 --length 12 -- $runtime_backend_id); or die 'Imported backend image ID does not match the build output.'
-test (string sub --start 1 --length 12 -- $source_frontend_id) = (string sub --start 1 --length 12 -- $runtime_frontend_id); or die 'Imported frontend image ID does not match the build output.'
-test (string sub --start 1 --length 12 -- $runtime_backend_id) != (string sub --start 1 --length 12 -- $runtime_frontend_id); or die 'Backend and frontend unexpectedly resolve to the same image ID.'
+set image_ids
+for role in $backend_roles frontend
+    set image localhost/pay3flow/$role:$image_tag
+    set source_id (remote "'$nerdctl' --address '$containerd_socket' --namespace k8s.io image inspect --format '{{.Id}}' '$image'" | string replace --regex '^sha256:' '' | string sub --length 12)
+    set runtime_id (remote "sudo '$k3s' crictl images | grep -E '^localhost/pay3flow/$role[[:space:]]+$image_tag' | head -1 | tr -s ' ' | cut -d ' ' -f3" | string sub --length 12)
+    test -n "$source_id"; and test "$source_id" = "$runtime_id"; or die "Unexpected image ID for $image."
+    contains -- "$source_id" $image_ids; and die "Duplicate image ID for $image."
+    set -a image_ids $source_id
+end
 
-set backend_roles swap users otc b2b
 set old_backend_images
 for role in $backend_roles
     set -a old_backend_images (remote "sudo '$kubectl' kubectl -n '$namespace' get deployment pay3flow-$role -o jsonpath='{.spec.template.spec.containers[0].image}'" | string trim)
@@ -273,8 +275,9 @@ end
 set deployed_at (date -u +%Y-%m-%dT%H:%M:%SZ)
 set rollout_started 1
 # Secret references are configured per role by the Kubernetes renderer.
-set backend_patch "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"pay3flow.io/deployed-at\":\"$deployed_at\",\"pay3flow.io/source-revision\":\"$revision\"}},\"spec\":{\"containers\":[{\"name\":\"backend\",\"image\":\"$backend_image\",\"imagePullPolicy\":\"IfNotPresent\"}]}}}}"
 for role in $backend_roles
+    set backend_image localhost/pay3flow/$role:$image_tag
+    set backend_patch "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"pay3flow.io/deployed-at\":\"$deployed_at\",\"pay3flow.io/source-revision\":\"$revision\"}},\"spec\":{\"containers\":[{\"name\":\"backend\",\"image\":\"$backend_image\",\"imagePullPolicy\":\"IfNotPresent\"}]}}}}"
     printf '%s' $backend_patch | remote "sudo '$kubectl' kubectl -n '$namespace' patch deployment pay3flow-$role --type=strategic --patch-file=/dev/stdin"; or begin
         rollback_images
         exit 1

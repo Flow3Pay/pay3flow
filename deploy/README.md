@@ -2,8 +2,20 @@
 
 ## First rollout on an existing cluster
 
-Build the backend image from the selected revision and make it available to
-all nodes first. The four deployments share that tag. The release commands
+Build the four images from the selected revision and make them available to
+all nodes first. The release tag is shared across the four repositories.
+For a local k3s deployment, run the following loop on the build host.
+
+```sh
+for service in swap users otc b2b; do
+  nerdctl --address /run/k3s/containerd/containerd.sock --namespace k8s.io build \
+    -f deploy/service.Dockerfile --build-arg SERVICE="$service" \
+    -t "localhost/pay3flow/$service:${IMAGE_TAG:?Set the release tag}" .
+done
+```
+
+The migration flag takes a registry and tag in the legacy `REGISTRY/backend:TAG`
+format. It expands that reference to four service images at render time. The release commands
 below expect the split topology to exist. During migration keep the original
 Deployment available for rollback. The following commands use the existing
 namespace, database, Secret references and mounted configuration. Run them
@@ -59,7 +71,7 @@ the Telegram listener and account for surge replicas and other database clients.
 
 ```sh
 BASE_REF=upstream/master python3 experiments/backend-services.py
-cargo build --manifest-path backend/Cargo.toml --bin pay3flow-backend
+cargo build --bins
 POSTGRES_BIN="$(pg_config --bindir)" python3 experiments/backend-processes.py
 ```
 
@@ -71,7 +83,7 @@ bridge without Telegram credentials, set `OTC_TEST_DATABASE_URL` to a
 dedicated test database and run the following command.
 
 ```sh
-cargo test --manifest-path backend/Cargo.toml users_receives_otc_offers_over_postgres -- --ignored
+cargo test users_receives_otc_offers_over_postgres -- --ignored
 ```
 
 # Nix release commands
@@ -114,8 +126,8 @@ matches the selected revision:
 nix run .#deploy -- --reuse-images --revision COMMIT --image-tag RELEASE_TAG
 ```
 
-The image names are `localhost/pay3flow/backend:RELEASE_TAG` and
-`localhost/pay3flow/frontend:RELEASE_TAG`. Snapshots live under
+The images use `localhost/pay3flow/SERVICE:RELEASE_TAG` for each of `swap`,
+`users`, `otc`, `b2b` and `frontend`. Snapshots live under
 `/var/lib/pay3flow/backups/RELEASE_TAG`; an existing snapshot is never overwritten.
 Verification checks readiness, USD references for RUB/AMD/BYN/UAH/KZT, both
 RUB/AMD sources, and frontend availability. Readiness retries for up to three
@@ -219,8 +231,8 @@ nix run .#deploy
 
 The command requires a clean Git worktree and existing SSH access to the
 production host. It connects to `root@195.123.218.200` by default. It stages a
-credential-free release, builds and verifies both images in parallel, rolls
-out the two Deployments, rolls back their
+credential-free release, builds the four Rust images in sequence alongside the frontend,
+verifies all five images, rolls out the five Deployments, rolls back their
 images if readiness fails, and checks the public home, health, and provider
 endpoints. See `nix run .#deploy -- --help` for host, identity, namespace, URL,
 and image-tag overrides.
@@ -244,7 +256,7 @@ prune is skipped with a warning.
 
 ### Watch the deploy in real time
 
-The deploy command builds both images on the host and redirects their output to
+The deploy command builds the five images on the host and redirects their output to
 `/tmp/pay3flow-backend-REV.log` and `/tmp/pay3flow-frontend-REV.log`. Use the
 wrapper to follow those logs while the deploy runs:
 
@@ -268,7 +280,7 @@ share a socket. Kubernetes service names still use the cluster DNS search list.
 
 The cluster and `pay3flow-secrets` must already be bootstrapped. In particular,
 the Secret must contain `BESTCHANGE_API_KEY`; `SYMBIOSIS_PARTNER_ID` may be
-omitted or empty for the public API tier. `backend/.env` is never copied to the
+omitted or empty for the public API tier. `.env` is never copied to the
 host.
 
 ## Aurora widget runtime key
@@ -299,7 +311,7 @@ overlay as well. After changing a Secret value, restart the frontend and wait
 for readiness so the new process receives it. Do not print Secret values in
 rollout evidence.
 
-Local development uses ignored `pay3low-svelte-frontend/.env.local`. These files
+Local development uses ignored `pay3flow-svelte-frontend/.env.local`. These files
 are excluded from the frontend image build context. Merely copying such a file
 to a release directory does not configure the running production process.
 
@@ -365,8 +377,8 @@ the release complete; retain the database backup and previous image tags.
 
 ## Deploy with in-cluster PostgreSQL and Redis via a registry
 
-The deployment app deletes and recreates the two build Jobs on each run, then
-waits for both images, restarts both Deployments, and waits for their rollouts.
+The deployment app deletes and recreates all five build Jobs on each run, then
+waits for all images, restarts the application Deployments, and waits for their rollouts.
 Application Pods always pull the requested image tag, so rebuilding a reused
 development tag cannot leave an older backend running:
 
@@ -463,7 +475,7 @@ scripts/otc_config.sh apply "$dir/otc-wallet.json"
 ```
 
 The offline `solana` step copies only `p2p_chain_rpcs.solana` from
-[`otc.example.json`](../backend/otc.example.json). It refuses to overwrite a
+[`otc.example.json`](../otc/otc.example.json). It refuses to overwrite a
 custom pair or an existing output file. Outside demo mode, `apply` requires
 two distinct HTTPS hosts when Solana is configured. Check that the operators
 are independent. Both must serve finalized mainnet transactions. The example
@@ -501,7 +513,7 @@ matching `Caddyfile`; the dashboard is provisioned automatically as
 `Pay3Flow overview`.
 
 `Pay3Flow logs` shows the backend and frontend server container logs. Alloy
-collects only these two services from the `pay3flow` namespace and sends them
+collects the four Rust services and the frontend from the `pay3flow` namespace and sends them
 to the in-cluster Loki service. Loki keeps logs for seven days on a persistent
 volume. The dashboard does not include browser console messages. Alloy can
 read retained logs from running Pods, but it cannot backfill logs from Pods

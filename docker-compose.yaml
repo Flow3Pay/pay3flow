@@ -1,7 +1,5 @@
-# Build one immutable backend image. Each process selects its own routes and workers.
+# Each application image contains its own executable. Only Caddy publishes port 8080.
 x-backend: &backend
-  image: pay3flow-backend:local
-  pull_policy: never
   depends_on:
     pay3flow-swap:
       condition: service_healthy
@@ -13,6 +11,8 @@ x-backend: &backend
   restart: unless-stopped
   env_file:
     - path: ./backend/.env
+      required: false
+    - path: ./.env
       required: false
   environment: &backend-env
     RUST_LOG: info
@@ -38,7 +38,7 @@ x-backend: &backend
     P2P_SEARCH_TIMEOUT_MS: "4000"
     P2P_SEARCH_CACHE_TTL_MS: "5000"
 
-# Do not pass the bot or treasury credentials from backend/.env to unrelated roles.
+# Do not pass the bot or treasury credentials from .env to unrelated roles.
 x-no-bot: &no-bot
   TG_BOT_TOKEN: ""
   TG_CHAT_ID: ""
@@ -98,11 +98,12 @@ services:
 
   pay3flow-swap:
     <<: *backend
+    image: pay3flow-swap:local
     build:
       context: .
-      dockerfile: backend/Dockerfile
-    pull_policy: build
-    command: ["pay3flow-backend", "swap"]
+      dockerfile: deploy/service.Dockerfile
+      args:
+        SERVICE: swap
     environment:
       <<: [*backend-env, *no-treasury, *no-bot]
     volumes:
@@ -115,19 +116,34 @@ services:
 
   pay3flow-users:
     <<: *backend
-    command: ["pay3flow-backend", "users"]
+    image: pay3flow-users:local
+    build:
+      context: .
+      dockerfile: deploy/service.Dockerfile
+      args:
+        SERVICE: users
     environment:
       <<: [*backend-env, *no-treasury]
 
   pay3flow-otc:
     <<: *backend
-    command: ["pay3flow-backend", "otc"]
+    image: pay3flow-otc:local
+    build:
+      context: .
+      dockerfile: deploy/service.Dockerfile
+      args:
+        SERVICE: otc
     environment:
       <<: [*backend-env, *no-bot]
 
   pay3flow-b2b:
     <<: *backend
-    command: ["pay3flow-backend", "b2b"]
+    image: pay3flow-b2b:local
+    build:
+      context: .
+      dockerfile: deploy/service.Dockerfile
+      args:
+        SERVICE: b2b
     environment:
       <<: [*backend-env, *no-treasury, *no-bot]
 
@@ -201,8 +217,8 @@ services:
       fmatch-typesense:
         condition: service_started
 
-  pay3low-svelte-frontend:
-    build: ./pay3low-svelte-frontend
+  pay3flow-svelte-frontend:
+    build: ./pay3flow-svelte-frontend
     container_name: pay3flow-svelte-frontend
     restart: unless-stopped
     ports:

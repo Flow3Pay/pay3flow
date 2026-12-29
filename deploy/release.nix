@@ -87,21 +87,23 @@ in {
       echo "Commit tracked changes before deploying." >&2; exit 1;
     }
     # Deployment documentation can advance after a build; application source must match.
-    git -C "$repo" diff --quiet "$revision" HEAD -- backend pay3low-svelte-frontend config.toml
+    git -C "$repo" diff --quiet "$revision" HEAD -- swap otc b2b users shared Cargo.toml Cargo.lock deploy/service.Dockerfile deploy/frontend-runtime pay3flow-svelte-frontend config.toml
     image_tag="''${image_tag:-live-$(date -u +%Y%m%d)-''${revision:0:7}}"
     release="/root/pay3flow-releases/$revision"
     if ! "$reuse_images"; then
       remote "mkdir -p '$release'"
       git -C "$repo" archive "$revision" | remote "tar -xf - -C '$release'"
-      remote "cd '$release' && nerdctl --address /run/k3s/containerd/containerd.sock --namespace k8s.io build --progress plain -f backend/Dockerfile -t 'localhost/pay3flow/backend:$image_tag' ."
-      remote "cd '$release/pay3low-svelte-frontend' && nerdctl --address /run/k3s/containerd/containerd.sock --namespace k8s.io build --progress plain -f '../deploy/frontend-runtime/Dockerfile' -t 'localhost/pay3flow/frontend:$image_tag' ."
+      for service in swap users otc b2b; do
+        remote "cd '$release' && nerdctl --address /run/k3s/containerd/containerd.sock --namespace k8s.io build --progress plain -f deploy/service.Dockerfile --build-arg SERVICE=$service -t 'localhost/pay3flow/$service:$image_tag' ."
+      done
+      remote "cd '$release/pay3flow-svelte-frontend' && nerdctl --address /run/k3s/containerd/containerd.sock --namespace k8s.io build --progress plain -f '../deploy/frontend-runtime/Dockerfile' -t 'localhost/pay3flow/frontend:$image_tag' ."
     fi
     remote "namespace='$namespace' public_url='$public_url' image_tag='$image_tag' revision='$revision' solana_rpc='$solana_rpc' sui_rpc='$sui_rpc' aptos_rpc='$aptos_rpc' ton_api='$ton_api' ton_manifest='$ton_manifest' bash -s" <<'REMOTE'
     set -euo pipefail
     umask 077
     ${verifyHttp}
     kube() { k3s kubectl --request-timeout=30s -n "$namespace" "$@"; }
-    for service in backend frontend; do
+    for service in swap users otc b2b frontend; do
       nerdctl --address /run/k3s/containerd/containerd.sock --namespace k8s.io image inspect "localhost/pay3flow/$service:$image_tag" >/dev/null
     done
     backup="/var/lib/pay3flow/backups/$image_tag"
@@ -128,7 +130,7 @@ in {
       patch=$(jq -n --arg service "$service" --arg tag "$image_tag" --arg revision "$revision" \
         --arg solana_rpc "$solana_rpc" --arg sui_rpc "$sui_rpc" --arg aptos_rpc "$aptos_rpc" \
         --arg ton_api "$ton_api" --arg ton_manifest "$ton_manifest" \
-        '(if $service == "frontend" then "frontend" else "backend" end) as $image | {spec:{template:{metadata:{annotations:{"pay3flow.io/source-revision":$revision}},spec:{containers:[({name:$image,image:("localhost/pay3flow/"+$image+":"+$tag),imagePullPolicy:"IfNotPresent"} + (if $service == "frontend" then {env:[{name:"PUBLIC_SOLANA_RPC_URL",value:$solana_rpc},{name:"PUBLIC_SUI_RPC_URL",value:$sui_rpc},{name:"PUBLIC_APTOS_RPC_URL",value:$aptos_rpc},{name:"PUBLIC_TON_API_URL",value:$ton_api},{name:"PUBLIC_TONCONNECT_MANIFEST_URL",value:$ton_manifest},{name:"PUBLIC_REOWN_PROJECT_ID",valueFrom:{secretKeyRef:{name:"pay3flow-secrets",key:"PUBLIC_REOWN_PROJECT_ID",optional:true}}}]} elif $service == "otc" then {env:[{name:"OTC_FEE_RECIPIENTS",valueFrom:{secretKeyRef:{name:"pay3flow-secrets",key:"OTC_FEE_RECIPIENTS"}}},{name:"OTC_TREASURY_KEY_ETHEREUM",valueFrom:{secretKeyRef:{name:"pay3flow-secrets",key:"OTC_TREASURY_KEY_ETHEREUM",optional:true}}},{name:"OTC_TREASURY_KEY_SOLANA",valueFrom:{secretKeyRef:{name:"pay3flow-secrets",key:"OTC_TREASURY_KEY_SOLANA",optional:true}}},{name:"OTC_TREASURY_KEY_NEAR",valueFrom:{secretKeyRef:{name:"pay3flow-secrets",key:"OTC_TREASURY_KEY_NEAR",optional:true}}},{name:"OTC_TREASURY_KEY_TON",valueFrom:{secretKeyRef:{name:"pay3flow-secrets",key:"OTC_TREASURY_KEY_TON",optional:true}}},{name:"OTC_TON_API_KEY",valueFrom:{secretKeyRef:{name:"pay3flow-secrets",key:"OTC_TON_API_KEY",optional:true}}},{name:"OTC_TONCENTER_API_KEY",valueFrom:{secretKeyRef:{name:"pay3flow-secrets",key:"OTC_TONCENTER_API_KEY",optional:true}}}]} else {} end))]}}}}')
+        '(if $service == "frontend" then "frontend" else "backend" end) as $container | {spec:{template:{metadata:{annotations:{"pay3flow.io/source-revision":$revision}},spec:{containers:[({name:$container,image:("localhost/pay3flow/"+$service+":"+$tag),imagePullPolicy:"IfNotPresent"} + (if $service == "frontend" then {env:[{name:"PUBLIC_SOLANA_RPC_URL",value:$solana_rpc},{name:"PUBLIC_SUI_RPC_URL",value:$sui_rpc},{name:"PUBLIC_APTOS_RPC_URL",value:$aptos_rpc},{name:"PUBLIC_TON_API_URL",value:$ton_api},{name:"PUBLIC_TONCONNECT_MANIFEST_URL",value:$ton_manifest},{name:"PUBLIC_REOWN_PROJECT_ID",valueFrom:{secretKeyRef:{name:"pay3flow-secrets",key:"PUBLIC_REOWN_PROJECT_ID",optional:true}}}]} elif $service == "otc" then {env:[{name:"OTC_FEE_RECIPIENTS",valueFrom:{secretKeyRef:{name:"pay3flow-secrets",key:"OTC_FEE_RECIPIENTS"}}},{name:"OTC_TREASURY_KEY_ETHEREUM",valueFrom:{secretKeyRef:{name:"pay3flow-secrets",key:"OTC_TREASURY_KEY_ETHEREUM",optional:true}}},{name:"OTC_TREASURY_KEY_SOLANA",valueFrom:{secretKeyRef:{name:"pay3flow-secrets",key:"OTC_TREASURY_KEY_SOLANA",optional:true}}},{name:"OTC_TREASURY_KEY_NEAR",valueFrom:{secretKeyRef:{name:"pay3flow-secrets",key:"OTC_TREASURY_KEY_NEAR",optional:true}}},{name:"OTC_TREASURY_KEY_TON",valueFrom:{secretKeyRef:{name:"pay3flow-secrets",key:"OTC_TREASURY_KEY_TON",optional:true}}},{name:"OTC_TON_API_KEY",valueFrom:{secretKeyRef:{name:"pay3flow-secrets",key:"OTC_TON_API_KEY",optional:true}}},{name:"OTC_TONCENTER_API_KEY",valueFrom:{secretKeyRef:{name:"pay3flow-secrets",key:"OTC_TONCENTER_API_KEY",optional:true}}}]} else {} end))]}}}}')
       kube patch deployment "pay3flow-$service" --type=strategic -p "$patch"
       kube rollout status "deployment/pay3flow-$service" --timeout=8m
       wait_ready

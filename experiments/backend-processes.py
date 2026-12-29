@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Exercise four local backend processes with a disposable PostgreSQL cluster.
 
-Run from the repository root after building pay3flow-backend. POSTGRES_BIN
+Run from the repository root after cargo build --bins. POSTGRES_BIN
 points to the directory containing initdb and pg_ctl. CADDY may point to an
 alternate binary. No environment credentials are passed to the processes.
 """
@@ -21,7 +21,7 @@ import time
 
 checks = runpy.run_path("experiments/backend-services.py")
 pg = Path(os.environ["POSTGRES_BIN"]).resolve()
-backend = Path("backend/target/debug/pay3flow-backend").resolve()
+binaries = Path("target/debug").resolve()
 
 
 def free_port():
@@ -45,7 +45,7 @@ def stop(process):
 
 
 def run(directory):
-    mock = runpy.run_path("backend/tests/b2b-route-pilot.py")
+    mock = runpy.run_path("b2b/tests/b2b-route-pilot.py")
     mock["TOKENS"].append(dict(assetId="nep141:tron.omft.near", blockchain="tron", symbol="TRX", decimals=6))
     ports = {}
     signing, encryption = secrets.token_hex(32), secrets.token_hex(32)
@@ -83,7 +83,7 @@ def run(directory):
                        NO_PROXY="127.0.0.1", HTTP_PROXY="http://127.0.0.1:1", HTTPS_PROXY="http://127.0.0.1:1")
             log = directory / (role + ".log")
             with log.open("wb") as output:
-                process = subprocess.Popen([backend, role], cwd=directory, env=env,
+                process = subprocess.Popen([binaries / ("pay3flow-" + role)], cwd=directory, env=env,
                                            stdout=output, stderr=subprocess.STDOUT)
             stack.callback(stop, process)
             for _ in range(300):
@@ -98,7 +98,7 @@ def run(directory):
                 raise RuntimeError(f"{role} failed to become ready")
         with checks["gateway"](ports) as public:
             request(public, "/health/ready")
-            subprocess.run([sys.executable, "backend/tests/b2b-token-regression.py",
+            subprocess.run([sys.executable, "b2b/tests/b2b-token-regression.py",
                             "--origin", f"http://127.0.0.1:{public}"], check=True)
             body, _ = request(public, "/api/auth/register", {"email": "test@example.org", "code": "1234"})
             auth = {"Authorization": "Bearer " + json.loads(body)["token"]}

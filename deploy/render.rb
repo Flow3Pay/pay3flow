@@ -105,6 +105,10 @@ module Pay3flow
       values = values(environment)
       base = File.read(File.join(__dir__, "backend.yaml.in"))
       values["PAY3FLOW_BACKEND_RESOURCES"] = Backend.resources(YAML.safe_load(substitute(base, values)))
+      job = File.read(File.join(__dir__, "build-service.yaml.in"))
+      values["PAY3FLOW_BUILD_JOBS"] = Backend::ROLES.map do |role|
+        substitute(job, values.merge("PAY3FLOW_SERVICE" => role)).chomp
+      end.join("\n---\n")
       templates = [application_template]
       templates << services_template if services_template && values.fetch("PAY3FLOW_DATABASE_MODE") == "in-cluster"
 
@@ -130,6 +134,7 @@ module Pay3flow
         base = JSON.parse($stdin.read)
         abort "expected pay3flow-backend Deployment" unless base.dig("metadata", "name") == "pay3flow-backend" && base["kind"] == "Deployment"
         container = base.dig("spec", "template", "spec", "containers").find { |entry| entry["name"] == "backend" }
+        abort "expected REGISTRY/backend:TAG" unless options.fetch(:image).match?(%r{/backend:[^/]+$})
         container["image"] = options.fetch(:image)
         container["imagePullPolicy"] = "IfNotPresent"
         Backend.resources(base) + "\n"

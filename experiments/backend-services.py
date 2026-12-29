@@ -36,27 +36,40 @@ def methods(source):
 
 
 def routes():
-    files = ["server/routing/api.rs", "otc/http.rs", "otc/users.rs", "hex.rs"]
+    files = {
+        "swap": ["swap/src/server/routing/api.rs", "swap/src/hex.rs", "shared/runtime/src/http.rs"],
+        "otc": ["otc/src/main.rs", "otc/src/otc/http.rs"],
+        "users": ["users/src/http/mod.rs", "users/src/http/wallet.rs"],
+        "b2b": ["b2b/src/main.rs"],
+    }
     found, previous = [], []
-    for file in files:
-        path = Path("backend/src") / file
-        source = path.read_text().split("#[cfg(test)]")[0]
-        if (base := os.getenv("BASE_REF")) and subprocess.check_output(["git", "ls-tree", base, str(path)]):
-            original = subprocess.check_output(["git", "show", f"{base}:{path}"], text=True)
+    for role, sources in files.items():
+        for file in sources:
+            source = Path(file).read_text().split("#[cfg(test)]")[0]
+            found.extend((path, verb, role) for path, verb in methods(source))
+    if base := os.getenv("BASE_REF"):
+        for file in ("server/routing/api.rs", "otc/http.rs", "hex.rs"):
+            original = subprocess.check_output(["git", "show", f"{base}:backend/src/{file}"], text=True)
             previous.extend(methods(original.split("#[cfg(test)]")[0]))
-        for section in re.split(r"(?=pub(?:\(crate\))? fn )", source):
-            role = "swap"
-            if file == "otc/http.rs":
-                role = "otc"
-            elif file == "otc/users.rs":
-                role = "users"
-            elif match := re.match(r"pub fn (users|otc|b2b)\(", section):
-                role = match[1]
-            found.extend((path, verb, role) for path, verb in methods(section))
     if previous:
         assert sorted(previous) == sorted((path, verb) for path, verb, _ in found)
     assert {role for _, _, role in found} == set(ROLES)
     return found
+
+
+def independent_packages():
+    metadata = json.loads(subprocess.check_output(
+        ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"]))
+    packages = {package["name"]: package for package in metadata["packages"]}
+    services = {"pay3flow-" + role for role in ROLES}
+    for service in services:
+        package = packages[service]
+        assert Path(package["manifest_path"]).parent == Path(service.removeprefix("pay3flow-")).resolve()
+        assert any(t["kind"] == ["bin"] and t["name"] == service for t in package["targets"])
+    # Check library dependencies too, to catch indirect application coupling.
+    for package in packages.values():
+        assert services.isdisjoint(d["name"] for d in package["dependencies"]), package["name"]
+    print("Four Cargo packages with independent executables and no application dependencies")
 
 
 def resources(raw):
@@ -74,7 +87,8 @@ def check_deployments(objects):
         assert service["selector"] == pod["metadata"]["labels"]
         assert service["ports"][0]["port"] == 8080
         container = pod["spec"]["containers"][0]
-        assert container["command"] == ["pay3flow-backend", role]
+        assert "command" not in container and "args" not in container
+        assert f"/{role}:" in container["image"]
         assert container["readinessProbe"]["httpGet"]["path"] == "/health/ready"
         assert bool(pod["spec"].get("initContainers")) == (role != "swap")
         images.add(container["image"])
@@ -82,16 +96,18 @@ def check_deployments(objects):
         databases.add(json.dumps(env["DATABASE_URL"]))
         assert ("TG_BOT_TOKEN" in env) == (role == "users")
         assert ("OTC_TREASURY_KEY_TON" in env) == (role == "otc")
-    assert len(images) == len(databases) == 1
+    assert len(images) == len(ROLES) and len(databases) == 1
 
 
 def deployments(paths):
     compose = [os.environ["COMPOSE"]] if "COMPOSE" in os.environ else ["docker", "compose"]
     services = json.loads(subprocess.check_output(compose + ["config", "--format", "json"]))["services"]
     roles = [services["pay3flow-" + role] for role in ROLES]
-    assert [item["command"] for item in roles] == [["pay3flow-backend", role] for role in ROLES]
-    assert len({item["image"] for item in roles}) == 1
-    assert sum("build" in item for item in roles) == 1
+    for role, service in zip(ROLES, roles):
+        assert service["image"] == f"pay3flow-{role}:local"
+        assert service["build"]["args"]["SERVICE"] == role
+        assert service["build"]["dockerfile"] == "deploy/service.Dockerfile"
+        assert not service.get("command")
     assert len({item["environment"]["DATABASE_URL"] for item in roles}) == 1
     assert all("ports" not in item for item in roles)
     assert services["backend"]["ports"][0]["published"] == "8080"
@@ -101,6 +117,12 @@ def deployments(paths):
                    PATH=os.environ["PATH"])
         objects = resources(subprocess.check_output(["ruby", "deploy/render.rb"], env=env))
         check_deployments(objects)
+        for role in ROLES:
+            job = objects["Job", "pay3flow-build-" + role]["spec"]["template"]["spec"]
+            args = job["containers"][0]["args"]
+            assert "--build-arg=SERVICE=" + role in args
+            assert f"--destination=$(IMAGE_REGISTRY)/{role}:$(IMAGE_TAG)" in args
+            assert "--dockerfile=/workspace/source/deploy/service.Dockerfile" in args
         assert (("StatefulSet", "pay3flow-postgres") in objects) == (mode == "in-cluster")
         service = objects["Service", "pay3flow-backend"]["spec"]
         assert service["ports"][0]["nodePort"] == 30081
@@ -201,6 +223,7 @@ def proxy(paths):
 
 
 if __name__ == "__main__":
+    independent_packages()
     paths = routes()
     deployments(paths)
     proxy(paths)

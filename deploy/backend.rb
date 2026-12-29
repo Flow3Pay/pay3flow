@@ -27,7 +27,8 @@ module Pay3flow
         template.fetch("metadata").fetch("labels").merge!(labels)
         pod = template.fetch("spec")
         container = pod.fetch("containers").find { |entry| entry["name"] == "backend" }
-        container["command"] = ["pay3flow-backend", role]
+        container["image"] = container.fetch("image").sub(%r{/backend:([^/]+)$}) { "/#{role}:#{$1}" }
+        container.delete("command")
         container.delete("args")
         container.fetch("env").select! { |entry| needs?(role, entry.fetch("name")) }
         unless role == "swap"
