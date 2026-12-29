@@ -1,14 +1,12 @@
 use super::{
     booking::{QuoteRequest, RfqRequest},
-    custody::{SetWalletCustodyRequest, WalletCustodyKey},
     error::{invalid, Error, Result},
     operations::IncidentAction,
     p2p::{AcceptOfferRequest, DealPrepareRequest, DealSubmitRequest},
     repo,
     transfers::{PrepareRequest, SubmitRequest},
-    wallet::{ChallengeRequest, LinkRequest, ProofRequest},
 };
-use crate::{OtcState, UsersState};
+use crate::OtcState;
 use axum::{
     extract::{Path, Query, State},
     http::HeaderMap,
@@ -20,25 +18,6 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use uuid::Uuid;
-
-pub fn user_routes() -> Router<UsersState> {
-    Router::new()
-        .route("/api/otc/session", get(session_info).post(link))
-        .route("/api/otc/avatar", post(set_avatar))
-        .route("/api/otc/session/guest", post(guest_session))
-        .route("/api/otc/session/challenge", post(login_challenge))
-        .route("/api/otc/session/proof", post(login_prove))
-        .route("/api/otc/session/revoke", post(revoke))
-        .route("/api/otc/wallet/challenge", post(challenge))
-        .route("/api/otc/wallet/proof", post(prove))
-        .route("/api/otc/wallet/qr", post(wallet_qr))
-        .route("/api/otc/wallet/aml", post(wallet_aml))
-        .route(
-            "/api/otc/wallet/custody",
-            get(wallet_custody).put(set_wallet_custody),
-        )
-        .layer(axum::middleware::from_fn(no_store))
-}
 
 pub fn router() -> Router<OtcState> {
     Router::new()
@@ -106,7 +85,7 @@ pub fn router() -> Router<OtcState> {
         .route("/api/otc/desk/incidents/:key", post(incident))
         .layer(axum::middleware::from_fn(no_store))
 }
-fn bearer(headers: &HeaderMap) -> Result<&str> {
+pub(super) fn bearer(headers: &HeaderMap) -> Result<&str> {
     headers
         .get("authorization")
         .and_then(|v| v.to_str().ok())
@@ -131,114 +110,6 @@ async fn config(State(state): State<OtcState>) -> Json<Value> {
     Json(
         json!({"enabled":cfg.enabled,"available":available,"public_offers_available":state.otc.public_offers_available(),"background_offers":cfg.p2p_enabled,"qr_funding":cfg.temp_wallets && state.otc.p2p_available(),"funding_available":cfg.temp_wallets && state.otc.p2p_available(),"funding_networks":cfg.temp_wallet_networks(),"public_offer_directions":["buy","sell"],"p2p_available":state.otc.p2p_available(),"ethereum_chain_id":cfg.ethereum_chain_id,"usdt_contract":cfg.usdt_contract,"usdc_contract":super::config::USDC,"everscale_multisig_available":state.otc.multisig_available(),"wallet_login_available":state.otc.wallet_login_available(),"wallet_login_chains":wallet_login_chains,"wallet_proof_chains":wallet_login_chains,"wallet_custody_chains":crate::route_execution::otc_wallet_networks(),"wallet_verification_days":super::repo::WALLET_VERIFICATION_DAYS,"escrow":cfg.escrow,"escrow_lifetime_seconds":14400,"escrow_max_ever":"100000","demo":cfg.demo,"desk":cfg.desk_actor,"desk_name":cfg.desk_name,"ever_resource":cfg.ever_resource,"usdt_resource":cfg.usdt_resource,"support_owner":cfg.support_owner,"ever_network":"Everscale","usdt_network":"Ethereum","p2p_ethereum_chain_id":cfg.p2p_chain(),"p2p_usdt_contract":cfg.p2p_usdt(),"p2p_usdc_contract":super::config::USDC,"p2p_usdt_network":"Ethereum","profile":super::protocol::profile(),"fee":{"payer":"desk","rate":"0.0025","floor":"5","currency":"USDT"},"p2p_fee":{"rate":super::p2p_fee::P2P_FEE_RATE,"payer":"stablecoin_sender","currency":"USDT","connection_fee_units":connection_fee_units,"connection_fee":cfg.connection_fee_usdt},"counterparty_risk":if cfg.p2p_enabled{"Fund each order before publication. Matching and settlement run in the background."}else if cfg.escrow.is_some(){"USDT funds a 2-of-3 Safe escrow before native EVER delivery. Expiry permits a USDT refund; it cannot reverse EVER delivery."}else{"Two separate transfers. The payer of each leg is responsible for it; there is no atomic swap or automatic rollback."}}),
     )
-}
-async fn link(
-    State(state): State<UsersState>,
-    Json(request): Json<LinkRequest>,
-) -> Result<Json<Value>> {
-    Ok(Json(state.otc.link(request).await?))
-}
-async fn guest_session(State(state): State<UsersState>) -> Result<Json<Value>> {
-    Ok(Json(state.otc.guest_session().await?))
-}
-async fn session_info(State(state): State<UsersState>, headers: HeaderMap) -> Result<Json<Value>> {
-    Ok(Json(state.otc.session_info(bearer(&headers)?).await?))
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct AvatarRequest {
-    avatar: String,
-}
-async fn set_avatar(
-    State(state): State<UsersState>,
-    headers: HeaderMap,
-    Json(request): Json<AvatarRequest>,
-) -> Result<Json<Value>> {
-    let (_, actor) = state.otc.session(bearer(&headers)?).await?;
-    Ok(Json(state.otc.set_avatar(&actor, &request.avatar).await?))
-}
-async fn login_challenge(
-    State(state): State<UsersState>,
-    Json(request): Json<ChallengeRequest>,
-) -> Result<Json<Value>> {
-    Ok(Json(state.otc.login_challenge(request).await?))
-}
-async fn login_prove(
-    State(state): State<UsersState>,
-    Json(request): Json<ProofRequest>,
-) -> Result<Json<Value>> {
-    Ok(Json(state.otc.login_prove(request).await?))
-}
-async fn revoke(State(state): State<UsersState>, headers: HeaderMap) -> Result<Json<Value>> {
-    let (session, _) = state.otc.order_session(bearer(&headers)?).await?;
-    let client = state.pool.get().await?;
-    repo::login::revoke_session(&client, &session).await?;
-    tracing::debug!("otc.session.revoked");
-    Ok(Json(json!({"revoked":true})))
-}
-async fn challenge(
-    State(state): State<UsersState>,
-    headers: HeaderMap,
-    Json(request): Json<ChallengeRequest>,
-) -> Result<Json<Value>> {
-    let (id, actor) = state.otc.session(bearer(&headers)?).await?;
-    Ok(Json(state.otc.challenge(id, &actor, request).await?))
-}
-async fn prove(
-    State(state): State<UsersState>,
-    headers: HeaderMap,
-    Json(request): Json<ProofRequest>,
-) -> Result<Json<Value>> {
-    let (id, actor) = state.otc.session(bearer(&headers)?).await?;
-    Ok(Json(state.otc.prove(id, &actor, request).await?))
-}
-
-async fn wallet_qr(
-    State(state): State<UsersState>,
-    Json(input): Json<super::qr::Request>,
-) -> Result<Json<Value>> {
-    let cfg = &state.otc.cfg;
-    if !cfg.temp_wallets || !state.otc.p2p_available() {
-        return Err(Error::Disabled);
-    }
-    if let super::qr::Request::Start { network } = &input {
-        if network != "everscale" && !cfg.temp_wallet_networks().contains(network) {
-            return Err(invalid("unsupported payout network"));
-        }
-    }
-    let db = state.otc.pool.get().await?;
-    Ok(Json(super::qr::exchange(&db, input).await?))
-}
-
-// A connection can precede OTC login. This lookup confers no wallet authority.
-async fn wallet_aml(
-    State(state): State<UsersState>,
-    Json(key): Json<WalletCustodyKey>,
-) -> Result<Json<Value>> {
-    let wallet = super::aml::key(&key.network, &key.address)?;
-    let client = state.otc.pool.get().await?;
-    let scores = repo::aml::scores(&client, [wallet.clone()], true).await?;
-    let score = scores.get(&wallet).copied().unwrap_or_default();
-    Ok(Json(
-        json!({"network":wallet.0,"address":wallet.1,"aml_score":score}),
-    ))
-}
-
-async fn wallet_custody(
-    State(state): State<UsersState>,
-    headers: HeaderMap,
-    Query(key): Query<WalletCustodyKey>,
-) -> Result<Json<Value>> {
-    let (_, actor) = state.otc.session(bearer(&headers)?).await?;
-    Ok(Json(state.otc.wallet_custody(&actor, key).await?))
-}
-async fn set_wallet_custody(
-    State(state): State<UsersState>,
-    headers: HeaderMap,
-    Json(request): Json<SetWalletCustodyRequest>,
-) -> Result<Json<Value>> {
-    let (_, actor) = state.otc.session(bearer(&headers)?).await?;
-    Ok(Json(state.otc.set_wallet_custody(&actor, request).await?))
 }
 async fn listings(State(state): State<OtcState>) -> Result<Json<Value>> {
     Ok(Json(state.otc.listings().await?))
@@ -965,7 +836,7 @@ async fn metrics(
     ))
 }
 
-async fn no_store(
+pub(super) async fn no_store(
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {

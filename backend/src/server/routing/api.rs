@@ -26,7 +26,7 @@ use crate::server::routing::{
 use crate::services::state::{B2bState, OtcState, UsersState};
 
 pub fn users(state: UsersState) -> Router {
-    crate::otc::http::user_routes()
+    crate::otc::users::router()
         .route("/api/anonymous/register", post(anonymous::register))
         .route("/api/auth/register", post(auth::register))
         .route("/api/auth/login", post(auth::login))

@@ -41,6 +41,7 @@ mod temp_wallet;
 #[cfg(test)]
 mod tests;
 mod transfers;
+pub mod users;
 mod volumes;
 mod wallet;
 pub use wallet::{

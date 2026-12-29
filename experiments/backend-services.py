@@ -26,18 +26,20 @@ ROUTES = re.compile(r'\.route\(\s*"([^"]+)"\s*,\s*(\w+)\(')
 
 
 def routes():
-    files = ["server/routing/api.rs", "otc/http.rs", "hex.rs"]
+    files = ["server/routing/api.rs", "otc/http.rs", "otc/users.rs", "hex.rs"]
     found, previous = [], []
     for file in files:
         path = Path("backend/src") / file
         source = path.read_text().split("#[cfg(test)]")[0]
-        if base := os.getenv("BASE_REF"):
+        if (base := os.getenv("BASE_REF")) and file != "otc/users.rs":
             original = subprocess.check_output(["git", "show", f"{base}:{path}"], text=True)
             previous.extend(ROUTES.findall(original.split("#[cfg(test)]")[0]))
         for section in re.split(r"(?=pub(?:\(crate\))? fn )", source):
             role = "swap"
             if file == "otc/http.rs":
-                role = "users" if "fn user_routes(" in section else "otc"
+                role = "otc"
+            elif file == "otc/users.rs":
+                role = "users"
             elif match := re.match(r"pub fn (users|otc|b2b)\(", section):
                 role = match[1]
             found.extend((path, verb, role) for path, verb in ROUTES.findall(section))
