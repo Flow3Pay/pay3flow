@@ -161,10 +161,9 @@ Its Fish/Ruby deployment commands are superseded by the Nix commands above.
 
 # k3s deployment
 
-The flake renders Kubernetes resources for the services that exist in this
-checkout: the Rust backend and SvelteKit frontend, plus optional in-cluster
-PostgreSQL and Redis. The upstream README mentions `fmatch`, but that service
-is not present in the current source tree, so it is not deployed here.
+The Ruby renderer includes SWAP, users, OTC, B2B, the API gateway, the
+SvelteKit frontend and optional in-cluster PostgreSQL and Redis. The local
+Compose integration with `fmatch` is outside this deployment.
 
 ## Prerequisites
 
@@ -383,13 +382,13 @@ Application Pods always pull the requested image tag, so rebuilding a reused
 development tag cannot leave an older backend running:
 
 ```sh
-nix run .#deploy-k8s
+ruby deploy/deploy.rb
 ```
 
 For inspection without applying anything:
 
 ```sh
-nix run .#render-manifests > /tmp/pay3flow.yaml
+ruby deploy/render.rb > /tmp/pay3flow.yaml
 kubectl apply --dry-run=client -f /tmp/pay3flow.yaml
 ```
 
@@ -408,7 +407,7 @@ variables before rendering:
 export PAY3FLOW_DATABASE_MODE=external
 export PAY3FLOW_DATABASE_URL='postgres://user:password@db.example.com:5432/pay3flow?sslmode=require'
 export PAY3FLOW_REDIS_URL='rediss://:password@redis.example.com:6379'
-nix run .#deploy-k8s
+ruby deploy/deploy.rb
 ```
 
 In external mode the application manifest does not include PostgreSQL or Redis

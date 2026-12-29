@@ -3,12 +3,12 @@
 Pay3Flow is currently an experimental MVP. The Compose setup is intended for
 development and demonstrations, not as a production deployment blueprint.
 
-For production k3s, use `nix run .#deploy` and
-[`deploy/README.md`](../deploy/README.md). This builds the backend and
-frontend on the production host, imports their images into k3s, rolls out both
-Deployments, and checks the public endpoints. The separate
-`nix run .#deploy-k8s` path builds with in-cluster Kaniko Jobs and supports
-either persistent in-cluster PostgreSQL and Redis or externally managed URLs.
+For an existing k3s cluster, first follow the
+[cutover and rollback procedure](../deploy/README.md#first-rollout-on-an-existing-cluster)
+to put the gateway behind the existing API Service. Subsequent releases use
+`nix run .#deploy` to build and roll out SWAP, users, OTC, B2B and the frontend.
+The separate `ruby deploy/deploy.rb` path builds with in-cluster Kaniko Jobs
+and supports persistent in-cluster PostgreSQL and Redis or external databases.
 
 ## Current production build and runtime
 

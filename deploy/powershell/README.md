@@ -14,7 +14,7 @@ From the repository root:
 ```
 
 Follow the [first rollout procedure](../README.md) once for older clusters.
-The script archives the current committed `HEAD`, builds both images
+The script archives the current committed `HEAD`, builds five images
 on the host, snapshots the running deployments, rolls out SWAP, users, OTC, B2B and then
 frontend, verifies readiness + fiat benchmarks + the public home page, and
 restores the previous deployments automatically if anything fails.
@@ -68,8 +68,8 @@ Identical to `deploy/release.nix`:
 
 1. `git archive <revision>` is streamed over SSH into
    `/root/pay3flow-releases/<revision>` (credential-free source only).
-2. `nerdctl` builds `localhost/pay3flow/backend:<tag>` and
-   `localhost/pay3flow/frontend:<tag>` in the k3s containerd namespace.
+2. `nerdctl` builds `localhost/pay3flow/<service>:<tag>` for `swap`, `users`,
+   `otc`, `b2b` and `frontend` in the k3s containerd namespace.
 3. Current deployments + ConfigMap are saved to
    `/var/lib/pay3flow/backups/<tag>/` (an existing snapshot is never
    overwritten).
