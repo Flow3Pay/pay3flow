@@ -23,7 +23,13 @@ async fn main() -> anyhow::Result<()> {
         .with_env_filter(EnvFilter::new(&cfg.log_filter))
         .init();
 
-    let pool = db::build_pool(&cfg.database_url).await?;
+    // Leave room for a rolling replacement on a shared 100-connection database.
+    let pool = match service {
+        Service::All => db::build_pool(&cfg.database_url).await?,
+        Service::Swap => db::build_pool_with_size(&cfg.database_url, 24).await?,
+        Service::Otc => db::build_pool_with_size(&cfg.database_url, 20).await?,
+        Service::Users | Service::B2b => db::build_pool_with_size(&cfg.database_url, 12).await?,
+    };
     if service.runs(Service::Swap) {
         db::apply_schema(&pool).await?;
     }

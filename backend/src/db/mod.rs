@@ -30,6 +30,10 @@ const POOL_TIMEOUTS: Timeouts = Timeouts {
 const KEEPALIVE_IDLE: Duration = Duration::from_secs(30);
 
 pub async fn build_pool(url: &str) -> Result<DbPool> {
+    build_pool_with_size(url, POOL_MAX_SIZE).await
+}
+
+pub async fn build_pool_with_size(url: &str, max_size: usize) -> Result<DbPool> {
     let mut cfg = PoolCfg::new();
     cfg.url = Some(url.to_string());
     cfg.connect_timeout = Some(Duration::from_secs(5));
@@ -37,7 +41,7 @@ pub async fn build_pool(url: &str) -> Result<DbPool> {
     cfg.keepalives_idle = Some(KEEPALIVE_IDLE);
     cfg.manager = Some(manager());
     cfg.pool = Some(PoolConfig {
-        max_size: POOL_MAX_SIZE,
+        max_size,
         timeouts: POOL_TIMEOUTS,
         ..PoolConfig::default()
     });

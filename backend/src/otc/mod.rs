@@ -71,7 +71,7 @@ pub struct Service {
     pub(crate) http: reqwest::Client,
     pub(crate) ton_pace: Arc<chain::ton::TonPacer>,
     pub(crate) near_intents: Option<NearIntentsProvider>,
-    pub(crate) telegram: Option<crate::tg::bot::BotNotifier>,
+    pub(crate) telegram: Option<crate::tg::offers::OfferNotifier>,
     pub(crate) chat_rate: Arc<
         std::sync::Mutex<
             std::collections::HashMap<
@@ -122,7 +122,7 @@ impl Service {
         self.near_intents = Some(provider);
         self
     }
-    pub fn with_telegram(mut self, notifier: Option<crate::tg::bot::BotNotifier>) -> Self {
+    pub fn with_telegram(mut self, notifier: Option<crate::tg::offers::OfferNotifier>) -> Self {
         self.telegram = notifier;
         self
     }

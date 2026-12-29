@@ -425,14 +425,14 @@ impl Service {
                 .to_string();
             tokio::spawn(async move {
                 if let Err(error) = bot
-                    .notify_new_otc_offer(
-                        notify_id,
-                        &notify_seller,
-                        &direction,
-                        &ever_amount,
-                        &stablecoin,
-                        &stablecoin_amount,
-                    )
+                    .notify(crate::tg::offers::Offer {
+                        id: notify_id,
+                        seller: notify_seller,
+                        direction,
+                        ever_amount,
+                        stablecoin,
+                        stablecoin_amount,
+                    })
                     .await
                 {
                     tracing::warn!(%error, "Telegram OTC offer notification failed");
