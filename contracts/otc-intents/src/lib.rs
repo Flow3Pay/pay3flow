@@ -2,8 +2,12 @@
 //! independent observer may attest external chain events. No owner withdrawal,
 //! arbitrary call, key management or upgrade method.
 use near_sdk::{
-    env, json_types::U128, near, require, serde_json::json, store::LookupMap, AccountId, Gas,
-    NearToken, PanicOnDefault, Promise,
+    env,
+    json_types::U128,
+    near, require,
+    serde_json::json,
+    store::{LookupMap, LookupSet},
+    AccountId, Gas, NearToken, PanicOnDefault, Promise,
 };
 
 // NEP-245 IDs, including the bridge representation of each source token.
@@ -138,6 +142,7 @@ pub struct Vault {
     observer: AccountId,
     fee_recipient: AccountId,
     orders: LookupMap<String, Order>,
+    withdrawals: LookupSet<AccountId>,
 }
 
 #[near]
@@ -153,6 +158,7 @@ impl Vault {
             observer,
             fee_recipient,
             orders: LookupMap::new(b"o"),
+            withdrawals: LookupSet::new(b"w"),
         }
     }
 
@@ -210,9 +216,24 @@ impl Vault {
     /// for the immutable mirror payee, or for the original payer on cancellation.
     pub fn dispatch(&mut self, id: String, receiver: AccountId, refund: bool) -> Promise {
         self.authorize();
+        require!(self.withdrawals.insert(receiver.clone()));
         let order = self.orders.get_mut(&id).unwrap();
         let amount = order.send(receiver.clone(), refund);
         Self::transfer(id, receiver, &order.terms.asset, amount)
+    }
+
+    /// A terminal 1Click refund to the vault restores only that withdrawal.
+    /// A stale notification must never reopen a subsequent attempt.
+    pub fn returned(&mut self, id: String, receiver: AccountId, amount: U128) {
+        self.authorize();
+        let order = self.orders.get_mut(&id).unwrap();
+        require!(order.withdrawal.as_ref() == Some(&receiver));
+        order.phase = match order.phase {
+            Phase::Sent if amount == order.terms.budget => Phase::Matched,
+            Phase::RefundSent if amount.0 == order.terms.locked() => Phase::Funded,
+            _ => panic!("invalid return"),
+        };
+        order.withdrawal = None;
     }
 
     /// Only after 1Click confirms delivery to the destination chain.

@@ -75,12 +75,39 @@ pub async fn run() -> anyhow::Result<()> {
             && config["fee_recipient"] == sponsor.fee,
         "unexpected vault configuration"
     );
+    for endpoint in sponsor.endpoints.iter().take(2) {
+        let rpc = json!({"jsonrpc":"2.0","id":1,"method":"query","params":{
+            "request_type":"view_access_key","finality":"final","account_id":sponsor.account.as_str(),
+            "public_key":sponsor.key.public_key().to_string()}});
+        let result = sponsor.service.near_read(endpoint, rpc).await?;
+        anyhow::ensure!(
+            restricted_key(&result["result"]["permission"], sponsor.vault.as_str()),
+            "observer requires a limited function-call key for the vault"
+        );
+    }
     let routes = Router::new()
         .route("/v1/order", post(handle))
         .with_state(Arc::new(sponsor));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:8097").await?;
     axum::serve(listener, routes).await?;
     Ok(())
+}
+
+fn restricted_key(permission: &Value, vault: &str) -> bool {
+    let methods = [
+        "open",
+        "credit",
+        "pair",
+        "dispatch",
+        "returned",
+        "delivered",
+    ];
+    let key = &permission["FunctionCall"];
+    key["receiver_id"] == vault
+        && key["allowance"].is_string()
+        && key["method_names"].as_array().is_some_and(|names| {
+            names.len() == methods.len() && methods.iter().all(|m| names.iter().any(|n| n == *m))
+        })
 }
 
 async fn handle(
@@ -499,6 +526,26 @@ impl Sponsor {
                     .ok_or(Error::Disabled)?
                     .status(receiver)
                     .await?;
+                if status.raw["status"] == "REFUNDED" {
+                    let response = &status.raw["quoteResponse"];
+                    let request = &response["quoteRequest"];
+                    if response["quote"]["depositAddress"] != receiver
+                        || request["originAsset"] != t["asset"]
+                        || request["depositType"] != "INTENTS"
+                        || request["refundType"] != "INTENTS"
+                        || request["refundTo"] != self.vault.as_str()
+                        || units(&status.raw["swapDetails"], "refundedAmount")? != amount
+                    {
+                        return Err(Error::RouteUnavailable);
+                    }
+                    return self
+                        .call(
+                            "returned",
+                            json!({"id":id,"receiver":receiver,
+                        "amount":amount.to_string()}),
+                        )
+                        .await;
+                }
                 confirm(
                     &status.raw,
                     receiver,
@@ -568,6 +615,17 @@ fn confirm(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn observer_rejects_full_access_wrong_receiver_and_unrestricted_methods() {
+        let mut p = json!({"FunctionCall":{"receiver_id":"vault.near","allowance":"100000",
+            "method_names":["credit","open","pair","dispatch","returned","delivered"]}});
+        assert!(restricted_key(&p, "vault.near"));
+        assert!(!restricted_key(&p, "other.near"));
+        assert!(!restricted_key(&json!("FullAccess"), "vault.near"));
+        p["FunctionCall"]["method_names"] = json!([]);
+        assert!(!restricted_key(&p, "vault.near"));
+    }
+
     #[test]
     fn require_success_for_this_deposit_asset_amount_and_destination() {
         let mut status = json!({"status":"SUCCESS","quoteResponse":{"quote":{"depositAddress":"deposit"},
