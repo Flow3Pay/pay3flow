@@ -27,28 +27,33 @@ The Node test executes both Wasm modules in a simulated host with recorded
 For a local chain test, install the frontend dependencies and put
 [`near-sandbox`](https://github.com/near/near-sandbox-rs) 2.15.3 on PATH
 or set `NEAR_SANDBOX_BIN_PATH` to the executable. Fetch the nearcore test
-token from the same release. The test checks its SHA-256 before deployment.
+token from the same release and the [NEAR Intents contract v0.4.2](https://github.com/near/intents/releases/tag/defuse%2Fv0.4.2).
+The test checks both SHA-256 digests before deployment.
 
 ```sh
 pnpm --dir pay3flow-svelte-frontend install --frozen-lockfile
 ft=$(mktemp)
+defuse=$(mktemp)
 gh api 'repos/near/nearcore/contents/runtime/near-test-contracts/res/fungible_token.wasm?ref=2.15.3' \
   --jq .content | base64 -d > "$ft"
-node experiments/otc-intents-sandbox.mjs "$ft"
-rm "$ft"
+gh api -H 'Accept: application/octet-stream' repos/near/intents/releases/assets/356892441 > "$defuse"
+node experiments/otc-intents-sandbox.mjs "$ft" "$defuse"
+rm "$ft" "$defuse"
 ```
 
 The test starts an isolated loopback node with disposable keys. It removes
-deployment keys, attempts unauthorized calls, checks short and duplicate
-transfers and refunds an unmatched order. It disables `ft_transfer` on the
+deployment keys and attempts unauthorized calls. It deposits test tokens
+in Intents and calls `ft_withdraw` with the order UUID. It verifies the
+Intents balance after short and duplicate transfers and refunds an unmatched
+order to the original payer. It disables `ft_transfer` on the
 test token to verify rollback, restores the token and checks the payout,
 fee and costs after retry. For the Solana route it verifies the signed
 quote and pays the solver deposit address on the local chain. Once the
 recorded quote expires it checks rejection instead. To exercise a new
-reservation, pass a fresh signed response to the same request as a second
+reservation, pass a fresh signed response to the same request as a third
 file argument. The simulated host above always replays the recorded success
-path. The sandbox simulates the Intents sender, EVER receipt and external
-delivery. It sends no mainnet transactions.
+path. The sandbox simulates the solver initiating the withdrawal, the EVER
+receipt and external delivery. It sends no mainnet transactions.
 
 Use a throwaway PostgreSQL database for the worker tests.
 

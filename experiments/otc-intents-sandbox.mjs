@@ -19,8 +19,10 @@ const { baseDecode } = fromNear('@near-js/utils')
 const action = near.actionCreators
 const binary = process.env.NEAR_SANDBOX_BIN_PATH || 'near-sandbox'
 const ft = readFileSync(process.argv[2])
+const defuse = readFileSync(process.argv[3])
 const hash = bytes => createHash('sha256').update(bytes).digest()
 assert.equal(hash(ft).toString('hex'), 'b10ed11ac6d60698c6809ef7e96b578f2e5768354fe4b15d044843c2b6ab8a04')
+assert.equal(hash(defuse).toString('hex'), 'f67f9559b3b512c52dfa11723a28b9119bcf773ac01780370d6409e5f1fb20e5')
 const direct = 'example.near', swap = 'swap.near', token = 'usdt.tether-token.near'
 const wasm = mode => readFileSync('contracts/otc-intents/target/otc-' + mode + '.wasm')
 const home = mkdtempSync(join(tmpdir(), 'otc-near-'))
@@ -100,6 +102,9 @@ const call = (method, args, deposit = 0n, gas = 160n) =>
 const command = (op, id, data = {}) =>
   send(direct, direct, [call('command', { op, id, ...data })], commandKey)
 const balance = account_id => view(token, 'ft_balance_of', { account_id })
+const intentsBalance = () => view('intents.near', 'mt_balance_of', {
+  account_id: 'near', token_id: 'nep141:' + token
+})
 
 // Keep storage_deposit working, but make the second action in the same
 // receipt fail. Only the test token is upgraded, preserving its state.
@@ -127,15 +132,25 @@ async function deploy() {
     await send(parent, account, [action.createAccount(), action.transfer(funding * 10n ** 24n),
       action.addKey(owner.getPublicKey(), action.fullAccessKey())])
   }
+  const supply = '100000000'
   await send(token, token, [action.deployContract(ft),
-    call('new_default_meta', { owner_id: 'intents.near', total_supply: '100000000' })])
+    call('new_default_meta', { owner_id: 'near', total_supply: supply })])
+  await send('intents.near', 'intents.near', [action.deployContract(defuse),
+    call('new', { config: { wnear_id: 'wrap.near', fees: { fee: 0, fee_collector: 'near' } } }),
+    action.deleteKey(owner.getPublicKey())])
   await send(swap, swap, [action.deployContract(wasm('swap')), call('new', { escrow: direct }),
     action.deleteKey(owner.getPublicKey())])
   await send(direct, direct, [action.deployContract(wasm('direct')), call('new', {
     swap, fee_recipient: 'fees.near', costs_recipient: 'costs.near', execution: '1000'
   }), action.addKey(commandKey.getPublicKey(), action.functionCallAccessKey(direct, ['command'])),
     action.deleteKey(owner.getPublicKey())])
-  await send('near', token, [call('storage_deposit', { account_id: direct, registration_only: true }, 10n ** 22n)])
+  for (const account_id of [direct, 'intents.near']) {
+    await send('near', token, [call('storage_deposit', { account_id, registration_only: true }, 10n ** 22n)])
+  }
+  assert.deepEqual(await send('near', token, [call('ft_transfer_call', {
+    receiver_id: 'intents.near', amount: supply, msg: ''
+  }, 1n)]), [])
+  assert.equal(await intentsBalance(), supply)
   const keys = async account_id => (await rpc('query', {
     request_type: 'view_access_key_list', finality: 'optimistic', account_id
   })).keys
@@ -162,21 +177,23 @@ async function settle({ signedQuote, refund = false } = {}) {
   const phase = async () => (await view(direct, 'order', { id })).phase
   const terms = { ...amount, payer, ever_payee: buyer, network: 'near', symbol: 'USDT',
     budget, deposit: 'buy' + n }
-  const transfer = amount => call('ft_transfer_call', { receiver_id: direct, amount, msg: order }, 1n)
-  const before = await balance('intents.near')
-  const short = await send('intents.near', token, [transfer((BigInt(gross) - 1n).toString())])
+  const withdraw = amount => send('near', 'intents.near', [
+    call('ft_withdraw', { token, receiver_id: direct, amount, msg: order }, 1n)
+  ])
+  const before = await intentsBalance()
+  const short = await withdraw((BigInt(gross) - 1n).toString())
   assert.match(JSON.stringify(short), /FunctionCallError/)
   assert.equal(await view(direct, 'credited', { id }), false)
-  assert.equal(await balance('intents.near'), before)
-  const deposit = transfer(gross)
-  assert.deepEqual(await send('intents.near', token, [deposit]), [])
+  assert.equal(await intentsBalance(), before)
+  assert.deepEqual(await withdraw(gross), [])
   assert.equal(await balance(direct), gross)
   assert.equal(await view(direct, 'credited', { id }), true)
-  const remaining = await balance('intents.near')
-  const rejected = await send('intents.near', token, [deposit])
+  const remaining = await intentsBalance()
+  assert.equal(BigInt(before) - BigInt(remaining), BigInt(gross))
+  const rejected = await withdraw(gross)
   // A release Wasm panic may appear only as an unreachable instruction.
   assert.match(JSON.stringify(rejected), /FunctionCallError/)
-  assert.equal(await balance('intents.near'), remaining)
+  assert.equal(await intentsBalance(), remaining)
   assert.equal(await balance(direct), gross)
   await assert.rejects(send(direct, token, [call('ft_transfer', {
     receiver_id: 'intents.near', amount: gross
@@ -257,7 +274,7 @@ try {
   await deploy()
   await settle()
   await settle({ refund: true })
-  const signedQuote = JSON.parse(readFileSync(process.argv[3] ?? 'experiments/fixtures/signed-sol.json'))
+  const signedQuote = JSON.parse(readFileSync(process.argv[4] ?? 'experiments/fixtures/signed-sol.json'))
   await settle({ signedQuote })
 } finally {
   if (node && node.exitCode === null && !node.signalCode) {
