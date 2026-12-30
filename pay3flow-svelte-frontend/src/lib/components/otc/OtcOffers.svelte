@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { destinationKey } from "$lib/otc/destination-key";
   import { networkLabel } from "$lib/otc/network";
   import { onMount } from "svelte";
   import { locale } from "$lib/i18n";
@@ -299,8 +300,11 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
     const owner = session;
     try {
       if (background || mirrorId) {
+        const pendingAddress = qr && !(body.direction === "buy" ? qr.ever_address : body.usdt_address);
+        const destination_key = pendingAddress ? await destinationKey(publicationKey) : undefined;
         const order = await request<OfferFunding>("/offers/funding", owner.token,
-          { offer: body, qr, target_id: mirrorId || null }, publicationKey);
+          { offer: body, qr, destination_key, target_id: mirrorId || null }, publicationKey);
+        if (destination_key) localStorage.setItem(`pay3flow.otc.destination.${order.id}`, publicationKey);
         if (!mounted || session?.token !== owner.token) return;
         const pending = `pay3flow.otc.sending.${order.id}`;
         const reference = `pay3flow.otc.reference.${order.attempt.id}`;

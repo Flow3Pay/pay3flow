@@ -1465,8 +1465,11 @@ for (const buy of [false, true]) {
     expect(calls.some(call => call.path.endsWith("/address"))).toBe(false);
     await dialog.getByRole("button", { name: "Confirm address" }).click();
     await expect(dialog).toHaveCount(0);
-    expect(calls.find(call => call.path.endsWith("/address"))?.body).toEqual(
-      buy ? { network: "everscale", address: ever } : { network: "ethereum", address: eth });
+    const { signature, ...destination } = calls.find(call => call.path.endsWith("/address"))!.body;
+    expect(destination).toEqual(buy ? { network: "everscale", address: ever } : { network: "ethereum", address: eth });
+    const key = await crypto.subtle.importKey("raw", Buffer.from(offer.destination_key, "base64"), "Ed25519", false, ["verify"]);
+    const message = new TextEncoder().encode(`pay3flow/otc/v3\n${funding.order.id}\n${full}\n${destination.address}`);
+    expect(await crypto.subtle.verify("Ed25519", key, Buffer.from(signature, "base64"), message)).toBe(true);
     expect(calls.filter(call => call.path === "/offers/funding")).toHaveLength(1);
     expect(calls.some(call => call.path.endsWith("/reference"))).toBe(false);
   });

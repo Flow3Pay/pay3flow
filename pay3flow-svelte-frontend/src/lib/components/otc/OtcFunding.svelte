@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { authorizeDestination } from "$lib/otc/destination-key";
   import { onMount } from "svelte";
   import AddressQr from "../AddressQr.svelte";
   import QrAddressInput from "../QrAddressInput.svelte";
@@ -47,7 +48,12 @@
     catch { error = say("Copy the full address manually.", "Скопируйте полный адрес вручную.") + " " + value; }
   }
   async function bindAddress(network: string, value: string) {
-    order = await request<OfferFunding>(`/offers/funding/${id}/address`, session.token, { network, address: value.trim() });
+    if (!instructions) throw new Error("Missing deposit instructions");
+    const { leg } = instructions;
+    const address = value.trim();
+    const canonical = network === "solana" ? address : address.toLowerCase();
+    const signature = network === leg.chain ? undefined : await authorizeDestination(id, leg.recipient, canonical);
+    order = await request<OfferFunding>(`/offers/funding/${id}/address`, session.token, { network, address, signature });
   }
   async function proceed() {
     if (busy || !order || !instructions) return;
