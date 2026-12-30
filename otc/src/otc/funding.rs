@@ -1,13 +1,12 @@
 //! Prefunded public offers. The wallet handoff is private until finality.
 //! Matching and assigning BOTH verified legs to the worker is one transaction.
 use super::{
-    amount,
     error::{invalid, Error, Result},
     model::Evidence,
     public_offers::PublicOfferDraft,
     repo::{self, funding::Funding},
     temp_wallet::{self, Chain, WalletMaterial},
-    vault::{field, Command},
+    vault::field,
     Service,
 };
 use chrono::Utc;
@@ -114,7 +113,8 @@ impl Service {
         };
         let mut terms = self.offer_terms(&input.offer, qr.is_some()).await?;
         terms["background"] = json!(true);
-        terms["vault_contract"] = json!(self.cfg.intents_vault);
+        terms["vault_direct"] = json!(self.cfg.intents_vault);
+        terms["vault_swap_contract"] = json!(self.cfg.intents_swap_vault);
         let network = terms["stablecoin_network"]
             .as_str()
             .ok_or_else(|| invalid("missing network"))?
@@ -175,78 +175,27 @@ impl Service {
             // An executable withdrawal budget is specific to this seller.
             funding.target = Some(candidate.as_ref().ok_or(Error::RouteUnavailable)?.id);
         }
-        let target = if funding.target.is_some() {
-            Some(
-                field(
-                    &candidate.as_ref().ok_or(Error::RouteUnavailable)?.route,
-                    "vault_order",
-                )?
-                .to_owned(),
-            )
-        } else {
-            None
-        };
-        let (kind, wallet_id, wallets) = if buy {
-            ("payment", None, json!([]))
-        } else {
-            let (id, wallet) = self.reserve_input(&tx).await?;
-            ("payout", Some(id), json!([wallet]))
-        };
         let terms = &mut funding.terms;
-        let stable = field(terms, "usdt_address")?;
-        let (payer, payee) = if buy {
-            (stable, funding.ever.as_str())
+        let (kind, wallet_id, wallets, order, budget, output) = if buy {
+            let (id, budget, output) = self
+                .vault_deposit(terms, candidate.as_ref().map(|c| &c.terms), cross)
+                .await?;
+            ("payment", None, json!([]), id, budget, output)
         } else {
-            (funding.ever.as_str(), stable)
+            self.verify_vault(false).await?;
+            let (id, wallet) = self.reserve_input(&tx).await?;
+            let address = field(&wallet, "address")?.to_owned();
+            ("payout", Some(id), json!([wallet]), address, 0, 0)
         };
-        let response = self
-            .vault_command(Command::Open {
-                buy,
-                network: network.clone(),
-                asset: field(terms, "stablecoin_asset_id")?.into(),
-                symbol: field(terms, "stablecoin")?.into(),
-                net: field(terms, "usdt_units")?.into(),
-                ever: field(terms, "ever_units")?.into(),
-                supplement: field(&terms["fee_policy"], "connection_fee_units")?.into(),
-                payer: payer.into(),
-                payee: payee.into(),
-                target: target.clone(),
-                ever_wallet: wallets[0]["address"].as_str().map(str::to_owned),
-            })
-            .await?;
-        let order = field(&response, "id")?;
-        let booked = &response["order"]["terms"];
-        if response["order"]["phase"] != "Open"
-            || booked["buy"] != buy
-            || booked["network"] != network
-            || booked["asset"] != terms["stablecoin_asset_id"]
-            || booked["symbol"] != terms["stablecoin"]
-            || booked["token"] != terms["stablecoin_contract"]
-            || booked["payer"] != payer
-            || booked["payee"] != payee
-            || booked["ever"] != terms["ever_units"]
-            || booked["net"] != terms["usdt_units"]
-            || booked["supplement"] != terms["fee_policy"]["connection_fee_units"]
-            || booked["target"] != json!(target)
-            || (!buy && wallets[0]["address"] != order)
-            || (buy && order_address(&network, order)? != order)
-        {
-            return Err(invalid("unexpected Intents escrow terms"));
-        }
-        if buy {
-            let gross = amount::integer(field(booked, "gross")?)?;
-            let policy = &mut terms["fee_policy"];
-            let cost = gross
-                .checked_sub(amount::integer(field(policy, "gross_units")?)?)
-                .ok_or(Error::RouteUnavailable)?;
-            policy["route_cost_units"] = json!(cost.to_string());
-            policy["gross_units"] = json!(gross.to_string());
-        }
+        terms["vault_contract"] = json!(self.vault_account(cross)?);
         funding.route = terms.clone();
         let body = &mut funding.route;
         body["vault_order"] = json!(order);
         body["temp_wallets"] = wallets;
         if buy {
+            body["vault_swap"] = json!(cross);
+            body["vault_budget"] = json!(budget.to_string());
+            body["vault_output"] = json!(output.to_string());
             body["usdt_payer"] = terms["usdt_address"].clone();
             body["payer_network"] = json!(network);
             body["payer_asset_id"] = terms["stablecoin_asset_id"].clone();
@@ -259,9 +208,6 @@ impl Service {
             body["ever_payer"] = json!(funding.ever);
         }
         let leg = self.funding_leg(body, kind, external)?;
-        if leg.transfer_amount != booked["gross"] {
-            return Err(invalid("unexpected escrow amount"));
-        }
         let (call, checkpoint) = self.direct_call(body, kind, &leg, &None).await?;
         let attempt = Uuid::new_v4();
         let mut instructions = json!({"leg":leg,"call":call,"checkpoint":checkpoint,"temp_wallet_id":wallet_id,
@@ -369,31 +315,26 @@ impl Service {
         ];
         repo::aml::scores(&tx, wallets.into_iter().flatten(), false).await?;
         if let Some(order) = funding.route.get("vault_order") {
-            if funding.route["vault_contract"]
-                != self.cfg.intents_vault.as_deref().ok_or(Error::Disabled)?
-            {
-                return Err(Error::Disabled);
-            }
-            let payee = if funding.terms["direction"] == "buy" {
-                &funding.ever
-            } else {
-                field(&funding.terms, "usdt_address")?
-            };
-            let response = self
-                .vault_command(Command::Credit {
-                    id: evidence.leg.recipient.clone(),
-                    payer: evidence.leg.sender.clone(),
-                    payee: payee.into(),
-                    reference: reference.unwrap_or(&evidence.identity).into(),
-                })
-                .await?;
-            if response["id"] != *order
-                || response["order"]["phase"] != "Funded"
-                || response["order"]["terms"]["payer"] != evidence.leg.sender
-                || response["order"]["terms"]["payee"] != payee
-            {
+            if *order != evidence.leg.recipient {
                 return Err(Error::RouteUnavailable);
             }
+            let hash = reference.unwrap_or(&evidence.identity);
+            if funding.terms["direction"] == "buy" {
+                self.check_vault_credit(&funding.route, hash).await?;
+                funding.route["vault_terms"] = json!({
+                    "network":funding.terms["stablecoin_network"], "symbol":funding.terms["stablecoin"],
+                    "deposit":hash, "payer":evidence.leg.sender, "ever_payee":funding.ever,
+                    "net":funding.terms["usdt_units"], "ever":funding.terms["ever_units"],
+                    "budget":funding.route["vault_budget"], "mirror":null
+                });
+            } else {
+                funding.route["vault_deposit"] = json!(hash);
+            }
+            tx.execute(
+                "UPDATE otc_offer_funding SET route=$2 WHERE id=$1",
+                &[&id, &funding.route],
+            )
+            .await?;
         }
         funding.lock_pair(&tx).await?;
         repo::p2p::verify_attempt(&tx, &attempt, &serde_json::to_value(evidence)?).await?;
@@ -446,6 +387,12 @@ impl Service {
         body["usdt_payee"] = sell.terms["usdt_address"].clone();
         body["mirror_offer_id"] = json!(buy.id);
         if body.get("vault_order").is_some() {
+            body["vault_terms"]["mirror"] = json!({
+                "wallet":sell.route["vault_order"], "deposit":sell.route["vault_deposit"],
+                "payer":sell.ever, "payee":sell.terms["usdt_address"],
+                "network":sell.terms["stablecoin_network"], "net":sell.terms["usdt_units"],
+                "ever":sell.terms["ever_units"], "output":buy.route["vault_output"]
+            });
             body["vault_seller"] = sell.route["vault_order"].clone();
         }
         for key in [

@@ -112,11 +112,11 @@ pub struct Config {
     pub public_offers_enabled: bool,
     #[serde(default)]
     pub p2p_enabled: bool,
-    /// Public contract and independent sponsor. No signing credentials.
+    /// Public direct and swap contract accounts. No signing credentials.
     #[serde(skip)]
     pub intents_vault: Option<String>,
     #[serde(skip)]
-    pub intents_sponsor: Option<String>,
+    pub intents_swap_vault: Option<String>,
     /// Recovery of pre-vault rows only. Never authorizes new funding.
     #[serde(default)]
     pub temp_wallets: bool,
@@ -228,7 +228,7 @@ impl Default for Config {
             public_offers_enabled: false,
             p2p_enabled: false,
             intents_vault: None,
-            intents_sponsor: None,
+            intents_swap_vault: None,
             temp_wallets: false,
             temp_gas_reserve: default_temp_gas_reserve(),
             temp_gas_low_threshold: default_temp_gas_low_threshold(),
@@ -302,14 +302,17 @@ impl Config {
             Err(error) => return Err(error.into()),
         };
         cfg.intents_vault = std::env::var("OTC_INTENTS_VAULT").ok().and_then(non_empty);
-        cfg.intents_sponsor = std::env::var("OTC_INTENTS_SPONSOR_URL")
+        cfg.intents_swap_vault = std::env::var("OTC_INTENTS_SWAP_VAULT")
             .ok()
             .and_then(non_empty);
-        if let Some(url) = &cfg.intents_sponsor {
-            let url = reqwest::Url::parse(url)?;
-            if url.scheme() != "https" || url.host().is_none() {
-                anyhow::bail!("OTC_INTENTS_SPONSOR_URL requires HTTPS");
-            }
+        for id in [&cfg.intents_vault, &cfg.intents_swap_vault]
+            .into_iter()
+            .flatten()
+        {
+            crate::wallet::proof_wallet("near", id)?;
+        }
+        if cfg.intents_vault.is_some() && cfg.intents_vault == cfg.intents_swap_vault {
+            anyhow::bail!("the direct and swap vaults must be separate accounts");
         }
         // Old images and configuration files enabled custody by default in
         // some installations. Require an explicit, separate recovery process.
@@ -317,7 +320,7 @@ impl Config {
             "OTC_LEGACY_DRAIN",
             &std::env::var("OTC_LEGACY_DRAIN").unwrap_or_default(),
         )?;
-        if cfg.temp_wallets && (cfg.intents_vault.is_some() || cfg.intents_sponsor.is_some()) {
+        if cfg.temp_wallets && (cfg.intents_vault.is_some() || cfg.intents_swap_vault.is_some()) {
             anyhow::bail!("legacy recovery must be isolated from the Intents service");
         }
         cfg.temp_reserve_payout = match std::env::var("OTC_TEMP_RESERVE_PAYOUT") {
@@ -430,7 +433,8 @@ impl Config {
 
     pub fn funding_networks(&self) -> Vec<String> {
         if self.intents_vault.is_none()
-            || self.intents_sponsor.is_none()
+            || self.intents_swap_vault.is_none()
+            || self.p2p_chain_endpoints("near").is_none()
             || !self.fee_recipients.contains_key("near")
             || self.temp_wallets
         {
@@ -736,13 +740,13 @@ mod config_tests {
             cfg.p2p_chain_rpcs.insert(network.into(), readers.clone());
         }
         assert!(cfg.funding_networks().is_empty());
-        cfg.intents_sponsor = Some("https://observer.example/v1/order".into());
+        cfg.intents_swap_vault = Some("swap.near".into());
         assert!(cfg.funding_networks().is_empty());
         cfg.fee_recipients.insert("near".into(), "fees.near".into());
         assert_eq!(cfg.funding_networks(), ["ethereum", "solana", "near"]);
         cfg.disabled_networks.push("eth".into());
         cfg.p2p_chain_rpcs.get_mut("near").unwrap().pop();
-        assert_eq!(cfg.funding_networks(), ["solana"]);
+        assert!(cfg.funding_networks().is_empty());
         cfg.temp_wallets = true;
         assert!(cfg.funding_networks().is_empty());
     }

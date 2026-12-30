@@ -96,13 +96,14 @@ fn key(headers: &HeaderMap) -> Result<&str> {
 async fn config(State(state): State<OtcState>) -> Json<Value> {
     let cfg = &state.otc.cfg;
     let available = state.otc.ready().await.is_ok();
+    let vault = cfg.intents_vault.is_some() && cfg.p2p_enabled;
     let connection_fee_units = cfg
         .connection_fee_units()
-        .map(|units| units.to_string())
+        .map(|units| if vault { "0".into() } else { units.to_string() })
         .unwrap_or_else(|_| "0".into());
     let wallet_login_chains = state.otc.wallet_proof_chains();
     Json(
-        json!({"enabled":cfg.enabled,"available":available,"public_offers_available":state.otc.public_offers_available(),"background_offers":cfg.p2p_enabled,"qr_funding":!cfg.funding_networks().is_empty() && state.otc.p2p_available(),"funding_available":!cfg.funding_networks().is_empty() && state.otc.p2p_available(),"funding_networks":cfg.funding_networks(),"public_offer_directions":["buy","sell"],"p2p_available":state.otc.p2p_available(),"ethereum_chain_id":cfg.ethereum_chain_id,"usdt_contract":cfg.usdt_contract,"usdc_contract":super::config::USDC,"everscale_multisig_available":state.otc.multisig_available(),"wallet_login_available":state.otc.wallet_login_available(),"wallet_login_chains":wallet_login_chains,"wallet_proof_chains":wallet_login_chains,"wallet_custody_chains":crate::route_execution::otc_wallet_networks(),"wallet_verification_days":super::repo::WALLET_VERIFICATION_DAYS,"escrow":cfg.escrow,"escrow_lifetime_seconds":14400,"escrow_max_ever":"100000","demo":cfg.demo,"desk":cfg.desk_actor,"desk_name":cfg.desk_name,"ever_resource":cfg.ever_resource,"usdt_resource":cfg.usdt_resource,"support_owner":cfg.support_owner,"ever_network":"Everscale","usdt_network":"Ethereum","p2p_ethereum_chain_id":cfg.p2p_chain(),"p2p_usdt_contract":cfg.p2p_usdt(),"p2p_usdc_contract":super::config::USDC,"p2p_usdt_network":"Ethereum","profile":super::protocol::profile(),"fee":{"payer":"desk","rate":"0.0025","floor":"5","currency":"USDT"},"p2p_fee":{"rate":super::p2p_fee::P2P_FEE_RATE,"payer":"stablecoin_sender","currency":"USDT","connection_fee_units":connection_fee_units,"connection_fee":cfg.connection_fee_usdt},"counterparty_risk":if cfg.p2p_enabled{"Fund each order before publication. Matching and settlement run in the background."}else if cfg.escrow.is_some(){"USDT funds a 2-of-3 Safe escrow before native EVER delivery. Expiry permits a USDT refund; it cannot reverse EVER delivery."}else{"Two separate transfers. The payer of each leg is responsible for it; there is no atomic swap or automatic rollback."}}),
+        json!({"enabled":cfg.enabled,"available":available,"public_offers_available":state.otc.public_offers_available(),"background_offers":cfg.p2p_enabled,"qr_funding":!cfg.funding_networks().is_empty() && state.otc.p2p_available(),"funding_available":!cfg.funding_networks().is_empty() && state.otc.p2p_available(),"funding_networks":cfg.funding_networks(),"public_offer_directions":["buy","sell"],"p2p_available":state.otc.p2p_available(),"ethereum_chain_id":cfg.ethereum_chain_id,"usdt_contract":cfg.usdt_contract,"usdc_contract":super::config::USDC,"everscale_multisig_available":state.otc.multisig_available(),"wallet_login_available":state.otc.wallet_login_available(),"wallet_login_chains":wallet_login_chains,"wallet_proof_chains":wallet_login_chains,"wallet_custody_chains":crate::route_execution::otc_wallet_networks(),"wallet_verification_days":super::repo::WALLET_VERIFICATION_DAYS,"escrow":cfg.escrow,"escrow_lifetime_seconds":14400,"escrow_max_ever":"100000","demo":cfg.demo,"desk":cfg.desk_actor,"desk_name":cfg.desk_name,"ever_resource":cfg.ever_resource,"usdt_resource":cfg.usdt_resource,"support_owner":cfg.support_owner,"ever_network":"Everscale","usdt_network":"Ethereum","p2p_ethereum_chain_id":cfg.p2p_chain(),"p2p_usdt_contract":cfg.p2p_usdt(),"p2p_usdc_contract":super::config::USDC,"p2p_usdt_network":"Ethereum","profile":super::protocol::profile(),"fee":{"payer":"desk","rate":"0.0025","floor":"5","currency":"USDT"},"p2p_fee":{"rate":super::p2p_fee::P2P_FEE_RATE,"payer":"stablecoin_sender","currency":"USDT","connection_fee_units":connection_fee_units,"connection_fee":if vault {"0"} else {&cfg.connection_fee_usdt}},"counterparty_risk":if cfg.p2p_enabled{"Fund each order before publication. Matching and settlement run in the background."}else if cfg.escrow.is_some(){"USDT funds a 2-of-3 Safe escrow before native EVER delivery. Expiry permits a USDT refund; it cannot reverse EVER delivery."}else{"Two separate transfers. The payer of each leg is responsible for it; there is no atomic swap or automatic rollback."}}),
     )
 }
 async fn listings(State(state): State<OtcState>) -> Result<Json<Value>> {
@@ -265,7 +266,7 @@ async fn p2p_assets(State(state): State<OtcState>) -> Result<Json<Value>> {
             .collect::<serde_json::Map<String, Value>>();
         json!({"enabled":!networks.is_empty(),"supported_networks":networks,
             "readiness":{"enabled":!networks.is_empty(),"networks":ready},
-            "contract":cfg.intents_vault,"note":"NEAR Intents escrow. Each deposit requires an executable quote."})
+            "contract":cfg.intents_vault,"swap_contract":cfg.intents_swap_vault,"note":"NEAR Intents escrow. Each deposit requires an executable quote."})
     } else {
         json!({"enabled":false,"supported_networks":[],"readiness":{"enabled":false}})
     };
@@ -281,7 +282,12 @@ async fn p2p_assets(State(state): State<OtcState>) -> Result<Json<Value>> {
     for token in tokens {
         let symbol = token.symbol.to_ascii_uppercase();
         let network = crate::route_engine::canonical_network_id(&token.blockchain);
-        if vault && (!networks.contains(&network) || token.decimals != Some(6)) {
+        if vault
+            && (!networks.contains(&network)
+                || token.decimals != Some(6)
+                || pay3flow_wallets::intents_asset::token(&network, &symbol)
+                    != Some(token.asset_id.as_str()))
+        {
             continue;
         }
         if !matches!(symbol.as_str(), "USDT" | "USDC")

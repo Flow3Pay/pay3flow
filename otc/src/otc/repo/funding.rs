@@ -154,7 +154,8 @@ impl Funding {
             JOIN otc_p2p_attempts a ON a.funding_id=o.id AND a.state='verified' AND a.trade_id IS NULL
             WHERE o.state='open' AND o.expires_at>clock_timestamp() AND o.actor<>$1 AND o.seller_ever<>$2
               AND ($3::uuid IS NULL OR o.id=$3)
-              AND (o.body->>'vault_contract') IS NOT DISTINCT FROM ($4::jsonb->>'vault_contract')
+              AND (o.body->>'vault_direct') IS NOT DISTINCT FROM ($4::jsonb->>'vault_direct')
+              AND (o.body->>'vault_swap_contract') IS NOT DISTINCT FROM ($4::jsonb->>'vault_swap_contract')
               AND o.body->>'direction'<>$4::jsonb->>'direction'
               AND o.body->>'ever_units'=$4::jsonb->>'ever_units'
               AND o.body->>'usdt_units'=$4::jsonb->>'usdt_units'

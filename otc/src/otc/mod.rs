@@ -38,7 +38,7 @@ mod temp_wallet;
 mod tests;
 mod transfers;
 mod vault;
-pub use vault::sponsor::run as run_intents_sponsor;
+pub use vault::verify_intents;
 mod volumes;
 pub use wallet::{
     address as wallet_address, origin_host as wallet_origin_host, proof_wallet,
@@ -51,7 +51,7 @@ use error::Result;
 use std::sync::Arc;
 
 /// Durable OTC application service. New funded orders retain local EVER
-/// keys only. Stablecoin custody and observer trust are described in
+/// keys only. Stablecoin custody and device approvals are described in
 /// `docs/otc-intents.md`.
 #[derive(Clone)]
 pub struct Service {

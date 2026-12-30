@@ -1594,7 +1594,7 @@ async fn p2p_fixture() -> (Service, tokio::task::JoinHandle<()>, String, String)
     cfg.everwallet_code_hashes = vec![super::everwallet::CODE_HASH.to_string()];
     cfg.fee_recipients
         .insert("ethereum".into(), format!("0x{}", "f".repeat(40)));
-    let app = vault::routes().route(
+    let app = vault::routes(pool.clone()).route(
         "/",
         axum::routing::post(|axum::Json(body): axum::Json<Value>| async move {
             axum::Json(json!({
@@ -3866,7 +3866,7 @@ fn deposit_proof(order: &Value) -> (Uuid, Uuid, Evidence) {
         serde_json::from_value(order["id"].clone()).unwrap(),
         Evidence {
             chain: leg.chain.clone(),
-            identity: Uuid::new_v4().to_string(),
+            identity: leg.recipient.replace(':', ""),
             leg,
             included_at: Utc::now(),
             canonical: true,

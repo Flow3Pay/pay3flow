@@ -1,13 +1,23 @@
-//! In-memory sponsor boundary for the PostgreSQL order and worker tests.
+//! 1Click and finalized, read-only NEAR RPC fixtures.
 use super::{deposit, funding_request, p2p_fixture, Arc, Service, Uuid};
-use axum::{extract::State, routing::post, Json, Router};
+use axum::{
+    extract::{Query, State},
+    routing::{get, post},
+    Json, Router,
+};
+use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Mutex};
 
 pub(super) fn enable(service: &mut Service) {
     let cfg = Arc::make_mut(&mut service.cfg);
     cfg.intents_vault = Some("escrow.near".into());
-    cfg.intents_sponsor = Some(format!("{}/vault", cfg.relay_origin));
+    cfg.intents_swap_vault = Some("swap.near".into());
+    let base = &cfg.relay_origin;
+    cfg.p2p_chain_rpcs.insert(
+        "near".into(),
+        vec![format!("{base}/rpc/a"), format!("{base}/rpc/b")],
+    );
     cfg.fee_recipients.insert("near".into(), "fees.near".into());
 }
 
@@ -15,73 +25,144 @@ const SOL: &str = "nep141:sol-c800a4bd850783ccb82c2b2c7e84175443606352.omft.near
 const MINT: &str = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB";
 const NEAR: &str = "nep141:usdt.tether-token.near";
 
-type Orders = Arc<Mutex<HashMap<String, Value>>>;
-
-pub(super) fn routes() -> Router {
-    Router::new()
-        .route("/vault", post(command))
-        .with_state(Orders::default())
+#[derive(Clone)]
+struct Fixture {
+    pool: crate::db::DbPool,
+    polls: Arc<Mutex<HashMap<String, usize>>>,
 }
 
-async fn command(State(orders): State<Orders>, Json(mut body): Json<Value>) -> Json<Value> {
-    let mut orders = orders.lock().unwrap();
-    let action = body["action"].as_str().unwrap().to_owned();
-    let id = if action == "open" {
-        let mut id = body["ever_wallet"]
-            .as_str()
-            .map(str::to_owned)
-            .unwrap_or_else(|| format!("0x00000000{}", Uuid::new_v4().simple()));
-        let units = |key: &str| body[key].as_str().unwrap().parse::<u128>().unwrap();
-        let (token, cost) = match body["network"].as_str().unwrap() {
-            "solana" => {
-                id = bs58::encode([2; 32]).into_string();
-                (MINT, 116123)
-            }
-            "near" => ("usdt.tether-token.near", 0),
-            _ => (crate::otc::config::USDT, 0),
-        };
-        let gross = if body["buy"] == true {
-            (units("net") * 103).div_ceil(100) + units("supplement") + cost
-        } else {
-            units("ever") + 50_000_000
-        };
-        body["token"] = json!(token);
-        body["gross"] = json!(gross.to_string());
-        orders.insert(id.clone(), json!({"phase":"Open","terms":body}));
-        id
-    } else {
-        let id = body["id"].as_str().unwrap();
-        let order = orders.get_mut(id).unwrap();
-        match action.as_str() {
-            "credit" => {
-                order["terms"]["payer"] = body["payer"].clone();
-                order["terms"]["payee"] = body["payee"].clone();
-                order["phase"] = json!("Funded");
-            }
-            "pair" => {
-                order["mirror"] = body["seller"].clone();
-                order["phase"] = json!("Matched");
-            }
-            "settle" => {
-                order["withdrawal"] = json!("withdraw.near");
-                order["phase"] = match (body["refund"] == true, order["phase"].as_str().unwrap()) {
-                    (true, "Funded") => json!("RefundSent"),
-                    (true, "RefundSent") => json!("Refunded"),
-                    (false, "Matched") if body["reference"].is_string() => json!("Sent"),
-                    (false, "Sent") => json!("Settled"),
-                    _ => panic!("out of order or repeated settlement"),
-                };
-            }
-            _ => unreachable!(),
+pub(super) fn routes(pool: crate::db::DbPool) -> Router {
+    Router::new()
+        .route("/v0/quote", post(quote))
+        .route("/v0/status", get(status))
+        .route("/rpc/:reader", post(read))
+        .with_state(Fixture {
+            pool,
+            polls: Default::default(),
+        })
+}
+
+async fn quote(Json(request): Json<Value>) -> Json<Value> {
+    let mut amount = request["amount"].as_str().unwrap().parse::<u128>().unwrap();
+    let mut quote = json!({"amountOut":request["amount"]});
+    if request["dry"] == true {
+        assert_eq!(request["depositType"], "INTENTS");
+        if request["originAsset"] == SOL && request["destinationAsset"] == NEAR {
+            amount += 116123;
         }
-        id.into()
+    } else {
+        assert_eq!(request["depositType"], "ORIGIN_CHAIN");
+        assert_eq!(request["recipientType"], "INTENTS");
+        assert_eq!(request["originAsset"], request["destinationAsset"]);
+        assert!(matches!(
+            request["recipient"].as_str(),
+            Some("swap.near" | "escrow.near")
+        ));
+        quote["depositAddress"] = json!(match request["originAsset"].as_str().unwrap() {
+            SOL => bs58::encode([2; 32]).into_string(),
+            NEAR => format!("{}.near", Uuid::new_v4().simple()),
+            _ => format!("0x00000000{}", Uuid::new_v4().simple()),
+        });
+    }
+    quote["amountIn"] = json!(amount.to_string());
+    Json(json!({"quoteRequest":request,"quote":quote}))
+}
+
+async fn status(
+    State(f): State<Fixture>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Json<Value> {
+    let id = &query["depositAddress"];
+    let db = f.pool.get().await.unwrap();
+    let body: Value = db
+        .query_one(
+            "SELECT route FROM otc_offer_funding WHERE route->>'vault_order'=$1",
+            &[id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let asset = &body["payer_asset_id"];
+    let gross = &body["fee_policy"]["gross_units"];
+    Json(
+        json!({"status":"SUCCESS","quoteResponse":{"quote":{"depositAddress":id},
+        "quoteRequest":{"originAsset":asset,"destinationAsset":asset,"depositType":"ORIGIN_CHAIN",
+        "recipientType":"INTENTS","recipient":body["vault_contract"]}},
+        "swapDetails":{"amountIn":gross,"amountOut":gross,"originChainTxHashes":[
+            {"hash":id},{"hash":format!("0x{}","a".repeat(64))},{"hash":format!("0x{}","9".repeat(64))}
+        ]}}),
+    )
+}
+
+async fn read(State(f): State<Fixture>, Json(req): Json<Value>) -> Json<Value> {
+    assert_eq!(req["method"], "query");
+    let params = &req["params"];
+    assert_eq!(params["request_type"], "call_function");
+    assert_eq!(params["finality"], "final");
+    let args: Value = serde_json::from_slice(
+        &STANDARD
+            .decode(params["args_base64"].as_str().unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    let view = match params["method_name"].as_str().unwrap() {
+        "config" => {
+            json!({"version":2,"swap":params["account_id"]=="swap.near","fee_recipient":"fees.near"})
+        }
+        "order" => {
+            let id = args["id"].as_str().unwrap();
+            let db = f.pool.get().await.unwrap();
+            let row = db
+                .query_one(
+                    "SELECT t.body,s.ever_state,s.ever_reference FROM otc_p2p_trades t
+                JOIN otc_temp_settlements s ON s.trade_id=t.id WHERE t.body->>'vault_order'=$1",
+                    &[&id],
+                )
+                .await
+                .unwrap();
+            let body: Value = row.get(0);
+            assert_eq!(params["account_id"], body["vault_contract"]);
+            let paid = row.get::<_, Option<String>>(1).as_deref() == Some("paid");
+            let refund = body["offer_refund"] == "usd";
+            let mut polls = f.polls.lock().unwrap();
+            let count = polls.entry(id.to_owned()).or_default();
+            let phase = if let Some(phase) = body["fixture_phase"].as_str() {
+                phase
+            } else if paid || refund {
+                *count += 1;
+                match (paid, *count > 2) {
+                    (true, true) => "Settled",
+                    (true, false) => "Bridging",
+                    (false, true) => "Refunded",
+                    (false, false) => "Returning",
+                }
+            } else {
+                "Matched"
+            };
+            let mut terms = body["vault_terms"].clone();
+            if body["fixture_tamper"] == true {
+                terms["mirror"]["payee"] = json!("server.near");
+            }
+            json!({"terms":terms,"phase":phase,"ever_reference":row.get::<_,Option<String>>(2)})
+        }
+        _ => unreachable!(),
     };
-    Json(json!({"id":id,"order":orders[&id],"contract":"escrow.near","fee_recipient":"fees.near"}))
+    Json(json!({"result":{"result":serde_json::to_vec(&view).unwrap()}}))
 }
 
 #[tokio::test]
 #[ignore = "requires OTC_TEST_DATABASE_URL"]
 async fn solana_bid_pays_the_route_cost_for_a_selected_near_ask() {
+    cross_network(false).await;
+}
+
+#[tokio::test]
+#[ignore = "requires OTC_TEST_DATABASE_URL"]
+async fn cancelled_unfilled_swap_returns_ever_without_collecting_a_fee() {
+    cross_network(true).await;
+}
+
+async fn cross_network(cancel: bool) {
     use crate::otc::repo::temp_wallets as wallets;
     let (mut service, task, owner, taker) = p2p_fixture().await;
     enable(&mut service);
@@ -96,10 +177,8 @@ async fn solana_bid_pays_the_route_cost_for_a_selected_near_ask() {
     });
     provider.set_supported_tokens(tokens);
     let cfg = Arc::make_mut(&mut service.cfg);
-    for network in ["near", "solana"] {
-        cfg.p2p_chain_rpcs
-            .insert(network.into(), cfg.ethereum_rpc.clone());
-    }
+    cfg.p2p_chain_rpcs
+        .insert("solana".into(), cfg.ethereum_rpc.clone());
     let mut ask = funding_request(false, None);
     ask.offer.stablecoin_network = "near".into();
     ask.offer.stablecoin_asset_id = Some(NEAR.into());
@@ -121,10 +200,49 @@ async fn solana_bid_pays_the_route_cost_for_a_selected_near_ask() {
         "5266123"
     );
     assert!(mirror["attempt"]["instructions"]["temp_wallet_id"].is_null());
+    assert_eq!(mirror["terms"]["vault_contract"], "swap.near");
+    let (attempt, id, proof) = super::deposit_proof(&mirror);
+    assert!(service
+        .credit_funding(attempt, id, &proof, Some("unrelated"))
+        .await
+        .is_err());
     deposit(&service, &mirror).await;
     let client = service.pool.get().await.unwrap();
     assert!(wallets::due_ever_payouts(&client).await.unwrap().is_empty());
-    service.vault_tick().await.unwrap();
+    if cancel {
+        client
+            .execute(
+                "UPDATE otc_p2p_trades SET body=body || $1::jsonb",
+                &[&json!({"fixture_phase":"Refunded"})],
+            )
+            .await
+            .unwrap();
+        service.vault_tick().await.unwrap();
+        let payouts = wallets::due_ever_payouts(&client).await.unwrap();
+        assert_eq!(payouts.len(), 1);
+        assert_eq!(payouts[0].body["offer_refund"], "ever");
+        assert_eq!(payouts[0].body["ever_payee"], payouts[0].body["ever_payer"]);
+        assert!(client
+            .query("SELECT id FROM otc_p2p_fees", &[])
+            .await
+            .unwrap()
+            .is_empty());
+        drop(client);
+        super::cleanup(service, task).await;
+        return;
+    }
+    for flag in [
+        json!({"fixture_tamper":true}),
+        json!({"fixture_phase":"AwaitingFill","fixture_tamper":false}),
+        json!({"fixture_phase":"Matched"}),
+    ] {
+        client
+            .execute("UPDATE otc_p2p_trades SET body=body || $1::jsonb", &[&flag])
+            .await
+            .unwrap();
+        assert!(wallets::due_ever_payouts(&client).await.unwrap().is_empty());
+        service.vault_tick().await.unwrap();
+    }
     let payouts = wallets::due_ever_payouts(&client).await.unwrap();
     assert_eq!(payouts.len(), 1);
     let matched = &payouts[0].body;

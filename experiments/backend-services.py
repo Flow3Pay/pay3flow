@@ -114,7 +114,7 @@ def check_deployments(objects):
         assert not any(name.startswith("OTC_TREASURY_KEY_") for name in env)
         assert "OTC_OBSERVER_FUNCTION_KEY" not in env
         assert "OTC_LEGACY_DRAIN" not in env
-        for key in ("OTC_INTENTS_VAULT", "OTC_INTENTS_SPONSOR_URL", "OTC_FEE_RECIPIENTS"):
+        for key in ("OTC_INTENTS_VAULT", "OTC_INTENTS_SWAP_VAULT", "OTC_FEE_RECIPIENTS"):
             assert (key in env) == (role in ("users", "otc"))
     assert len(images) == len(ROLES) and len(databases) == 1
 

@@ -146,7 +146,10 @@ impl PublicOfferDraft {
         let policy = super::p2p_fee::fee_policy(
             usdt,
             self.stablecoin.symbol(),
-            if self.direction == Direction::Buy && self.payment_walletconnect {
+            if self.direction == Direction::Buy
+                && self.payment_walletconnect
+                && !(cfg.p2p_enabled && cfg.intents_vault.is_some())
+            {
                 cfg.connection_fee_units()?
             } else {
                 0
@@ -303,7 +306,12 @@ impl Service {
         // The vault collects the fee on the Intents ledger in the
         // deposited token. No fee swap on the seller's chain is required.
         if self.cfg.intents_vault.is_some() && self.cfg.p2p_enabled {
-            if !self.cfg.funding_networks().contains(&receiving_network) {
+            if !self.cfg.funding_networks().contains(&receiving_network)
+                || pay3flow_wallets::intents_asset::token(
+                    &receiving_network,
+                    terms["stablecoin"].as_str().unwrap_or_default(),
+                ) != Some(token.asset_id.as_str())
+            {
                 return Err(Error::RouteUnavailable);
             }
             terms["fee_policy"]["asset"] = terms["stablecoin"].clone();
@@ -638,6 +646,7 @@ mod tests {
         item.usdt_amount = "0.01".into();
         assert!(item.terms(&cfg).is_err());
         cfg.intents_vault = Some("vault.near".into());
+        item.payment_walletconnect = true;
         for (net, fee, gross) in [
             ("0.01", "300", "10300"),
             ("5", "150000", "5150000"),

@@ -72,11 +72,11 @@ spec:
                   name: pay3flow-secrets
                   key: OTC_INTENTS_VAULT
                   optional: true
-            - name: OTC_INTENTS_SPONSOR_URL
+            - name: OTC_INTENTS_SWAP_VAULT
               valueFrom:
                 secretKeyRef:
                   name: pay3flow-secrets
-                  key: OTC_INTENTS_SPONSOR_URL
+                  key: OTC_INTENTS_SWAP_VAULT
                   optional: true
             - name: OTC_TON_API_KEY
               valueFrom:
