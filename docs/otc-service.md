@@ -127,7 +127,7 @@ and [Tonkeeper](https://cdn.prod.website-files.com/614c99cf4f23700c8aa3752a/6789
    supply `target_id` only for an explicitly selected order. A verified EVER
    address sends or receives EVER. For EVM payments the paying address must
    also match the verified Ethereum account. Existing amount limits apply,
-   including the deployment's `min_usdt` (default 30) and network floors.
+   including the deployment's `min_usdt` (default 30) and live route limits.
 2. Review the returned `attempt.instructions.leg` and wallet call. A sale
    requires one ordinary non-bouncing EVER transfer including the forwarding
    reserve. A purchase requires the seller's net plus the service fee, any
@@ -518,12 +518,15 @@ selected route. The OTC asset catalog excludes TRON, and new TRON offers or
 acceptance of older TRON offers are rejected. The generator still supports TRON
 addresses for wallet tooling.
 `GET /api/otc/p2p/assets` returns the product floor as `min_stablecoin_amount`
-and per-network technical limits in `swap_minimums`. The buy-offer receiving
+and per-network technical limits in `swap_minimums` for legacy desk routes.
+For the vault, `swap_minimums` is empty and `effective_minimum` reflects the
+configured minimum. The exact quote checks the provider's current limits.
+The buy-offer receiving
 picker matches the published paying asset to its `destination_asset_ids` in
 the route catalog. Acceptance checks the booked source for cross-network
 payouts. Same-network deals use the exact booked token.
 
-Each P2P deal accrues a service fee exactly once from the gross USDT
+Each P2P deal accrues a service fee exactly once from the net stablecoin
 leg (`otc_p2p_fees`; startup also applies `core/migrations/otc_p2p_fees.sql`).
 The stablecoin payer pays 3%, rounded up to six decimals. Only a payer
 booking WalletConnect adds the operator's `OTC_CONNECTION_FEE_USDT`

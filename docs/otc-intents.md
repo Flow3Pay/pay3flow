@@ -19,8 +19,10 @@ seller on its own network.
 
 1. Before showing the address, the independent observer requests an exact-output
    withdrawal preview and a single-use exact-output deposit to the contract.
-   A 5 USDT order with zero route cost requires **5.15 USDT**. The contract
-   reserves 5 for the seller and rounds the 3% fee up to 150000 atomic units.
+   The service fee for any order is **3% of the seller's net**, rounded up
+   once to the next atomic unit. In six-decimal units the formula is
+   `ceil(net × 3 / 100)`. For example, before other costs, 5 USDT requires
+   **5.15 USDT**, while 11.889 USDT requires **12.24567 USDT**.
    Positive route costs and the existing, optional WalletConnect supplement
    increase the deposit. Only the supplement joins the service fee. The wallet
    must send exactly `leg.transfer_amount` before expiry.
@@ -96,8 +98,10 @@ configure the relay origin, approved EverWallet hashes, persistent session
 and encryption secrets, token catalog and independent mainnet readers.
 Provide two URLs each for `ethereum_rpc`, `everscale_graphql`,
 `p2p_chain_rpcs.near` and `p2p_chain_rpcs.solana` in the
-[OTC configuration](../otc/otc.example.json). Set `min_usdt` to `"5"` for
-the example order. The default is 30. To disable the WalletConnect supplement
+[OTC configuration](../otc/otc.example.json). Set `min_usdt` to the desired
+order minimum. The default is 30. Set it to `"0.000001"` to allow any positive
+six-decimal amount within the order limits and available 1Click routes.
+The legacy Ethereum route floor does not apply. To disable the WalletConnect supplement
 set `OTC_CONNECTION_FEE_USDT=0` consistently on all services.
 
 Deploy from a separate administration machine. Use a fresh account, authorize

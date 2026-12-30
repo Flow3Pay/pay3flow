@@ -367,6 +367,24 @@ mod tests {
     }
 
     #[test]
+    fn service_fee_uses_any_booked_net_and_excludes_route_costs() {
+        for (net, service_fee) in [
+            (1, 1),
+            (10_000, 300),
+            (5_000_000, 150_000),
+            (11_889_000, 356_670),
+            (100_000_001, 3_000_001),
+            (1_000_000_000_000, 30_000_000_000),
+        ] {
+            let mut bid = open(true);
+            bid.terms.net = U128(net);
+            bid.terms.budget = U128(net + 25_000);
+            assert_eq!(bid.terms.fee(), service_fee);
+            assert_eq!(bid.terms.locked(), net + 25_000 + service_fee);
+        }
+    }
+
+    #[test]
     fn refund_includes_the_fee_and_reserved_route_cost() {
         let mut bid = open(true);
         bid.terms.budget.0 += 100;

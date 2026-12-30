@@ -1412,7 +1412,7 @@ const OPERATIONS: &[Operation] = &[
         "/api/otc/p2p/assets",
         "get",
         "List candidate OTC stablecoin routes",
-        "For funded orders, list USDT and USDC candidates on Ethereum, Solana and NEAR. destination_asset_ids lists compatible representations of the same token. min_stablecoin_amount, effective_minimum and swap_minimums describe the configured and technical floors. custody.contract identifies the NEAR vault. custody.readiness describes reader configuration. An executable quote is checked during funding.",
+        "For funded orders, list USDT and USDC candidates on Ethereum, Solana and NEAR. destination_asset_ids lists compatible representations of the same token. min_stablecoin_amount and effective_minimum reflect the operator minimum. The legacy swap_minimums map is empty for vault orders. The live quote checks route limits during funding. custody.contract identifies the NEAR vault. custody.readiness describes reader configuration.",
         "Catalogs",
         false,
         false,

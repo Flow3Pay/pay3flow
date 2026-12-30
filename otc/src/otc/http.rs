@@ -356,6 +356,14 @@ async fn p2p_assets(State(state): State<OtcState>) -> Result<Json<Value>> {
         }) {
             continue;
         }
+        let minimum = |leg| {
+            let units = if vault {
+                min_units
+            } else {
+                super::config::required_stablecoin_units(min_units, network, leg)
+            };
+            super::amount::decimal(units, 6)
+        };
         let output = json!({
             "asset": destination,
             "symbol": symbol,
@@ -364,12 +372,8 @@ async fn p2p_assets(State(state): State<OtcState>) -> Result<Json<Value>> {
             "decimals": token.decimals,
             "contract_address": token.contract_address,
             "effective_minimum": {
-                "incoming": super::amount::decimal(super::config::required_stablecoin_units(
-                    min_units, network, super::config::StablecoinLeg::Incoming
-                ), 6),
-                "outgoing": super::amount::decimal(super::config::required_stablecoin_units(
-                    min_units, network, super::config::StablecoinLeg::Outgoing
-                ), 6),
+                "incoming": minimum(super::config::StablecoinLeg::Incoming),
+                "outgoing": minimum(super::config::StablecoinLeg::Outgoing),
             },
         });
         if vault {
@@ -536,9 +540,7 @@ async fn p2p_assets(State(state): State<OtcState>) -> Result<Json<Value>> {
     sort_assets(&mut assets);
     sort_assets(&mut destination_assets);
     sort_assets(&mut buy_destination_assets);
-    // The desk settles the other leg on Ethereum, so every cross-network offer
-    // needs a NEAR Intents swap. Ship its floor with the asset catalog instead
-    // of duplicating the measured fee table in the frontend.
+    // The desk's static Ethereum floors do not describe vault routes.
     let swap_networks = assets
         .iter()
         .chain(destination_assets.iter())
@@ -547,6 +549,7 @@ async fn p2p_assets(State(state): State<OtcState>) -> Result<Json<Value>> {
         .collect::<std::collections::BTreeSet<_>>();
     let swap_minimums = swap_networks
         .into_iter()
+        .filter(|_| !vault)
         .map(|network| {
             (
                 network.to_string(),
