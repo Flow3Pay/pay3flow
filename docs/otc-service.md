@@ -12,7 +12,7 @@ The separate desk and Safe workflows are described below.
 
 Follow the [contract build, deployment and migration guide](otc-intents.md).
 The supported stablecoin networks are Ethereum, Solana and NEAR. Keep the
-verifier funded and the EVER and NEAR relay workers running. Deployment
+EVER and NEAR workers running. Monitor both contract balances for storage and gas. Deployment
 devices can remain offline throughout settlement and refunds.
 
 The terminal reads `background_offers`, `funding_available` and
@@ -34,14 +34,15 @@ When `qr_funding` is true, **Create order** also works without a wallet login.
 The browser sends from a connected paying wallet as usual. Otherwise it shows
 the exact amount including fees or reserve, the network and a QR code containing
 only the single-use address. **Copy** copies the whole address. Use your own
-wallet for a single transfer. Refunds return to the observed sender, which can
-be a pooled address for withdrawals from custodial exchanges. Send EVER with
+wallet for a single transfer. Buyers enter the sending wallet before receiving a deposit QR.
+1Click fixes this refund address when quoting. EVER refunds go to the
+observed sender. Avoid withdrawals from custodial exchanges with pooled addresses. Send EVER with
 bounce disabled. External payments have no WalletConnect supplement.
 
 | Connected wallets | Sell EVER | Buy EVER |
 | --- | --- | --- |
-| Neither | Deposit QR, then stablecoin address | Deposit QR, then EVER address |
-| EVER | Wallet transfer, then stablecoin address | Stablecoin deposit QR |
+| Neither | Deposit QR, then stablecoin address | Sender address, deposit QR, then EVER address |
+| EVER | Wallet transfer, then stablecoin address | Sender address, then stablecoin deposit QR |
 | Stablecoin | EVER deposit QR | Wallet transfer, then EVER address |
 | Both | Wallet transfer | Wallet transfer |
 
@@ -102,18 +103,18 @@ and [Tonkeeper](https://cdn.prod.website-files.com/614c99cf4f23700c8aa3752a/6789
    browser identifier, or wallet connection without proof cannot recover orders.
 2. Include `qr` alongside `offer` and `target_id` in the funding request.
    Use `qr.deposit=true` for an external deposit and `false` for a wallet
-   payment with a missing destination. Set `qr.ever_address` and
-   `offer.usdt_address` to the corresponding known addresses or empty strings
-   for missing legs. A connected payer must be specified. An external transfer
+   payment with a missing destination. A buyer must set `offer.usdt_address`
+   to the sending wallet for 1Click refunds. A seller can leave
+   `qr.ever_address` empty for external payments. An external transfer
    always uses `payment_walletconnect=false`.
-3. For NEAR, save the sender via
-   `POST /api/otc/offers/funding/{id}/address` with `network` and `address`
-   and submit the base58 transaction hash to the attempt's `submit_path`.
-   On Everscale, EVM and Solana, observers locate the transfer at the reserved
-   address and bind the sender only after validating chain evidence.
-4. If `destination_pending` is true, post the payout address to the same
-   address endpoint. Only the owner can fill a missing address. Retrying
-   the same value while pending is safe. Replacements are rejected.
+3. A missing payout requires a browser-generated `destination_key` at
+   creation. The [signing format](otc-intents.md#qr-and-refunds) binds a
+   later confirmation to this order. Save the key in the originating browser.
+   Observers verify the deposit on chain. The worker can recover a missing
+   NEAR transaction hash from 1Click.
+4. If `destination_pending` is true, post `network`, `address` and the
+   base64 `signature` to `POST /api/otc/offers/funding/{id}/address`.
+   Retrying the same value while pending is safe. Replacements are rejected.
    Both addresses enter the existing advisory FlowAML checks. The public
    order and its AML scores have the usual format.
 5. Confirming a transfer in the UI only advances the form. Chain finality
@@ -148,10 +149,11 @@ and [Tonkeeper](https://cdn.prod.website-files.com/614c99cf4f23700c8aa3752a/6789
    precedence. If it disappears, the worker refunds the deposit and never
    substitutes another order. Unmatched independent orders remain open.
 5. The same transaction marks both orders taken, assigns both deposits to
-   one trade and accrues the fee once. An immutable verifier checks both
-   deposits. The EVER worker waits for a finalized contract match. After
-   the verifier confirms the buyer’s EVER credit, the contract pays the seller and
-   collects the fee after confirmed delivery. Both offers settle together.
+   one trade and accrues the fee once. The EVER worker waits for a
+   finalized contract match and any required signed solver route. OTC
+   verifies the final EVER receipt and reports it to the contract. The
+   contract pays the seller, then collects the fee after confirmed delivery.
+   Both offers settle together.
    Neither trader needs to be online after depositing. My orders shows
    progress without requesting another signature. After recovery, the order
    links to the deposit status. Chat and unrelated guest trades stay private.
@@ -163,12 +165,13 @@ On mobile the sections stack in that order. History shows closed orders
 newest first, ten at a time. The private list includes records beyond the most
 recent 100, even when publication is paused.
 
-A cross-network purchase requires a matching seller before the buyer signs.
-The service estimates the cost for that seller and includes it in the
-buyer's deposit. The swap contract accepts only the full destination amount. A resting bid has already
-paid, so a later seller receives on the bid's network. Different networks
-without a booked route do not match. The vault calls the Intents ledger to withdraw to the fixed payee. A payout
-that cannot deliver the agreed net stays pending for investigation.
+Either party can create the first order. An independent buyer prepays a
+delivery budget for the most expensive quoted network. A buyer selecting an
+existing seller prepays that route. The direct escrow holds native NEAR
+USDT or USDC. A NEAR seller receives the token directly. For Ethereum or
+Solana, the swap contract checks a signed 1Click quote for the full net
+amount. If no route fits the budget within 30 minutes of the contract lock,
+the worker starts refunds before releasing EVER.
 
 The private deposit window and the subsequent public listing each last 24
 hours. The owner can cancel an open listing via
@@ -532,7 +535,9 @@ Each P2P deal accrues a service fee exactly once from the net stablecoin
 leg (`otc_p2p_fees`; startup also applies `core/migrations/otc_p2p_fees.sql`).
 For [vault orders](otc-intents.md), the stablecoin payer pays 3% of the net
 rounded up to six decimals in the input asset. WalletConnect adds nothing.
-The contract pays the configured NEAR account on the Intents ledger.
+The contract transfers the fee to the configured NEAR account in the same
+NEP-141 token. The execution charge and any unused routing budget go to the
+separate costs account fixed at deployment.
 
 ### Legacy fee collection
 

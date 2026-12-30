@@ -393,7 +393,7 @@ fn components() -> Value {
             "properties": {
                 "background_offers": {"type":"boolean","description":"Public P2P orders require a finalized Intents credit or EVER deposit."},
                 "qr_funding": {"type":"boolean","description":"Single-use order deposits and address entry are available without a wallet login."},
-                "funding_available": {"type":"boolean","description":"P2P funding has distinct direct and swap contracts, a NEAR fee recipient, verifier access and chain readers. Stablecoin deposits still need a quote."},
+                "funding_available": {"type":"boolean","description":"P2P funding has distinct direct and swap contracts, a NEAR fee recipient, a command-only relay and chain readers. Stablecoin deposits still need a quote."},
                 "funding_networks": {"type":"array","items":{"type":"string","enum":["ethereum","solana","near"]}},
                 "wallet_login_available": {"type":"boolean"},
                 "wallet_login_chains": {
@@ -1421,7 +1421,7 @@ const OPERATIONS: &[Operation] = &[
         "/api/otc/offers/funding",
         "post",
         "Prepare a background order",
-        "Return one 1Click deposit address for the NEAR Intents escrow or one temporary EverWallet. Send the exact gross amount including the 3% stablecoin fee and separate quoted infrastructure costs, or the EVER amount plus reserve. target_id selects a mirror. Final deposits match or enter the book. Loss of a selected target triggers a refund. terms.vault_contract identifies the ledger recipient. A cross-network match waits for a full Intents fill. An immutable verifier checks both deposits, the final EVER receipt and same-asset 1Click delivery to Ethereum or Solana automatically. Register destination_key when the payout address will be supplied later. The contract pays the fixed seller and transfers the fee after confirmed delivery.",
+        "Return one 1Click deposit address for the NEAR Intents escrow or one temporary EverWallet. Send the exact gross amount including the 3% stablecoin fee and separate quoted infrastructure costs, or the EVER amount plus reserve. target_id selects a mirror. Final deposits match or enter the book. Loss of a selected target triggers a refund. terms.vault_contract identifies the NEP-141 escrow. Buyers must supply the sending wallet in offer.usdt_address before obtaining a QR. 1Click returns incomplete stablecoin deposits there subject to network fees and minimums. An independent bid reserves the highest quoted delivery cost. The swap contract checks signed 1Click routes before OTC delivers EVER. OTC checks final EVER and external delivery receipts. Register destination_key when the payout address will be supplied later. The contract pays the fixed seller and transfers the fee after confirmed delivery.",
         "OTC",
         true,
         true,
@@ -1439,7 +1439,7 @@ const OPERATIONS: &[Operation] = &[
         "/api/otc/offers/funding/{id}/address",
         "post",
         "Set a missing order address",
-        "Bind a missing payout address or NEAR external sender once. Sign a payout address with the pre-registered browser key. Repeating the same address is safe. The address goes to FlowAML and does not prove wallet ownership.",
+        "Bind a missing payout address once. Specify stablecoin senders at creation. Sign a payout address with the pre-registered browser key. Repeating the same address is safe. The address goes to FlowAML and does not prove wallet ownership.",
         "OTC",
         true,
         true,
@@ -2375,7 +2375,7 @@ fn request_schema(path: &str, method: &str) -> Value {
             "target_id":{"type":"string","format":"uuid","nullable":true,"description":"Match only this order, without substitution."},
             "destination_key":{"type":"string","format":"byte","description":"Base64 raw Ed25519 public key, required when the payout address is empty. Retain the private key in the originating browser."},
             "qr":{"type":"object","required":["deposit"],"additionalProperties":false,
-                "description":"Order-only addresses. Use empty ever_address or offer.usdt_address for a pending payout or an external sender. Omit qr to require the existing verified wallet flow.",
+                "description":"Order-only addresses. Buyers must set offer.usdt_address to the paying wallet for refunds. The EVER sender can be discovered on chain. A missing payout needs destination_key. Omit qr to require the existing verified wallet flow.",
                 "properties":{"deposit":{"type":"boolean","description":"External deposit without WalletConnect. False means the connected wallet pays."},"ever_address":{"type":"string"}}},
             "offer":request_schema("/api/otc/offers", method)
         }});
