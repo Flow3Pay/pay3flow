@@ -1,5 +1,5 @@
 //! Build twice, once per immutable route. The application has no contract role.
-//! External receipts require matching transactions from two separate devices.
+//! Only the immutable verifier can attest external facts. The matcher has no key.
 use near_sdk::{
     env,
     json_types::U128,
@@ -156,6 +156,7 @@ enum Phase {
 pub struct Order {
     terms: Terms,
     phase: Phase,
+    fill_deadline: Option<u64>,
     matched_at: Option<u64>,
     solver: Option<AccountId>,
     ever_reference: Option<String>,
@@ -165,9 +166,11 @@ pub struct Order {
 #[near(contract_state)]
 #[derive(PanicOnDefault)]
 pub struct Vault {
-    devices: [AccountId; 2],
+    verifier: AccountId,
+    canister: String,
+    liquidity_provider: Option<AccountId>,
+    available: LookupMap<String, u128>,
     fee_recipient: AccountId,
-    votes: LookupMap<String, (AccountId, Vec<u8>)>,
     orders: LookupMap<String, Order>,
     used: LookupSet<String>,
     reserved: LookupMap<String, u128>,
@@ -178,15 +181,36 @@ pub struct Vault {
 impl Vault {
     #[init]
     #[private]
-    pub fn new(devices: [AccountId; 2], fee_recipient: AccountId) -> Self {
-        require!(devices[0] != devices[1] && !devices.contains(&fee_recipient));
-        for account in devices.iter().chain([&fee_recipient]) {
+    pub fn new(
+        verifier: AccountId,
+        canister: String,
+        fee_recipient: AccountId,
+        liquidity_provider: Option<AccountId>,
+    ) -> Self {
+        // The verifier is an Ed25519 implicit account controlled by subnet consensus.
+        require!(
+            verifier.as_str().len() == 64
+                && verifier.as_str().bytes().all(|b| b.is_ascii_hexdigit())
+        );
+        require!(
+            (5..=63).contains(&canister.len())
+                && canister
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        );
+        require!(verifier != fee_recipient && (SWAP || liquidity_provider.is_none()));
+        for account in [&verifier, &fee_recipient]
+            .into_iter()
+            .chain(liquidity_provider.iter())
+        {
             require!(account != &env::current_account_id() && account.as_str() != LEDGER);
         }
         Self {
-            devices,
+            verifier,
+            canister,
             fee_recipient,
-            votes: LookupMap::new(b"v"),
+            liquidity_provider,
+            available: LookupMap::new(b"l"),
             orders: LookupMap::new(b"o"),
             used: LookupSet::new(b"u"),
             reserved: LookupMap::new(b"r"),
@@ -194,27 +218,19 @@ impl Vault {
         }
     }
 
-    pub fn revoke(&mut self, id: String) {
-        require!(self.votes.get(&id).unwrap().0 == env::predecessor_account_id());
-        self.votes.remove(&id);
-    }
-
     pub fn config(&self) -> near_sdk::serde_json::Value {
-        json!({"devices":self.devices,"fee_recipient":self.fee_recipient,"version":2,"swap":SWAP})
+        json!({"verifier":self.verifier,"canister":self.canister,"liquidity_provider":self.liquidity_provider,
+            "fee_recipient":self.fee_recipient,"version":3,"swap":SWAP})
     }
 
     pub fn order(&self, id: String) -> Option<&Order> {
         self.orders.get(&id)
     }
 
-    /// Approve only after checking both deposits and the parties' original
-    /// instructions independently. The ledger balance alone identifies no payer.
-    pub fn lock(&mut self, id: String, terms: Terms) -> Option<Promise> {
+    pub fn lock(&mut self, id: String, terms: Terms) -> Promise {
+        self.require_verifier();
         require!(!self.orders.contains_key(&id));
         terms.validate(&id);
-        if !self.approved(&id, json!(["lock", terms])) {
-            return None;
-        }
         require!(self
             .used
             .insert(format!("deposit:{}:{}", terms.network, terms.deposit)));
@@ -227,13 +243,14 @@ impl Vault {
             Order {
                 terms,
                 phase: Phase::Unconfirmed,
+                fill_deadline: None,
                 matched_at: None,
                 solver: None,
                 ever_reference: None,
                 delivery: None,
             },
         );
-        Some(self.progress(id))
+        self.advance(id)
     }
 
     #[private]
@@ -255,25 +272,65 @@ impl Vault {
         *reserved += t.locked();
         if t.mirror.is_none() {
             order.phase = Phase::RefundDue;
-            return Some(self.progress(id));
+            return Some(self.advance(id));
         }
         if SWAP {
             order.phase = Phase::AwaitingFill;
+            order.fill_deadline = Some(now() + 1800);
+            if self.allocate(&id) {
+                return Some(self.advance(id));
+            }
         } else {
             order.matched();
         }
         None
     }
 
-    /// A fill and cancellation are mutually exclusive on the ledger.
+    /// Unfilled swaps can only return to the original payer. A late fill
+    /// cannot race a refund past the deadline.
     #[cfg(feature = "swap")]
-    pub fn cancel_unfilled(&mut self, id: String) -> Option<Promise> {
-        require!(self.orders.get(&id).unwrap().phase == Phase::AwaitingFill);
-        if !self.approved(&id, json!(["cancel_unfilled"])) {
-            return None;
+    pub fn cancel_unfilled(&mut self, id: String) -> Promise {
+        self.require_verifier();
+        let order = self.orders.get_mut(&id).unwrap();
+        require!(order.phase == Phase::AwaitingFill && now() >= order.fill_deadline.unwrap());
+        order.phase = Phase::RefundDue;
+        self.advance(id)
+    }
+
+    #[cfg(feature = "swap")]
+    pub fn liquidity(&self, asset: String) -> U128 {
+        U128(self.available.get(&asset).copied().unwrap_or_default())
+    }
+
+    /// A standing offer exchanges stablecoins of the same denomination at
+    /// face value plus the quoted spread. Only unallocated units can leave.
+    #[cfg(feature = "swap")]
+    pub fn remove_liquidity(&mut self, asset: String, amount: U128) -> Promise {
+        let provider = env::predecessor_account_id();
+        require!(Some(&provider) == self.liquidity_provider.as_ref() && amount.0 > 0);
+        let free = self.available.get_mut(&asset).unwrap();
+        *free = free.checked_sub(amount.0).unwrap();
+        let args = json!({"receiver_id":provider,"token_id":asset,"amount":amount});
+        ledger("mt_transfer", args, 1, 40).then(
+            Self::ext(env::current_account_id())
+                .with_static_gas(Gas::from_tgas(20))
+                .removed(asset, amount),
+        )
+    }
+
+    #[cfg(feature = "swap")]
+    #[private]
+    pub fn removed(
+        &mut self,
+        asset: String,
+        amount: U128,
+        #[callback_result] result: Result<(), near_sdk::PromiseError>,
+    ) {
+        if result.is_ok() {
+            self.debit(&asset, amount.0);
+        } else {
+            *self.available.get_mut(&asset).unwrap() += amount.0;
         }
-        self.orders.get_mut(&id).unwrap().phase = Phase::RefundDue;
-        Some(self.progress(id))
     }
 
     /// A taker buys the locked input by *delivering* the entire required output.
@@ -292,41 +349,47 @@ impl Vault {
         require!(
             previous_owner_ids == [sender_id.clone()] && sender_id != env::current_account_id()
         );
+        if msg == "liquidity" {
+            require!(Some(&sender_id) == self.liquidity_provider.as_ref());
+            require!(token_ids.len() == 1 && amounts.len() == 1 && amounts[0].0 > 0);
+            let asset = &token_ids[0];
+            require!(["near", "solana", "ethereum"]
+                .iter()
+                .any(|n| ["USDT", "USDC"].iter().any(|s| token(n, s) == asset)));
+            *self.available.entry(asset.clone()).or_insert(0) += amounts[0].0;
+            *self.reserved.entry(asset.clone()).or_insert(0) += amounts[0].0;
+            return vec![U128(0)];
+        }
         let order = self.orders.get_mut(&msg).unwrap();
-        require!(order.phase == Phase::AwaitingFill);
+        require!(order.phase == Phase::AwaitingFill && now() < order.fill_deadline.unwrap());
         let s = order.terms.mirror.as_ref().unwrap();
         let asset = token(&s.network, &order.terms.symbol);
         require!(token_ids == [asset] && amounts == [s.output]);
         *self.reserved.entry(asset.into()).or_insert(0) += s.output.0;
-        self.votes.remove(&msg); // Discard a pending cancellation.
         order.solver = Some(sender_id);
         order.phase = Phase::SolverDue;
-        self.progress(msg).detach();
+        self.advance(msg).detach();
         vec![U128(0)]
     }
 
-    /// Both devices must see the same finalized, fresh EVER receipt.
+    /// The receipt must also postdate the actual match, including solver payment.
     pub fn release(&mut self, id: String, receipt: String, paid_at: u64) -> Option<Promise> {
         let order = self.orders.get(&id).unwrap();
         require!(order.phase == Phase::Matched && reference(&receipt));
         require!(paid_at >= order.matched_at.unwrap() && paid_at <= now());
-        if !self.approved(&id, json!(["release", receipt, paid_at])) {
-            return None;
-        }
+        self.require_verifier();
         require!(self.used.insert(format!("ever:{receipt}")));
         let order = self.orders.get_mut(&id).unwrap();
         order.ever_reference = Some(receipt);
         order.phase = Phase::PayoutDue;
-        Some(self.progress(id))
+        Some(self.advance(id))
     }
 
     /// A burn is not evidence of a successful Ethereum or Solana payout.
     pub fn delivered(&mut self, id: String, receipt: String) -> Option<Promise> {
         let phase = self.orders.get(&id).unwrap().phase;
         require!(matches!(phase, Phase::Bridging | Phase::Returning) && reference(&receipt));
-        if !self.approved(&id, json!(["delivered", receipt])) {
-            return None;
-        }
+        self.require_verifier();
         require!(self.used.insert(format!("delivery:{receipt}")));
         let order = self.orders.get_mut(&id).unwrap();
         order.delivery = Some(receipt);
@@ -335,12 +398,19 @@ impl Vault {
             return None;
         }
         order.phase = Phase::FeeDue;
-        Some(self.progress(id))
+        Some(self.advance(id))
     }
 
-    /// Anyone can pay gas to retry a proven outstanding obligation. The caller
-    /// can't choose a token, amount, receiver, memo or method.
+    /// Every withdrawal has a verifier-recorded transaction hash for bridge tracking.
     pub fn progress(&mut self, id: String) -> Promise {
+        self.require_verifier();
+        if self.orders.get(&id).unwrap().phase == Phase::AwaitingFill {
+            require!(self.allocate(&id));
+        }
+        self.advance(id)
+    }
+
+    fn advance(&mut self, id: String) -> Promise {
         use Phase::*;
         let order = self.orders.get_mut(&id).unwrap();
         let t = &order.terms;
@@ -428,7 +498,7 @@ impl Vault {
         };
         let fee = order.phase == FeeDue;
         self.debit(asset, amount);
-        fee.then(|| self.progress(id))
+        fee.then(|| self.advance(id))
     }
 }
 
@@ -458,19 +528,28 @@ fn ledger(
 }
 
 impl Vault {
-    fn approved(&mut self, id: &str, action: near_sdk::serde_json::Value) -> bool {
-        let device = env::predecessor_account_id();
-        require!(self.devices.contains(&device));
-        let hash = env::sha256(action.to_string().as_bytes());
-        let id = id.to_owned();
-        if let Some((other, expected)) = self.votes.get(&id) {
-            require!(other != &device && expected == &hash);
-            self.votes.remove(&id);
-            true
-        } else {
-            self.votes.insert(id, (device, hash));
-            false
+    fn require_verifier(&self) {
+        require!(env::predecessor_account_id() == self.verifier);
+    }
+
+    fn allocate(&mut self, id: &String) -> bool {
+        let order = self.orders.get_mut(id).unwrap();
+        let s = order.terms.mirror.as_ref().unwrap();
+        let asset = token(&s.network, &order.terms.symbol).to_owned();
+        let Some(free) = self.available.get_mut(&asset) else {
+            return false;
+        };
+        if now() >= order.fill_deadline.unwrap()
+            || *free < s.output.0
+            || order.terms.budget.0 < s.output.0
+        {
+            return false;
         }
+        // Already included in reserved at the time of the LP transfer.
+        *free -= s.output.0;
+        order.solver = self.liquidity_provider.clone();
+        order.phase = Phase::SolverDue;
+        true
     }
 
     fn debit(&mut self, asset: &str, amount: u128) {
