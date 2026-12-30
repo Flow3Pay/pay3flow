@@ -1,0 +1,52 @@
+[package]
+name = "pay3flow-swap"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "AGPL-3.0-or-later"
+
+default-run = "pay3flow-swap"
+
+[dependencies]
+blake2.workspace = true
+anyhow.workspace = true
+aes-gcm.workspace = true
+async-trait.workspace = true
+axum.workspace = true
+base64.workspace = true
+bs58.workspace = true
+chrono.workspace = true
+deadpool-postgres.workspace = true
+deadpool-redis = "0.10"
+futures.workspace = true
+hmac.workspace = true
+jsonwebtoken = "9"
+rand.workspace = true
+reqwest.workspace = true
+scraper = "0.23"
+encoding_rs = "0.8"
+roxmltree = "0.21"
+rsa.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tempfile = "3"
+tokio.workspace = true
+tokio-postgres.workspace = true
+toml = "0.8"
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+salsa20 = "0.10"
+
+scalar_api_reference = { version = "=0.1.0", features = ["axum"] }
+pay3flow-runtime = { workspace = true, features = ["migrations"] }
+pay3flow-wallets.workspace = true
+
+[dev-dependencies]
+pay3flow-runtime = { workspace = true, features = ["test-support"] }
+
+[build-dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"

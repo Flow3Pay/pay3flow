@@ -23,5 +23,5 @@ WalletConnect прочитать
   - e2e (when relevant): `pnpm run test:e2e`.
   If the host cannot run a suite (for example, missing Chromium libraries),
   report the exact blocker and do not call the work green.
-- Update `docs/` and `backend/src/server/openapi.rs` when behavior or the API
+- Update `docs/` and `swap/src/server/openapi.rs` when behavior or the API
   surface changes.

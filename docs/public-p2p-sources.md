@@ -34,7 +34,7 @@ not implicitly invoked by route search.
 | Crypto Office | Available pairs and amount-specific rates | Server public/secret key pair produces fresh IP-bound authorization; optional legacy token fallback |
 
 Exact coverage, network aliases and response mappings live in
-[`backend/providers/`](../backend/providers/). Providerfiles compile into the
+[`swap/providers/`](../swap/providers/). Providerfiles compile into the
 backend and generated catalog SQL; see [Providerfile](Providerfile.md).
 Do not infer adapter behavior from a provider's market name alone. Search
 failures, minimum amounts and missing liquidity must remain visible as bounded

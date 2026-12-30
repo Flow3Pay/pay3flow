@@ -53,8 +53,8 @@ KUBECTL="sudo /run/current-system/sw/bin/k3s kubectl -n pay3flow"
 B64="$(python3 -c "import base64,sys; print(base64.b64encode(sys.argv[1].encode()).decode())" "$KEY")"
 $SSH "$KUBECTL patch secret pay3flow-secrets -p '{\"data\":{\"$ENV_NAME\":\"$B64\"}}'" >/dev/null
 
-$SSH "$KUBECTL rollout restart deployment/pay3flow-backend" >/dev/null
-$SSH "$KUBECTL rollout status --timeout=2m deployment/pay3flow-backend" >/dev/null
+$SSH "$KUBECTL rollout restart deployment/pay3flow-otc" >/dev/null
+$SSH "$KUBECTL rollout status --timeout=2m deployment/pay3flow-otc" >/dev/null
 
 ADDR=""
 for i in $(seq 1 30); do
@@ -86,8 +86,8 @@ print(base64.b64encode(json.dumps(items).encode()).decode(), end='')
 PY
   NEW_B64="$(cat /tmp/fee_b64_new.txt)"
   $SSH "$KUBECTL patch secret pay3flow-secrets -p '{\"data\":{\"OTC_FEE_RECIPIENTS\":\"$NEW_B64\"}}'" >/dev/null
-  $SSH "$KUBECTL rollout restart deployment/pay3flow-backend" >/dev/null
-  $SSH "$KUBECTL rollout status --timeout=2m deployment/pay3flow-backend" >/dev/null
+  $SSH "$KUBECTL rollout restart deployment/pay3flow-otc" >/dev/null
+  $SSH "$KUBECTL rollout status --timeout=2m deployment/pay3flow-otc" >/dev/null
 fi
 
 echo "done. treasury=$ADDR (gas+fee same wallet)"

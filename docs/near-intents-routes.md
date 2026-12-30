@@ -36,7 +36,7 @@ The canonical `nep141:wrap.near` entry is exposed as `NEAR@near`, and
 the HOT bridge's native TON entry (`nep245:v2_1.omni.hot.tg:1117_`, named `GRAM`)
 is exposed as `GRAM@ton` (legacy `TON` queries normalize to `GRAM`); quote requests retain their original API asset IDs and
 token decimals. Catalog aliases and preview-address rules live in
-`backend/providers/near-intents/Providerfile`. NEAR wallet funding wraps native
+`swap/providers/near-intents/Providerfile`. NEAR wallet funding wraps native
 NEAR before transferring wNEAR.
 Executable quotes always use
 the wallet addresses supplied by the user. Credentials are read from

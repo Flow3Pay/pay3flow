@@ -1,0 +1,240 @@
+# Each application image contains its own executable. Only Caddy publishes port 8080.
+x-backend: &backend
+  depends_on:
+    pay3flow-swap:
+      condition: service_healthy
+  healthcheck:
+    test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health/ready"]
+    interval: 5s
+    timeout: 4s
+    retries: 12
+  restart: unless-stopped
+  env_file:
+    - path: ./backend/.env
+      required: false
+    - path: ./.env
+      required: false
+  environment: &backend-env
+    RUST_LOG: info
+    HTTP_ADDR: 0.0.0.0:8080
+    FLOWAML_URL: http://flowaml:8787
+    FLOWAML_API_KEY: ${FLOWAML_API_KEY:-dev-flowaml-key-change-me}
+    DATABASE_URL: postgres://pay3flow:pay3flow@postgres:5432/pay3flow
+    JWT_SECRET: ${JWT_SECRET:-dev-secret-change-me}
+    AP_ORIGIN: http://backend:8080
+    AP_HANDLE: pay3flow
+    AP_KEY_PATH: /app/data/ap-key.pem
+    AP_REQUIRE_SIGNATURES: "false"
+    FMATCH_INBOX: http://fmatch:7277/inbox/actra
+    FMATCH_ACTOR_ID: http://fmatch:7277/actor/actra
+    SECRETS_KEY: ${SECRETS_KEY:-dev-secrets-key-change-me}
+    SERVICE_FEE_PERCENT: 0.7
+    FX_SOURCE: mock
+    FX_MARGIN_PERCENT: 1.0
+    ADMIN_TOKEN: ${ADMIN_TOKEN:-dev-admin-token-change-me}
+    REDIS_URL: redis://redis:6379
+    PAIRS_CACHE_TTL_SECS: "300"
+    P2P_SEARCH_ENABLED: "true"
+    P2P_SEARCH_TIMEOUT_MS: "4000"
+    P2P_SEARCH_CACHE_TTL_MS: "5000"
+
+# Do not pass the bot or treasury credentials from .env to unrelated roles.
+x-no-bot: &no-bot
+  TG_BOT_TOKEN: ""
+  TG_CHAT_ID: ""
+  TG_CHANNEL_ID: ""
+
+x-no-treasury: &no-treasury
+  OTC_TREASURY_KEY_ETHEREUM: ""
+  OTC_TREASURY_KEY_SOLANA: ""
+  OTC_TREASURY_KEY_NEAR: ""
+  OTC_TREASURY_KEY_TON: ""
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: pay3flow-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: pay3flow
+      POSTGRES_PASSWORD: pay3flow
+      POSTGRES_DB: pay3flow
+    ports:
+      - "5435:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pay3flow -d pay3flow"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: pay3flow-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  flowaml:
+    build:
+      context: .
+      dockerfile: flowaml/Dockerfile
+    restart: unless-stopped
+    environment:
+      FLOWAML_BIND: 0.0.0.0:8787
+      FLOWAML_DATABASE_URL: postgres://pay3flow:pay3flow@postgres:5432/pay3flow
+      FLOWAML_API_KEY: ${FLOWAML_API_KEY:-dev-flowaml-key-change-me}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  pay3flow-swap:
+    <<: *backend
+    image: pay3flow-swap:local
+    build:
+      context: .
+      dockerfile: deploy/service.Dockerfile
+      args:
+        SERVICE: swap
+    environment:
+      <<: [*backend-env, *no-treasury, *no-bot]
+    volumes:
+      - backend_data:/app/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  pay3flow-users:
+    <<: *backend
+    image: pay3flow-users:local
+    build:
+      context: .
+      dockerfile: deploy/service.Dockerfile
+      args:
+        SERVICE: users
+    environment:
+      <<: [*backend-env, *no-treasury]
+
+  pay3flow-otc:
+    <<: *backend
+    image: pay3flow-otc:local
+    build:
+      context: .
+      dockerfile: deploy/service.Dockerfile
+      args:
+        SERVICE: otc
+    environment:
+      <<: [*backend-env, *no-bot]
+
+  pay3flow-b2b:
+    <<: *backend
+    image: pay3flow-b2b:local
+    build:
+      context: .
+      dockerfile: deploy/service.Dockerfile
+      args:
+        SERVICE: b2b
+    environment:
+      <<: [*backend-env, *no-treasury, *no-bot]
+
+  backend:
+    image: caddy:2-alpine
+    container_name: pay3flow-backend
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./deploy/backend.Caddyfile:/etc/caddy/Caddyfile:ro
+    depends_on:
+      pay3flow-swap:
+        condition: service_healthy
+      pay3flow-users:
+        condition: service_healthy
+      pay3flow-otc:
+        condition: service_healthy
+      pay3flow-b2b:
+        condition: service_healthy
+
+  fmatch-postgres:
+    image: postgres:16-alpine
+    container_name: pay3flow-fmatch-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: OrderQue2026Pass
+      POSTGRES_DB: orderque
+    ports:
+      - "5433:5432"
+    volumes:
+      - fmatch_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d orderque"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  fmatch-typesense:
+    image: typesense/typesense:0.25.1
+    container_name: pay3flow-fmatch-typesense
+    restart: unless-stopped
+    ports:
+      - "8108:8108"
+    environment:
+      TYPESENSE_API_KEY: development
+    volumes:
+      - fmatch_tsdata:/data
+    command: --data-dir=/data --api-key=development --port=8108
+
+  fmatch:
+    build: ./fmatch
+    container_name: pay3flow-fmatch
+    restart: unless-stopped
+    ports:
+      - "7277:7277"
+    environment:
+      RUST_LOG: info
+      POSTGRES_DNS: postgres://postgres:OrderQue2026Pass@fmatch-postgres:5432/orderque
+      TYPESENSE_HOST: http://fmatch-typesense:8108
+      TYPESENSE_API_KEY: development
+      ACTOR_DOMAIN: localhost:7277
+      ACTIVITYPUB_REQUIRE_SIGNATURES: "false"
+      FMATCH_CANDIDATE_RESULT_INBOX_URL: http://backend:8080/inbox
+    volumes:
+      - ./fmatch/data:/app/data
+    depends_on:
+      fmatch-postgres:
+        condition: service_healthy
+      fmatch-typesense:
+        condition: service_started
+
+  pay3flow-svelte-frontend:
+    build: ./pay3flow-svelte-frontend
+    container_name: pay3flow-svelte-frontend
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      PUBLIC_API_URL: http://localhost:8080
+      SHARE_API_URL: http://backend:8080
+      HOST: 0.0.0.0
+      PORT: "3000"
+    depends_on:
+      - backend
+
+volumes:
+  pgdata:
+  backend_data:
+  redisdata:
+  fmatch_pgdata:
+  fmatch_tsdata:
+  fmatch_data:

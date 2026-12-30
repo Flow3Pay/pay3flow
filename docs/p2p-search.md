@@ -89,7 +89,7 @@ link events from the same anonymous ID for the same search, route, and provider
 are counted once.
 
 Each P2P venue needs a matching slug in the `services` seed in
-`backend/migrations/schema.sql`. Without it the route still carries an offer,
+`core/migrations/schema.sql`. Without it the route still carries an offer,
 but the API omits the venue's counters and signed link. HTX uses the same
 service ID for buying and selling USDT.
 
@@ -425,7 +425,7 @@ wallet_execution_enabled = false
 ```
 
 Sources, endpoint URLs, response mappings, and browser workflows are declared
-in `backend/providers/*/Providerfile`. Regenerate the provider migration and
+in `swap/providers/*/Providerfile`. Regenerate the provider migration and
 rebuild after changing one; see [`Providerfile.md`](Providerfile.md).
 
 Fmatch offer publication is best-effort. P2P route discovery queries the venue
@@ -435,7 +435,7 @@ answer, a bounded-stale PostgreSQL answer, or the configured direct providers.
 Run the opt-in live smoke test:
 
 ```bash
-cd backend
+cd swap
 cargo test live_amd_to_rub_route_search -- --ignored --nocapture
 ```
 

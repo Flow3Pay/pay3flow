@@ -24,9 +24,9 @@ flowchart TD
 ```
 
 Оркестрация находится в
-[`virtual/pipeline/mod.rs`](../backend/src/p2p/virtual/pipeline/mod.rs), контракт —
-в [`routes/`](../backend/src/p2p/routes/), HTTP/WebSocket и обогащение ответа —
-в [`server/routing/p2p.rs`](../backend/src/server/routing/p2p.rs).
+[`virtual/pipeline/mod.rs`](../swap/src/p2p/virtual/pipeline/mod.rs), контракт —
+в [`routes/`](../swap/src/p2p/routes/), HTTP/WebSocket и обогащение ответа —
+в [`server/routing/p2p.rs`](../swap/src/server/routing/p2p.rs).
 HTTP возвращает итоговый ответ; WebSocket публикует готовые snapshots по мере
 прихода batches. Независимые producers исполняются через `FuturesUnordered`.
 Канал `RouteBatch` ограничен 16 сообщениями. Закрытие канала обновлений
@@ -39,7 +39,7 @@ HTTP возвращает итоговый ответ; WebSocket публику�
 
 ## Нормализация и идентичность активов
 
-[`query.rs`](../backend/src/p2p/routes/query.rs) проверяет положительную конечную
+[`query.rs`](../swap/src/p2p/routes/query.rs) проверяет положительную конечную
 сумму, источники, ограничения репутации и способы оплаты. `limit` ограничен
 диапазоном 1–100. Явный список `intermediary_assets` (старый alias `assets`)
 содержит 1–24 кода; весь серверный каталог этим числом не обрезается.
@@ -61,7 +61,7 @@ Capabilities прогреваются конкурентно и переиспо
 При холодном запуске или неполном snapshot отсутствующие каталоги загружаются
 через `supported_assets()`; первый поиск не должен молча терять все providers.
 Это может увеличить задержку холодного запроса. Реализация —
-[`snapshot/capabilities.rs`](../backend/src/p2p/virtual/snapshot/capabilities.rs).
+[`snapshot/capabilities.rs`](../swap/src/p2p/virtual/snapshot/capabilities.rs).
 При выборе fiat-workflow intermediaries лимит 12 относится к symbols;
 для каждого выбранного symbol сохраняются поддерживаемые варианты сетей.
 
@@ -85,7 +85,7 @@ median outlier filter: по умолчанию 1000 bps, разрешён мак
 Прямые fiat/crypto объявления не отбрасываются только из-за такого сравнения
 с медианой. Неизвестные payment IDs сохраняются как непроверенные оценки.
 
-[`top_k.rs`](../backend/src/p2p/virtual/composition/top_k.rs) не материализует
+[`top_k.rs`](../swap/src/p2p/virtual/composition/top_k.rs) не материализует
 полное декартово произведение entry × exit. Entry сортируются по цене покупки,
 exit — по цене продажи; сначала резервируются разнообразные кандидаты,
 затем `BinaryHeap` обходит наиболее перспективные пары. На asset собирается
@@ -99,9 +99,9 @@ fiat pivot для криптообмена не добавляется; `bridge_
 
 ### Spot
 
-[`composition/mod.rs`](../backend/src/p2p/virtual/composition/mod.rs) строит
+[`composition/mod.rs`](../swap/src/p2p/virtual/composition/mod.rs) строит
 прямые и промежуточные пути по загруженным рынкам выбранных бирж. Символ пары
-разбирается общими функциями из [`spot.rs`](../backend/src/p2p/spot.rs).
+разбирается общими функциями из [`spot.rs`](../swap/src/p2p/spot.rs).
 Без явного списка intermediaries дополнительно берётся пересечение соседей
 source и target в реальном графе торговых пар, исключая fiat-коды. Поэтому
 редкий промежуточный токен не обязан присутствовать в коротком UI-списке.
@@ -110,7 +110,7 @@ source и target в реальном графе торговых пар, иск�
 
 ### Прямые provider quotes
 
-[`provider/discovery.rs`](../backend/src/p2p/virtual/pipeline/provider/discovery.rs)
+[`provider/discovery.rs`](../swap/src/p2p/virtual/pipeline/provider/discovery.rs)
 перебирает совместимые origin/destination networks выбранных провайдеров,
 до 32 network pairs на provider. Запрашиваются котировки конкретной суммы,
 проверяются активы, фактический input/output и срок действия. Готовые
@@ -120,7 +120,7 @@ source и target в реальном графе торговых пар, иск�
 ### Два разных провайдера
 
 При `allow_cross_venue=true`
-[`crypto_paths.rs`](../backend/src/p2p/virtual/pipeline/provider/crypto_paths.rs)
+[`crypto_paths.rs`](../swap/src/p2p/virtual/pipeline/provider/crypto_paths.rs)
 ищет `source → middle → target` с разными providers. Middle должен совпадать
 по символу и сети и поддерживаться обеими сторонами. Явный список intermediaries
 ограничивает кандидатов. Приоритет учитывает сеть назначения, USDT/USDC/BTC/ETH
@@ -150,7 +150,7 @@ Provider cycles выбирают до 48 intermediaries **на каждого** 
 Возврат котируется на фактический результат первой сделки. Коэффициенты
 фонового обмена не подменяют amount-specific quotes в этой ветке.
 
-[`market_cycle.rs`](../backend/src/p2p/virtual/composition/market_cycle.rs) строит
+[`market_cycle.rs`](../swap/src/p2p/virtual/composition/market_cycle.rs) строит
 ориентированные рёбра из bid и `1 / ask`; некорректные bid/ask исключаются.
 Оценочная торговая комиссия — 0.1% на сделку. По умолчанию сохраняются
 двухсделочные возвраты и треугольники одной биржи; смена биржи требует
@@ -201,12 +201,12 @@ CoW/NEAR Intents. Ответы 429/quota exceeded блокируют lane на 6
 pipelines и новый запуск раз в 2400 мс, то есть до 25 запусков в минуту. Он
 обновляет наблюдения обменников и коэффициенты, не опрашивает P2P-объявления и
 не строит окончательные пользовательские маршруты. Константы и обход —
-[`service.rs`](../backend/src/p2p/service.rs), коэффициенты —
-[`snapshot/quotes.rs`](../backend/src/p2p/virtual/snapshot/quotes.rs).
+[`service.rs`](../swap/src/p2p/service.rs), коэффициенты —
+[`snapshot/quotes.rs`](../swap/src/p2p/virtual/snapshot/quotes.rs).
 
 ## Итоговый ответ и frontend
 
-[`response.rs`](../backend/src/p2p/routes/response.rs) устраняет дубли по
+[`response.rs`](../swap/src/p2p/routes/response.rs) устраняет дубли по
 идентичности маршрута, вычисляет profitability и ранжирует кандидатов.
 Для обычных маршрутов приоритет — больший target output, затем проверенные
 способы оплаты и same-venue. Обрезка резервирует места для представленных
@@ -231,10 +231,10 @@ Frontend сохраняет найденные source icons в пределах 
 ограничения обхода и отсутствие подписи при подключении кошелька.
 
 ```bash
-cargo fmt --check --manifest-path backend/Cargo.toml
-cargo test --all-features --manifest-path backend/Cargo.toml
-cargo clippy --all-targets --all-features --manifest-path backend/Cargo.toml
-cd pay3low-svelte-frontend
+cargo fmt --check
+cargo test --all-features
+cargo clippy --all-targets --all-features
+cd pay3flow-svelte-frontend
 pnpm run check
 pnpm run test:unit
 pnpm run test:e2e -- tests/exchange-flow.spec.ts tests/wallet-execution.spec.ts

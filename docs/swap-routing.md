@@ -14,7 +14,7 @@ be unavailable and must never silently resolve to another advertiser.
 
 ## Tokenfile
 
-Edit `backend/Tokenfile` and rebuild the backend. The TOML arrays
+Edit `core/runtime/Tokenfile` and rebuild the backend. The TOML arrays
 `p2p_assets` and `intent_assets` supply route refresh defaults. Operators
 can override either list in config.toml. The latter uses `SYMBOL@network`.
 Keep the graph list small because graph refresh considers directed pairs.

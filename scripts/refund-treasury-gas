@@ -10,7 +10,7 @@
 const { execSync } = require("node:child_process");
 const crypto = require("node:crypto");
 const { createRequire } = require("node:module");
-const req = createRequire("/home/lion/workspaces/pay3flow/pay3low-svelte-frontend/");
+const req = createRequire("/home/lion/workspaces/pay3flow/pay3flow-svelte-frontend/");
 const { createPublicClient, createWalletClient, http, formatEther, parseEther } = req("viem");
 const { mainnet } = req("viem/chains");
 const { privateKeyToAccount } = req("viem/accounts");

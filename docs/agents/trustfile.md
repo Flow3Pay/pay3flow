@@ -7,7 +7,7 @@ path. The full format reference and field definitions are in
 ## What it controls
 
 A Trustfile lives at
-`backend/providers/<provider-slug>/Trustfile` beside its Providerfile. It
+`swap/providers/<provider-slug>/Trustfile` beside its Providerfile. It
 declares whether a provider has a supported quote, build, submit, and status
 flow. Trustfiles are build inputs embedded in the backend binary; they do not
 generate SQL or enable execution dynamically at runtime.
@@ -31,8 +31,8 @@ generate SQL or enable execution dynamically at runtime.
 The backend build validates Trustfiles and embeds them. Run:
 
 ```bash
-cargo check --manifest-path backend/Cargo.toml
-cargo test --manifest-path backend/Cargo.toml trustfile
+cargo check
+cargo test trustfile
 ```
 
 For any change that enables execution, add or run an end-to-end test that
