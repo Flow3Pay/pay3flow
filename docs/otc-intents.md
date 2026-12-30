@@ -22,8 +22,35 @@ node experiments/otc-intents-wasm.mjs
 ```
 
 The Node test executes both Wasm modules in a simulated host with recorded
-1Click quotes, simulated NEAR receipts and real Ed25519 verification. Use a
-throwaway PostgreSQL database for the worker tests.
+1Click quotes, simulated NEAR receipts and real Ed25519 verification.
+
+For a local chain test, install the frontend dependencies and put
+[`near-sandbox`](https://github.com/near/near-sandbox-rs) 2.15.3 on PATH
+or set `NEAR_SANDBOX_BIN_PATH` to the executable. Fetch the nearcore test
+token from the same release. The test checks its SHA-256 before deployment.
+
+```sh
+pnpm --dir pay3flow-svelte-frontend install --frozen-lockfile
+ft=$(mktemp)
+gh api 'repos/near/nearcore/contents/runtime/near-test-contracts/res/fungible_token.wasm?ref=2.15.3' \
+  --jq .content | base64 -d > "$ft"
+node experiments/otc-intents-sandbox.mjs "$ft"
+rm "$ft"
+```
+
+The test starts an isolated loopback node with disposable keys. It removes
+deployment keys, attempts unauthorized calls, checks short and duplicate
+transfers and refunds an unmatched order. It disables `ft_transfer` on the
+test token to verify rollback, restores the token and checks the payout,
+fee and costs after retry. For the Solana route it verifies the signed
+quote and pays the solver deposit address on the local chain. Once the
+recorded quote expires it checks rejection instead. To exercise a new
+reservation, pass a fresh signed response to the same request as a second
+file argument. The simulated host above always replays the recorded success
+path. The sandbox simulates the Intents sender, EVER receipt and external
+delivery. It sends no mainnet transactions.
+
+Use a throwaway PostgreSQL database for the worker tests.
 
 ```sh
 OTC_TEST_DATABASE_URL="$TEST_DATABASE_URL" cargo test --locked -p pay3flow-otc \

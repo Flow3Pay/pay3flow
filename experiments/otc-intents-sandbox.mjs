@@ -1,0 +1,269 @@
+// Run after scripts/build-otc-intents.sh. See docs/otc-intents.md for the
+// pinned nearcore test token and sandbox. Uses only a fresh local chain.
+import assert from 'node:assert/strict'
+import { execFileSync, spawn } from 'node:child_process'
+import { createHash, randomUUID } from 'node:crypto'
+import { once } from 'node:events'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { createServer } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+
+const require = createRequire(new URL('../pay3flow-svelte-frontend/package.json', import.meta.url))
+const near = require('@near-js/transactions')
+const fromNear = createRequire(require.resolve('@near-js/transactions'))
+const { KeyPair } = fromNear('@near-js/crypto')
+const { baseDecode } = fromNear('@near-js/utils')
+const action = near.actionCreators
+const binary = process.env.NEAR_SANDBOX_BIN_PATH || 'near-sandbox'
+const ft = readFileSync(process.argv[2])
+const hash = bytes => createHash('sha256').update(bytes).digest()
+assert.equal(hash(ft).toString('hex'), 'b10ed11ac6d60698c6809ef7e96b578f2e5768354fe4b15d044843c2b6ab8a04')
+const direct = 'example.near', swap = 'swap.near', token = 'usdt.tether-token.near'
+const wasm = mode => readFileSync('contracts/otc-intents/target/otc-' + mode + '.wasm')
+const home = mkdtempSync(join(tmpdir(), 'otc-near-'))
+const read = file => JSON.parse(readFileSync(join(home, file)))
+const local = '127.0.0.1'
+let node, endpoint, owner
+const commandKey = KeyPair.fromRandom('ed25519')
+
+async function freePort() {
+  const server = createServer().listen(0, local)
+  await once(server, 'listening')
+  const port = server.address().port
+  server.close()
+  return local + ':' + port
+}
+
+async function rpc(method, params) {
+  const response = await fetch(endpoint, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params })
+  })
+  const { result, error } = await response.json()
+  if (error) throw Error(JSON.stringify(error))
+  return result
+}
+
+async function start() {
+  execFileSync(binary, ['--home', home, 'init', '--fast'])
+  owner = KeyPair.fromRandom('ed25519')
+  const genesis = read('genesis.json')
+  genesis.records.find(r => r.AccessKey?.account_id === 'near').AccessKey.public_key =
+    owner.getPublicKey().toString()
+  writeFileSync(join(home, 'genesis.json'), JSON.stringify(genesis))
+  const config = read('config.json')
+  config.telemetry.endpoints = []
+  config.network.boot_nodes = ''
+  writeFileSync(join(home, 'config.json'), JSON.stringify(config))
+  const addr = await freePort()
+  endpoint = 'http://' + addr
+  node = spawn(binary, ['--home', home, 'run', '--rpc-addr', addr, '--network-addr', await freePort()], {
+    stdio: ['ignore', 'ignore', 'inherit'],
+    env: { ...process.env, RUST_LOG: 'error', RAYON_NUM_THREADS: '1', TOKIO_WORKER_THREADS: '2' }
+  })
+  for (let i = 0; i < 180; ++i) {
+    if (node.exitCode !== null || node.signalCode) throw Error('Sandbox stopped during startup')
+    const status = await rpc('status', []).catch(() => null)
+    if (status?.sync_info.latest_block_height > 3) return
+    await delay(250)
+  }
+  throw Error('Sandbox did not produce blocks')
+}
+
+async function send(signer, receiver, actions, key = owner) {
+  const pk = key.getPublicKey()
+  const access = await rpc('query', {
+    request_type: 'view_access_key', finality: 'optimistic', account_id: signer, public_key: pk.toString()
+  })
+  const transaction = near.createTransaction(signer, pk, receiver, BigInt(access.nonce) + 1n,
+    actions, baseDecode(access.block_hash))
+  const { signature } = key.sign(hash(transaction.encode()))
+  const signed = new near.SignedTransaction({
+    transaction, signature: new near.Signature({ keyType: 0, data: signature })
+  })
+  const result = await rpc('broadcast_tx_commit', [Buffer.from(signed.encode()).toString('base64')])
+  if (result.status.Failure) throw Error(JSON.stringify(result.status.Failure))
+  return result.receipts_outcome.map(r => r.outcome.status.Failure).filter(Boolean)
+}
+async function view(account_id, method_name, args) {
+  const response = await rpc('query', {
+    request_type: 'call_function', finality: 'optimistic', account_id, method_name,
+    args_base64: Buffer.from(JSON.stringify(args)).toString('base64')
+  })
+  return JSON.parse(Buffer.from(response.result))
+}
+const call = (method, args, deposit = 0n, gas = 160n) =>
+  action.functionCall(method, args, gas * 10n ** 12n, deposit)
+const command = (op, id, data = {}) =>
+  send(direct, direct, [call('command', { op, id, ...data })], commandKey)
+const balance = account_id => view(token, 'ft_balance_of', { account_id })
+
+// Keep storage_deposit working, but make the second action in the same
+// receipt fail. Only the test token is upgraded, preserving its state.
+async function interruptTransfer(id, recipient, gross) {
+  const offline = Buffer.from(ft)
+  const name = Buffer.from('\x0bft_transfer\x00') // length, function name, export kind
+  const offset = offline.indexOf(name)
+  assert.ok(offset > 0 && offset === offline.lastIndexOf(name))
+  offline.write('xt_transfer', offset + 1)
+  await send(token, token, [action.deployContract(offline)])
+  const failed = await command('progress', id)
+  assert.match(JSON.stringify(failed), /MethodNotFound/)
+  assert.equal((await view(direct, 'order', { id })).phase, 'PayoutDue')
+  assert.equal(await balance(direct), gross)
+  assert.equal(await balance(recipient), '0')
+  assert.equal(await view(token, 'storage_balance_of', { account_id: recipient }), null)
+  await send(token, token, [action.deployContract(ft)])
+  console.log('Failed ft_transfer rolled back both registration and payment')
+}
+
+async function deploy() {
+  for (const account of ['tether-token.near', token, 'intents.near', swap, direct]) {
+    const parent = account.slice(account.indexOf('.') + 1)
+    const funding = account === token ? 25n : 100n
+    await send(parent, account, [action.createAccount(), action.transfer(funding * 10n ** 24n),
+      action.addKey(owner.getPublicKey(), action.fullAccessKey())])
+  }
+  await send(token, token, [action.deployContract(ft),
+    call('new_default_meta', { owner_id: 'intents.near', total_supply: '100000000' })])
+  await send(swap, swap, [action.deployContract(wasm('swap')), call('new', { escrow: direct }),
+    action.deleteKey(owner.getPublicKey())])
+  await send(direct, direct, [action.deployContract(wasm('direct')), call('new', {
+    swap, fee_recipient: 'fees.near', costs_recipient: 'costs.near', execution: '1000'
+  }), action.addKey(commandKey.getPublicKey(), action.functionCallAccessKey(direct, ['command'])),
+    action.deleteKey(owner.getPublicKey())])
+  await send('near', token, [call('storage_deposit', { account_id: direct, registration_only: true }, 10n ** 22n)])
+  const keys = async account_id => (await rpc('query', {
+    request_type: 'view_access_key_list', finality: 'optimistic', account_id
+  })).keys
+  assert.deepEqual(await keys(swap), [])
+  const remaining = await keys(direct)
+  assert.equal(remaining.length, 1)
+  assert.deepEqual(remaining[0].access_key.permission.FunctionCall.method_names, ['command'])
+  assert.equal(remaining[0].access_key.permission.FunctionCall.receiver_id, direct)
+  console.log('Both contracts deployed and sealed')
+}
+
+async function settle({ signedQuote, refund = false } = {}) {
+  const n = refund ? '3' : signedQuote ? '2' : '1'
+  const id = 'deposit' + n + '.near', order = randomUUID()
+  const wallet = '0:' + n.repeat(64)
+  const payer = 'buyer.near', buyer = '0:' + 'a'.repeat(64), seller = '0:' + 'b'.repeat(64)
+  const network = signedQuote ? 'solana' : 'near'
+  const payee = signedQuote?.quoteRequest.recipient ?? 'seller.near'
+  const amount = { net: '5150000', ever: '1000000000' }
+  const budget = '5500000', gross = '5655500'
+  const registration = { id, order, network: 'near', symbol: 'USDT', payer, payee: buyer,
+    ...amount, budget, gross, buy: true }
+  await command('register', id, { registration })
+  const phase = async () => (await view(direct, 'order', { id })).phase
+  const terms = { ...amount, payer, ever_payee: buyer, network: 'near', symbol: 'USDT',
+    budget, deposit: 'buy' + n }
+  const transfer = amount => call('ft_transfer_call', { receiver_id: direct, amount, msg: order }, 1n)
+  const before = await balance('intents.near')
+  const short = await send('intents.near', token, [transfer((BigInt(gross) - 1n).toString())])
+  assert.match(JSON.stringify(short), /FunctionCallError/)
+  assert.equal(await view(direct, 'credited', { id }), false)
+  assert.equal(await balance('intents.near'), before)
+  const deposit = transfer(gross)
+  assert.deepEqual(await send('intents.near', token, [deposit]), [])
+  assert.equal(await balance(direct), gross)
+  assert.equal(await view(direct, 'credited', { id }), true)
+  const remaining = await balance('intents.near')
+  const rejected = await send('intents.near', token, [deposit])
+  // A release Wasm panic may appear only as an unreachable instruction.
+  assert.match(JSON.stringify(rejected), /FunctionCallError/)
+  assert.equal(await balance('intents.near'), remaining)
+  assert.equal(await balance(direct), gross)
+  await assert.rejects(send(direct, token, [call('ft_transfer', {
+    receiver_id: 'intents.near', amount: gross
+  }, 1n)], commandKey), /ReceiverMismatch|DepositWithFunctionCall/)
+  await assert.rejects(send(direct, direct, [call('transferred', { id })], commandKey), /MethodNameMismatch/)
+  const costsBefore = BigInt(await balance('costs.near'))
+  const feesBefore = BigInt(await balance('fees.near'))
+  if (refund) {
+    await command('lock', id, { terms })
+    assert.equal(await phase(), 'RefundDue')
+    assert.deepEqual(await command('progress', id), [])
+    assert.equal(await phase(), 'Refunded')
+    assert.equal(await balance(payer), gross)
+    assert.equal(await balance(direct), '0')
+    assert.equal(BigInt(await balance('fees.near')), feesBefore)
+    assert.equal(BigInt(await balance('costs.near')), costsBefore)
+    console.log('Unmatched order refunded in full to the original payer')
+    return
+  }
+  const qr = KeyPair.fromRandom('ed25519')
+  const sale = { ...registration, id: wallet, order: randomUUID(), buy: false, network,
+    payer: seller, payee: '', key: Buffer.from(qr.getPublicKey().data).toString('base64') }
+  await command('register', wallet, { registration: sale })
+  const msg = ['pay3flow/otc/v3', sale.order, wallet, payee].join('\n')
+  const signature = Buffer.from(qr.sign(Buffer.from(msg)).signature).toString('base64')
+  await command('bind', wallet, { payee, signature })
+  const mirror = { ...amount, wallet, payer: seller, payee, network, output: budget, deposit: 'sale' + n }
+  await assert.rejects(command('lock', id, {
+    terms: { ...terms, mirror: { ...mirror, payee: 'attacker.near' } }
+  }), /FunctionCallError/)
+  await command('lock', id, { terms: { ...terms, mirror } })
+  if (signedQuote) {
+    const { quoteRequest, quote, timestamp, signature } = signedQuote
+    const { depositMode, appFees, insured, confidentiality, ...request } = quoteRequest
+    const fields = { ...request, ...quote, timestamp }
+    const invalid = await command('route', id, {
+      quote: { fields: { ...fields, depositAddress: 'f'.repeat(64) }, signature }
+    })
+    assert.match(JSON.stringify(invalid), /FunctionCallError/)
+    assert.equal(await phase(), 'Pricing')
+    const expiry = Math.min(Date.parse(quote.timeWhenInactive), Date.parse(request.deadline))
+    if (expiry <= Date.now() + 900000) {
+      const stale = await command('route', id, { quote: { fields, signature } })
+      assert.match(JSON.stringify(stale), /FunctionCallError/)
+      assert.equal(await phase(), 'Pricing')
+      console.log('Past the booking deadline. Checked stale quote rejection instead of solver payment.')
+      return
+    }
+    assert.deepEqual(await command('route', id, { quote: { fields, signature } }), [])
+  }
+  assert.equal(await phase(), 'Matched')
+  await command('release', id, { receipt: 'ever' + n })
+  assert.equal(await phase(), 'PayoutDue')
+  const recipient = signedQuote?.quote.depositAddress ?? payee
+  const paid = signedQuote?.quote.amountIn ?? amount.net
+  if (!signedQuote) await interruptTransfer(id, recipient, gross)
+  assert.deepEqual(await command('progress', id), [])
+  assert.equal(await balance(recipient), paid)
+  if (signedQuote) {
+    assert.equal(await phase(), 'Bridging')
+    await command('delivered', id, { receipt: 'delivery' + n })
+  }
+  assert.equal(await phase(), 'FeeDue')
+  assert.deepEqual(await command('progress', id), [])
+  assert.equal(BigInt(await balance('fees.near')) - feesBefore, 154500n)
+  assert.equal(await phase(), 'CostsDue')
+  assert.deepEqual(await command('progress', id), [])
+  assert.equal(BigInt(await balance('costs.near')) - costsBefore, 5501000n - BigInt(paid))
+  assert.equal(await phase(), 'Settled')
+  await assert.rejects(command('progress', id), /FunctionCallError/)
+  assert.equal(await balance(recipient), paid)
+  assert.equal(await balance(direct), '0')
+  console.log(network, 'escrow, QR signature, restricted access, callbacks, fee and costs passed')
+}
+
+try {
+  await start()
+  await deploy()
+  await settle()
+  await settle({ refund: true })
+  const signedQuote = JSON.parse(readFileSync(process.argv[3] ?? 'experiments/fixtures/signed-sol.json'))
+  await settle({ signedQuote })
+} finally {
+  if (node && node.exitCode === null && !node.signalCode) {
+    const exit = once(node, 'exit')
+    node.kill('SIGTERM')
+    await exit
+  }
+  rmSync(home, { recursive: true })
+}
