@@ -252,6 +252,11 @@ impl Service {
             tx.commit().await?;
             return Ok(result);
         }
+        if self.cfg.temp_wallets || self.cfg.intents_vault.is_some() {
+            return Err(Error::Conflict(
+                "create a funded mirror for this offer".into(),
+            ));
+        }
         let offer = repo::p2p::lock_public_offer(&tx, &offer_id)
             .await?
             .ok_or(Error::NotFound)?;
@@ -790,15 +795,16 @@ impl Service {
         let text = |key: &str| body[key].as_str().unwrap_or_default().to_string();
         let (chain, amount, sender, recipient) = match kind {
             "payment" => {
-                let temp = body["temp_wallet"]["address"].as_str();
+                let temp = body["temp_wallet"]["address"]
+                    .as_str()
+                    .or_else(|| body["vault_order"].as_str());
                 (
                     body["temp_wallet"]["chain"]
                         .as_str()
                         .or_else(|| body["stablecoin_network"].as_str())
                         .unwrap_or("ethereum"),
                     if temp.is_some() {
-                        // The temporary wallet receives the gross amount; the
-                        // worker withholds the fee and pays the net onward.
+                        // Escrow receives the gross amount including fees.
                         body["fee_policy"]["gross_units"]
                             .as_str()
                             .map(str::to_string)
@@ -2210,11 +2216,17 @@ impl Service {
         }
         repo::p2p::mark_attempts_checked(&client, polled_at, &checked).await?;
         drop(client);
-        if self.cfg.temp_wallets {
+        if self.cfg.temp_wallets || self.cfg.intents_vault.is_some() {
             let mut client = self.pool.get().await?;
             let tx = client.transaction().await?;
             repo::funding::expire(&tx).await?;
             tx.commit().await?;
+        }
+        if self.cfg.intents_vault.is_some() {
+            if let Err(error) = self.vault_tick().await {
+                tracing::warn!(%error,"otc.intents.settlement_failed");
+            }
+            self.ever_settlement_tick().await?;
         }
         if let Err(error) = self.temp_settlement_tick().await {
             tracing::warn!(error=%error, "otc.p2p.temp_settlement_failed");

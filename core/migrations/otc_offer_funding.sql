@@ -37,3 +37,9 @@ CREATE OR REPLACE VIEW otc_guest_order_access AS
  FROM otc_p2p_attempts a
  JOIN otc_login_wallets w ON w.chain=a.chain AND w.address=a.evidence #>> '{leg,sender}'
  WHERE a.funding_id IS NOT NULL AND a.state='verified' AND a.payer_actor LIKE 'guest:%';
+
+-- An unmatched bid refunds from the vault without any local wallet.
+ALTER TABLE otc_temp_settlements ALTER COLUMN wallet_id DROP NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS otc_vault_deposit_once
+ ON otc_offer_funding ((route->>'vault_contract'), (route->>'vault_order'))
+ WHERE route ? 'vault_order';

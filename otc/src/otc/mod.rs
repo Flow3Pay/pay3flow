@@ -37,6 +37,8 @@ mod temp_wallet;
 #[cfg(test)]
 mod tests;
 mod transfers;
+mod vault;
+pub use vault::sponsor::run as run_intents_sponsor;
 mod volumes;
 pub use wallet::{
     address as wallet_address, origin_host as wallet_origin_host, proof_wallet,

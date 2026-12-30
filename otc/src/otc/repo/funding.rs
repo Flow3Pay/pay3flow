@@ -154,6 +154,7 @@ impl Funding {
             JOIN otc_p2p_attempts a ON a.funding_id=o.id AND a.state='verified' AND a.trade_id IS NULL
             WHERE o.state='open' AND o.expires_at>clock_timestamp() AND o.actor<>$1 AND o.seller_ever<>$2
               AND ($3::uuid IS NULL OR o.id=$3)
+              AND (o.body->>'vault_contract') IS NOT DISTINCT FROM ($4::jsonb->>'vault_contract')
               AND o.body->>'direction'<>$4::jsonb->>'direction'
               AND o.body->>'ever_units'=$4::jsonb->>'ever_units'
               AND o.body->>'usdt_units'=$4::jsonb->>'usdt_units'
@@ -218,7 +219,7 @@ pub(crate) async fn attach(
     db: &(impl GenericClient + Sync),
     funding: Uuid,
     trade: Uuid,
-) -> Result<Uuid> {
+) -> Result<Option<Uuid>> {
     // The verified attempt identifies the *input* wallet, including when a
     // separate output wallet was reserved for a custodial route.
     let row = db
@@ -229,7 +230,11 @@ pub(crate) async fn attach(
             &[&funding, &trade],
         )
         .await?;
-    let input: Uuid = row.get(0);
+    let input: Option<Uuid> = row.get(0);
+    if input.is_none() {
+        db.query_one("SELECT 1 FROM otc_offer_funding WHERE id=$1 AND route ? 'vault_order' AND terms->>'direction'='buy'", &[&funding]).await?;
+        return Ok(None);
+    }
     if db.execute("UPDATE otc_temp_wallets SET trade_id=$2 WHERE funding_id=$1 AND trade_id IS NULL AND status='active'",
         &[&funding,&trade]).await? == 0 {return Err(invalid("funding wallet is missing"));}
     Ok(input)
@@ -248,7 +253,15 @@ pub(crate) async fn refund(db: &(impl GenericClient + Sync), id: Uuid) -> Result
     db.execute("INSERT INTO otc_p2p_trades(id,offer_id,owner_actor,taker_actor,body,state,idempotency_key,pay_by)
         VALUES($1,$2,$3,$3,$4,'cancelled',$5,now())", &[&trade,&id,&f.actor,&body,&trade.to_string()]).await?;
     let wallet = attach(db, id, trade).await?;
-    super::temp_wallets::insert_settlement(db, &trade, &wallet).await?;
+    if let Some(wallet) = wallet {
+        super::temp_wallets::insert_settlement(db, &trade, &wallet).await?;
+    } else {
+        db.execute(
+            "INSERT INTO otc_temp_settlements(trade_id) VALUES($1)",
+            &[&trade],
+        )
+        .await?;
+    }
     tracing::info!(%id,%trade,"otc.offer.refund_queued");
     Ok(())
 }
