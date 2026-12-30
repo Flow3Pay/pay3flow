@@ -288,7 +288,7 @@ fn components() -> Value {
                 "properties": {
                     "network": { "type": "string", "description": "Canonical OTC wallet network id." },
                     "address": { "type": "string", "description": "Canonical wallet address whose ownership was proven for this OTC account." },
-                    "custodial": { "type": "boolean", "description": "Use a temporary payout wallet for cross-network Intents delivery to this network and address. The extra transfer may delay delivery. The setting defaults to false and does not change accepted deals." },
+                    "custodial": { "type": "boolean", "description": "Legacy payout preference. New funded orders always withdraw from the Intents vault to the recorded destination." },
                     "created_at": { "type": "string", "format": "date-time", "nullable": true },
                     "updated_at": { "type": "string", "format": "date-time", "nullable": true }
                 }
@@ -338,15 +338,15 @@ fn components() -> Value {
             "properties": {
                 "id": {"type":"string","format":"uuid"},
                 "state": {"type":"string"},
-                "phase": {"type":"string","description":"Current participant transfer stage. A verified temporary-wallet deposit is not final delivery."},
+                "phase": {"type":"string","description":"Current transfer stage. Final deposit, EVER delivery, stablecoin withdrawal and fee settlement are distinct stages."},
                 "fee_policy": {
                     "type":"object", "additionalProperties":true,
                     "description":"Amounts are integer strings in six-decimal units. The stablecoin payer reviews the booked gross amount before confirming.",
                     "properties":{
                         "net_units":{"type":"string","description":"Agreed stablecoin payout."},
                         "fee_units":{"type":"string","description":"Service fee plus any booked WalletConnect supplement in USDT."},
-                        "route_cost_units":{"type":"string","description":"Positive difference between the quoted source amount and net, or zero. Set on new cross-network temporary-wallet deals in the payer's token."},
-                        "gross_units":{"type":"string","description":"Single temporary-wallet deposit including net, fee and any route cost."}
+                        "route_cost_units":{"type":"string","description":"Quoted deposit and withdrawal costs in the payer's token, separate from the platform fee."},
+                        "gross_units":{"type":"string","description":"Single deposit including seller net, platform fee and quoted route costs."}
                     }
                 },
                 "ever_delivered": { "type": "boolean", "description": "Confirmed delivery from the temporary EVER wallet to the buyer." },
@@ -378,7 +378,7 @@ fn components() -> Value {
                     "state":{"type":"string"},
                     "reference":{"type":"string","nullable":true},
                     "instructions":{"type":"object","description":"Send the exact leg.transfer_amount in atomic units to leg.recipient. For a connected wallet use call and post the reference to submit_path relative to /api/otc.",
-                        "properties":{"qr_deposit":{"type":"boolean","description":"External transfer. Encode only leg.recipient. TON and NEAR require the sender address and transaction reference. For TON, send the 64-digit hexadecimal sender wallet transaction hash or incoming message hash."},
+                        "properties":{"qr_deposit":{"type":"boolean","description":"External transfer. Encode only leg.recipient. NEAR also requires the sender address and transaction hash."},
                         "leg":{"type":"object","properties":{"chain":{"type":"string"},"sender":{"type":"string"},"recipient":{"type":"string"},"transfer_amount":{"type":"string"}}}}
                     }
                 }}
@@ -391,10 +391,10 @@ fn components() -> Value {
             "type": "object",
             "additionalProperties": true,
             "properties": {
-                "background_offers": {"type":"boolean","description":"Public P2P orders require a finalized deposit."},
+                "background_offers": {"type":"boolean","description":"Public P2P orders require a finalized Intents credit or EVER deposit."},
                 "qr_funding": {"type":"boolean","description":"Single-use order deposits and address entry are available without a wallet login."},
-                "funding_available": {"type":"boolean","description":"The P2P service and temporary wallets are enabled."},
-                "funding_networks": {"type":"array","items":{"type":"string"}},
+                "funding_available": {"type":"boolean","description":"P2P funding is configured with an Intents vault and independent observer. Individual orders still need a quote."},
+                "funding_networks": {"type":"array","items":{"type":"string","enum":["ethereum","solana","near"]}},
                 "wallet_login_available": {"type":"boolean"},
                 "wallet_login_chains": {
                     "type":"array","items":{"type":"string"},
@@ -1412,7 +1412,7 @@ const OPERATIONS: &[Operation] = &[
         "/api/otc/p2p/assets",
         "get",
         "List candidate OTC stablecoin routes",
-        "Return USDT/USDC routes available from the current token catalog and NEAR Intents provider; excludes TRON. Each paying asset lists its compatible destination_asset_ids. min_stablecoin_amount is the operator-configured min_usdt product floor; each asset includes effective_minimum and swap_minimums reports route technical floors. custody.readiness reports native balance thresholds and treasury readiness for configured EVM, NEAR, Solana, and TON networks. The worker funds only a deal wallet's native gas shortfall and persists the signed transfer before broadcast. On EVM the funding target covers the signed transfer's maximum gas cost. On TON the worker confirms the recipient's native credit through both indexers. A Solana replacement requires two finalized height and history checks against the stored expiry. A catalog match does not guarantee a current quote. The worker checks the deal wallet's token balance before payout and uses a fresh quote for an Intents deposit. If 1Click declines the pair before signing, the worker retries after two minutes.",
+        "For funded orders, list USDT and USDC candidates on Ethereum, Solana and NEAR. destination_asset_ids lists compatible representations of the same token. min_stablecoin_amount, effective_minimum and swap_minimums describe the configured and technical floors. custody.contract identifies the NEAR vault. custody.readiness describes reader configuration. An executable quote is checked during funding.",
         "Catalogs",
         false,
         false,
@@ -1421,7 +1421,7 @@ const OPERATIONS: &[Operation] = &[
         "/api/otc/offers/funding",
         "post",
         "Prepare a background order",
-        "Reserve a single-use wallet and return the exact deposit including fees. Select a specific opposite offer with target_id. After finality and payout address validation, orders match automatically or enter the order book. If the selected offer disappears, the worker refunds the deposit.",
+        "Return one 1Click deposit address for the NEAR Intents escrow or one temporary EverWallet. Send the exact gross amount including the 3% stablecoin fee, applicable supplement and quoted costs, or the EVER amount plus reserve. target_id selects a mirror. Final deposits match or enter the book. Loss of a selected target triggers a refund. The vault pays the seller after final EVER delivery and transfers the fee after withdrawal confirmation.",
         "OTC",
         true,
         true,
@@ -1439,7 +1439,7 @@ const OPERATIONS: &[Operation] = &[
         "/api/otc/offers/funding/{id}/address",
         "post",
         "Set a missing order address",
-        "The funding owner may bind a payout address or a TON or NEAR external sender once. Repeating the same address is safe. The address goes to FlowAML and does not prove wallet ownership.",
+        "Bind a missing payout address or NEAR external sender once. Repeating the same address is safe. The address goes to FlowAML and does not prove wallet ownership.",
         "OTC",
         true,
         true,
@@ -2463,7 +2463,7 @@ fn request_schema(path: &str, method: &str) -> Value {
         return json!({"type":"object", "additionalProperties":false, "required":["network","address","custodial"], "properties":{
             "network":{"type":"string","minLength":1,"maxLength":64,"description":"Supported OTC network id; aliases are canonicalized."},
             "address":{"type":"string","minLength":1,"maxLength":256,"description":"Wallet address already proven and attached to the authenticated OTC account."},
-            "custodial":{"type":"boolean","description":"When true, use an output temporary wallet for cross-network Intents settlement."}
+            "custodial":{"type":"boolean","description":"Legacy temporary payout preference. Funded Intents orders pay the booked recipient directly."}
         }});
     }
     if path == "/api/otc/avatar" && method == "post" {
