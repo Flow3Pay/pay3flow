@@ -1,18 +1,17 @@
 // Run from the repository root after building the release Wasm. Each call
 // gets fresh linear memory, persistent storage and a mock NEAR receipt.
+import { createHash } from 'node:crypto'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 
-const wasm = new WebAssembly.Module(readFileSync(
-  'contracts/otc-intents/target/wasm32-unknown-unknown/release/otc_intents.wasm'
-))
+const devices = ['alice.near', 'bob.near']
+const fee_recipient = 'fees.near'
 const vault = 'vault.near'
-const observer = 'observer.near'
-const fee_recipient = 'fee.near'
-let storage = new Map()
+let wasm
+let storage
 let blockTime = 100n
 
-function call(method, args, caller = observer, success = true) {
+function call(method, args, caller = devices[0], result = undefined) {
   const store = new Map(storage)
   const reg = new Map()
   const calls = []
@@ -52,7 +51,13 @@ function call(method, args, caller = observer, success = true) {
     promise_batch_then: (_, l, p) => env.promise_batch_create(l, p),
     promise_batch_action_function_call: action,
     promise_batch_action_function_call_weight: action,
-    promise_result(_, r) { reg.set(r, Buffer.alloc(0)); return success ? 1n : 2n },
+    sha256(l, p, r) { reg.set(r, createHash('sha256').update(read(l, p)).digest()) },
+    storage_remove(l, p, r) { const k = key(l, p); const present = get(k, r); store.delete(k); return present },
+    promise_result(_, r) {
+      reg.set(r, result === undefined ? Buffer.alloc(0) : Buffer.from(JSON.stringify(result)))
+      return result === false ? 2n : 1n
+    },
+    panic_utf8(l, p) { throw Error(read(l, p).toString()) },
     promise_return() {}
   }
   const instance = new WebAssembly.Instance(wasm, {
@@ -63,57 +68,125 @@ function call(method, args, caller = observer, success = true) {
   return output ?? calls
 }
 
-const terms = {
-  buy: true, symbol: 'USDT', network: 'near', asset: 'nep141:usdt.tether-token.near',
-  token: 'usdt.tether-token.near', payer: 'payer.near', payee: 'ever-buyer',
-  net: '5000000', gross: '5150000', budget: '5000000', ever: '1000000000', supplement: '0'
-}
-const id = 'bid.near'
-const seller = 'ever-deposit'
-const checkTransfer = (calls, receiver_id, amount) => {
-  assert.deepEqual(calls[0], {
-    to: 'intents.near', method: 'mt_transfer', deposit: '01' + '00'.repeat(15),
-    args: { receiver_id, token_id: terms.asset, amount, memo: id }
-  })
-  assert.equal(calls.length, 2)
-  assert.equal(calls[1].to, vault)
-  assert.equal(calls[1].method, 'resolved')
-  assert.deepEqual(calls[1].args, { id })
+function approve(method, args) {
+  assert.throws(() => call(method, args, 'server.near'))
+  call(method, args)
+  assert.throws(() => call(method, args))
+  return call(method, args, devices[1])
 }
 
-assert.throws(() => call('new', { observer, fee_recipient }), WebAssembly.RuntimeError)
-call('new', { observer, fee_recipient }, vault)
-assert.deepEqual(call('config', {}), { observer, fee_recipient, version: 1 })
-assert.throws(() => call('open', { id, terms }, 'attacker.near'), WebAssembly.RuntimeError)
-for (const [key, order] of [
-  [id, terms],
-  [seller, { ...terms, buy: false, payer: 'ever-seller', payee: 'seller.near', gross: '1050000000' }]
-]) {
-  call('open', { id: key, terms: order })
-  call('credit', { id: key, payer: order.payer, payee: order.payee, received: order.gross })
-  assert.equal(call('order', { id: key }).phase, 'Funded')
-  assert.equal(call('order', { id: key }).opened_at, 100)
+const sol = 'nep141:sol-c800a4bd850783ccb82c2b2c7e84175443606352.omft.near'
+const near = 'nep141:usdt.tether-token.near'
+const id = '11111111111111111111111111111111'
+const payee = 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB'
+const net = '5000000'
+const ever = '1000000000'
+const phase = () => call('order', { id }).phase
+const check = (calls, method, args) => {
+  assert.equal(calls.length, 2)
+  assert.equal(calls[0].to, 'intents.near')
+  assert.equal(calls[0].method, method)
+  assert.deepEqual(calls[0].args, args)
+  assert.equal(calls[1].to, vault)
 }
-blockTime = 200n
-call('pair', { id, seller })
-for (const key of [id, seller]) assert.equal(call('order', { id: key }).matched_at, 200)
-const dispatch = (receiver = 'quote.near') => call('dispatch', { id, refund: false, receiver })
-checkTransfer(dispatch(), 'quote.near', terms.net)
-assert.throws(() => call('resolved', { id }), WebAssembly.RuntimeError)
-call('resolved', { id }, vault, false)
-assert.throws(dispatch, WebAssembly.RuntimeError)
-checkTransfer(dispatch('next.near'), 'next.near', terms.net)
-call('resolved', { id }, vault)
-assert.equal(call('order', { id }).phase, 'Sent')
-const returned = amount => call('returned', { id, receiver: 'next.near', amount })
-assert.throws(() => returned('1'), WebAssembly.RuntimeError)
-returned(terms.net)
-checkTransfer(dispatch('third.near'), 'third.near', terms.net)
-call('resolved', { id }, vault)
-assert.throws(() => returned(terms.net), WebAssembly.RuntimeError)
-assert.throws(() => dispatch('fourth.near'), WebAssembly.RuntimeError)
-checkTransfer(call('delivered', { id }), fee_recipient, '150000')
-call('resolved', { id }, vault)
-for (const key of [id, seller]) assert.equal(call('order', { id: key }).phase, 'Settled')
-assert.throws(() => call('delivered', { id }), WebAssembly.RuntimeError)
-console.log('Wasm escrow, callbacks, replay protection and 3% fee passed')
+
+for (const swap of [false, true]) {
+  const mode = swap ? 'swap' : 'direct'
+  wasm = new WebAssembly.Module(readFileSync('contracts/otc-intents/target/otc-' + mode + '.wasm'))
+  storage = new Map()
+  const init = { devices, fee_recipient }
+  assert.throws(() => call('new', init))
+  assert.throws(() => call('new', { ...init, devices: [devices[0],devices[0]] }, vault))
+  call('new', init, vault)
+  assert.deepEqual(call('config', {}), { ...init, version: 2, swap })
+  const terms = {
+    network: 'solana', symbol: 'USDT', net, ever, budget: '5025000',
+    deposit: 'originTx', payer: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
+    ever_payee: '0:' + '1'.repeat(64),
+    mirror: {
+      network: swap ? 'near' : 'solana', net, ever, output: swap ? net : '5025000',
+      wallet: '0:' + '2'.repeat(64), deposit: 'saleTx', payer: '0:' + '3'.repeat(64),
+      payee: swap ? 'seller.near' : payee
+    }
+  }
+  assert.throws(() => call('lock', { id, terms }, 'server.near'))
+  call('lock', { id, terms })
+  assert.throws(() => call('lock', { id, terms: { ...terms, mirror: null } }, devices[1]))
+  assert.throws(() => call('revoke', { id }, 'server.near'))
+  call('revoke', { id })
+  const balance = approve('lock', { id, terms })
+  check(balance,'mt_balance_of',{ account_id: vault, token_id: sol })
+  assert.throws(() => call('checked', { id, debits: 0 }, 'server.near', '5175000'))
+  call('checked', { id, debits: 0 }, vault, '5174999')
+  assert.equal(phase(), 'Unconfirmed')
+  call('progress', { id })
+  call('checked', { id, debits: 0 }, vault, '5175000')
+  assert.throws(() => call('lock', { id, terms }))
+  const fill = { sender_id: 'solver.near', previous_owner_ids: ['solver.near'],
+    token_ids: [near], amounts: [net], msg: id }
+  assert.throws(() => call('mt_on_transfer', fill, 'server.near'))
+  if (swap) {
+    assert.equal(phase(), 'AwaitingFill')
+    assert.throws(() => call('release', { id, receipt: 'proof', paid_at: 100 }))
+    for (const wrong of [{ amounts: ['1'] }, { token_ids: [sol] }, { previous_owner_ids: ['other.near'] }]) {
+      assert.throws(() => call('mt_on_transfer', { ...fill, ...wrong }, 'intents.near'))
+    }
+    call('cancel_unfilled', { id })
+    assert.deepEqual(call('mt_on_transfer', fill, 'intents.near'), ['0'])
+    assert.throws(() => call('mt_on_transfer', fill, 'intents.near'))
+    assert.throws(() => call('cancel_unfilled', { id }, devices[1]))
+    call('transferred', { id }, vault, false)
+    check(call('progress', { id }), 'mt_transfer', {
+      receiver_id:'solver.near', token_id:sol, amount:terms.budget, memo:id
+    })
+    call('transferred', { id }, vault)
+  } else {
+    assert.throws(() => call('mt_on_transfer', fill, 'intents.near'))
+  }
+  assert.equal(phase(), 'Matched')
+  const release = { id, receipt: 'proof', paid_at: 100 }
+  assert.throws(() => call('release', { ...release, paid_at: 99 }))
+  const payment = approve('release', release)
+  const token = (swap ? near : sol).slice(7)
+  check(payment, 'ft_withdraw', { token, receiver_id:swap ? 'seller.near' : token,
+    amount:terms.mirror.output, memo:swap ? null : 'WITHDRAW_TO:' + payee, msg:null })
+  assert.throws(() => call('release', release))
+  assert.throws(() => call('withdrawn', { id }, vault, '1'))
+  assert.throws(() => call('progress', { id }))
+  call('withdrawn', { id }, vault, '0')
+  assert.deepEqual(call('progress', { id }), payment)
+  let fee = call('withdrawn', { id }, vault, terms.mirror.output)
+  if (!swap) {
+    assert.equal(phase(), 'Bridging')
+    fee = approve('delivered', { id, receipt: 'sellerTx' })
+  }
+  check(fee, 'mt_transfer', {receiver_id:fee_recipient, token_id:sol, amount:'150000', memo:id})
+  call('transferred', { id }, vault, false)
+  assert.deepEqual(call('progress', { id }), fee)
+  call('transferred', { id }, vault)
+  assert.equal(phase(), 'Settled')
+  assert.throws(() => call('progress', { id }))
+  const refund = { id: 'cancel.near', terms: { ...terms, network:'near', payer:'payer.near',
+    deposit:'nextTx', mirror:null } }
+  const read = approve('lock', refund)
+  const returned = call('checked', read[1].args, vault, '5175000')
+  check(returned, 'ft_withdraw', { token: near.slice(7), receiver_id:'payer.near',
+    amount:'5175000', msg:null, memo:null })
+  call('withdrawn', {id:refund.id}, vault, '5175000')
+  assert.equal(call('order', {id:refund.id}).phase,'Refunded')
+  if (swap) {
+    const second = { ...terms, deposit:'anotherTx',
+      mirror:{ ...terms.mirror, wallet:'0:' + '5'.repeat(64), deposit:'anotherSale' } }
+    const next = { id:payee, terms:second }
+    const checkBalance = approve('lock', next)
+    call('checked', checkBalance[1].args, vault, '5175000')
+    const calls = approve('cancel_unfilled', { id:payee })
+    assert.equal(calls[0].args.memo, 'WITHDRAW_TO:' + terms.payer)
+    assert.equal(calls[0].args.amount, '5175000')
+    assert.throws(() => call('mt_on_transfer', { ...fill, msg:payee }, 'intents.near'))
+    call('withdrawn', { id:payee }, vault, '5175000')
+    approve('delivered', { id:payee, receipt:'refundTx' })
+    assert.equal(call('order', {id:payee}).phase,'Refunded')
+  }
+  console.log(mode, 'Wasm approvals, ledger settlement, retries, fee and refund passed')
+}

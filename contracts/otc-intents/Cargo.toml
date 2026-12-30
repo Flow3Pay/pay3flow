@@ -10,6 +10,9 @@ license = "AGPL-3.0-or-later"
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+swap = []
+
 [dependencies]
 near-sdk = "5.24"
 
