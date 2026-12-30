@@ -13,6 +13,13 @@ use uuid::Uuid;
 
 mod relay;
 
+#[derive(Clone, Copy, PartialEq)]
+enum Quote {
+    Deposit,
+    Preview,
+    Withdrawal,
+}
+
 pub(super) fn field<'a>(data: &'a Value, key: &str) -> Result<&'a str> {
     data[key]
         .as_str()
@@ -60,8 +67,8 @@ impl Service {
         self.vault_account(swap)
     }
 
-    // Only the same-asset credit to the configured contract is executable.
-    // Outbound prices estimate reserves. No payout address is issued here.
+    // Executable quotes transfer the same asset. Only the vault exchanges
+    // tokens. The verifier independently checks the complete withdrawal.
     async fn vault_quote(
         &self,
         vault: &str,
@@ -69,11 +76,16 @@ impl Service {
         asset: &str,
         address: &str,
         amount: u128,
-        deposit: bool,
+        kind: Quote,
     ) -> Result<Value> {
+        let deposit = kind == Quote::Deposit;
+        let withdrawing = kind == Quote::Withdrawal;
+        if kind != Quote::Preview && source != asset {
+            return Err(Error::RouteUnavailable);
+        }
         let refund_origin = deposit && !address.is_empty();
         let request = json!({
-            "dry":!deposit,"swapType":"EXACT_OUTPUT","slippageTolerance":0,"depositMode":"SIMPLE",
+            "dry":kind==Quote::Preview,"swapType":if withdrawing {"EXACT_INPUT"} else {"EXACT_OUTPUT"},"slippageTolerance":0,"depositMode":"SIMPLE",
             "originAsset":source,"destinationAsset":asset,
             "depositType":if deposit {"ORIGIN_CHAIN"} else {"INTENTS"},
             "recipientType":if deposit {"INTENTS"} else {"DESTINATION_CHAIN"},
@@ -96,50 +108,51 @@ impl Service {
             .iter()
             .all(|(k, v)| response["quoteRequest"][k] == *v)
             || !quote["depositMemo"].is_null()
-            || units(quote, "amountOut")? != amount
+            || units(quote, if withdrawing { "amountIn" } else { "amountOut" })? != amount
         {
             return Err(invalid("1Click quote differs from escrow terms"));
         }
         Ok(quote.clone())
     }
 
-    // PoA burns the entire withdrawal and takes the relayer fee from it.
-    // A 1Click swap preview alone cannot price this direct contract call.
-    async fn bridge_cost(&self, network: &str, asset: &str, recipient: &str) -> Result<u128> {
-        let chain = match network {
-            "near" => return Ok(0),
-            "ethereum" => "eth:1",
-            "solana" => "sol:mainnet",
-            _ => return Err(Error::RouteUnavailable),
+    async fn withdrawal_quote(&self, body: &Value, refund: bool) -> Result<Value> {
+        let t = &body["vault_terms"];
+        let m = &t["mirror"];
+        let (network, recipient, input, minimum) = if refund {
+            let net = units(t, "net")?;
+            (
+                field(t, "network")?,
+                field(t, "payer")?,
+                units(t, "budget")? + (net * 3).div_ceil(100),
+                1,
+            )
+        } else {
+            (
+                field(m, "network")?,
+                field(m, "payee")?,
+                units(m, "output")?,
+                units(t, "net")?,
+            )
         };
-        let token = asset
-            .strip_prefix("nep141:")
+        if network == "near" {
+            return Ok(Value::Null);
+        }
+        let asset = pay3flow_wallets::intents_asset::token(network, field(t, "symbol")?)
             .ok_or(Error::RouteUnavailable)?;
-        #[cfg(not(test))]
-        let url = "https://bridge.chaindefuser.com/rpc?method=withdrawal_estimate";
-        #[cfg(test)]
-        let url = self
-            .near_intents
-            .as_ref()
-            .ok_or(Error::Disabled)?
-            .endpoint("bridge");
-        let response: Value = self
-            .http
-            .post(url)
-            .json(&json!({
-                "jsonrpc":"2.0","id":"otc","method":"withdrawal_estimate",
-                "params":[{"chain":chain,"token":token,"address":recipient}]
-            }))
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
+        let q = self
+            .vault_quote(
+                field(body, "vault_contract")?,
+                asset,
+                asset,
+                recipient,
+                input,
+                Quote::Withdrawal,
+            )
             .await?;
-        let estimate = &response["result"];
-        if estimate["token"]["defuseAssetId"] != asset || estimate["withdrawalFeeDecimals"] != 6 {
+        if units(&q, "minAmountOut")? < minimum {
             return Err(Error::RouteUnavailable);
         }
-        units(estimate, "withdrawalFee")
+        Ok(json!(field(&q, "depositAddress")?))
     }
 
     pub(super) async fn vault_deposit(
@@ -159,16 +172,23 @@ impl Service {
             None => match network {
                 "near" => "intents.near",
                 "ethereum" => "0x0000000000000000000000000000000000000001",
-                _ => "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+                // Dry pricing requires a recipient. Use a sample owner
+                // without an associated token account to include its rent.
+                "solana" => "7cuUHfeapsxvtXWy2WsCPHpqrjXucV7A86ieYcDMzTjW",
+                _ => return Err(Error::RouteUnavailable),
             },
         };
-        let cost = self
-            .bridge_cost(field(dest, "stablecoin_network")?, asset, recipient)
-            .await?;
-        let output = net.checked_add(cost).ok_or(Error::RouteUnavailable)?;
+        let output = if field(dest, "stablecoin_network")? == "near" {
+            net
+        } else {
+            let price = self
+                .vault_quote(vault, asset, asset, recipient, net, Quote::Preview)
+                .await?;
+            units(&price, "amountIn")?.max(net)
+        };
         let budget = if swap {
             let preview = self
-                .vault_quote(vault, source, asset, recipient, net, false)
+                .vault_quote(vault, source, asset, recipient, net, Quote::Preview)
                 .await?;
             output.max(units(&preview, "amountIn")?)
         } else {
@@ -183,7 +203,7 @@ impl Service {
                 source,
                 field(terms, "usdt_address")?,
                 locked,
-                true,
+                Quote::Deposit,
             )
             .await?;
         let id = order_address(network, field(&deposit, "depositAddress")?)?;

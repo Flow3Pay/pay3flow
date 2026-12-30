@@ -34,17 +34,6 @@ struct Fixture {
 
 pub(super) fn routes(pool: crate::db::DbPool) -> Router {
     Router::new()
-        .route("/v0/bridge",post(|Json(req):Json<Value>| async move {
-            assert_eq!(req["method"],"withdrawal_estimate");
-            let args=&req["params"][0];
-            let fee=match args["chain"].as_str().unwrap() {
-                "eth:1"=>"0",
-                "sol:mainnet"=>"25000",
-                _=>unreachable!()
-            };
-            let asset=format!("nep141:{}",args["token"].as_str().unwrap());
-            Json(json!({"result":{"token":{"defuseAssetId":asset},"withdrawalFeeDecimals":6,"withdrawalFee":fee}}))
-        }))
         .route("/verify", post(verify))
         .route("/v0/quote", post(quote))
         .route("/v0/status", get(status))
@@ -62,7 +51,26 @@ async fn quote(Json(request): Json<Value>) -> Json<Value> {
         assert_eq!(request["depositType"], "INTENTS");
         if request["originAsset"] == SOL && request["destinationAsset"] == NEAR {
             amount += 116123;
+        } else if request["destinationAsset"] == SOL {
+            amount += 25000;
         }
+    } else if request["depositType"] == "INTENTS" {
+        assert_eq!(request["swapType"], "EXACT_INPUT");
+        assert_eq!(request["originAsset"], request["destinationAsset"]);
+        assert_eq!(request["recipientType"], "DESTINATION_CHAIN");
+        assert_eq!(request["refundType"], "INTENTS");
+        assert!(matches!(
+            request["refundTo"].as_str(),
+            Some("escrow.near" | "swap.near")
+        ));
+        quote["minAmountOut"] = json!((amount
+            - if request["destinationAsset"] == SOL {
+                25000
+            } else {
+                0
+            })
+        .to_string());
+        quote["depositAddress"] = json!("b".repeat(64));
     } else {
         assert_eq!(request["depositType"], "ORIGIN_CHAIN");
         assert_eq!(request["recipientType"], "INTENTS");
@@ -140,7 +148,17 @@ async fn verify(
             assert_eq!(req["signature"], "qr-signature");
             return Json(json!({"ok":true}));
         }
-        "lock" => "Matched",
+        "lock" => {
+            if matches!(
+                req["terms"]["mirror"]["network"].as_str(),
+                Some("ethereum" | "solana")
+            ) {
+                assert_eq!(req["account"], "b".repeat(64));
+            }
+            "Matched"
+        }
+        "route" if req["refund"] == true => "Returning",
+        "route" => "Bridging",
         "release" => {
             assert!(req["receipt"].is_string());
             "Bridging"
@@ -222,7 +240,7 @@ async fn read(State(f): State<Fixture>, Json(req): Json<Value>) -> Json<Value> {
             if phase == "absent" {
                 Value::Null
             } else {
-                json!({"terms":terms,"phase":phase,"fill_deadline":9999999999u64,"ever_reference":row.get::<_,Option<String>>(2)})
+                json!({"terms":terms,"route":{"account":"b".repeat(64)},"phase":phase,"fill_deadline":9999999999u64,"ever_reference":row.get::<_,Option<String>>(2)})
             }
         }
         _ => unreachable!(),
@@ -369,8 +387,19 @@ async fn direct_solana_separates_inbound_and_bridge_costs_from_walletconnect_fee
         }
         selected = Some(deposit(&service, &order).await);
     }
-    service.vault_tick().await.unwrap();
     let db = service.pool.get().await.unwrap();
+    db.execute(
+        "UPDATE otc_p2p_trades SET body=body || $1::jsonb",
+        &[&json!({"fixture_auto":true,"fixture_phase":"absent"})],
+    )
+    .await
+    .unwrap();
+    service.vault_tick().await.unwrap();
+    assert!(crate::otc::repo::temp_wallets::due_ever_payouts(&db)
+        .await
+        .unwrap()
+        .is_empty());
+    service.vault_tick().await.unwrap();
     let payouts = crate::otc::repo::temp_wallets::due_ever_payouts(&db)
         .await
         .unwrap();

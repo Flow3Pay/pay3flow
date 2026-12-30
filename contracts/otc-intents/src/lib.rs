@@ -108,26 +108,21 @@ impl Terms {
         }
     }
 
-    fn withdrawal(&self, refund: bool) -> (&'static str, u128, near_sdk::serde_json::Value) {
-        let (network, recipient, amount) = if refund {
-            (&self.network, &self.payer, self.locked())
+    fn withdrawal(&self, refund: bool) -> (&'static str, u128, &str) {
+        if refund {
+            (self.asset(), self.locked(), &self.payer)
         } else {
             let s = self.mirror.as_ref().unwrap();
-            (&s.network, &s.payee, s.output.0)
-        };
-        let asset = token(network, &self.symbol);
-        let contract = asset.strip_prefix("nep141:").unwrap();
-        // The PoA token burns on transfer to itself with this exact memo.
-        let (receiver, memo) = if network == "near" {
-            (recipient.as_str(), None)
+            (token(&s.network, &self.symbol), s.output.0, &s.payee)
+        }
+    }
+
+    fn external(&self, refund: bool) -> bool {
+        if refund {
+            self.network != "near"
         } else {
-            (contract, Some(format!("WITHDRAW_TO:{recipient}")))
-        };
-        (
-            asset,
-            amount,
-            json!({"token":contract,"receiver_id":receiver,"amount":U128(amount),"memo":memo,"msg":null}),
-        )
+            self.mirror.as_ref().unwrap().network != "near"
+        }
     }
 }
 
@@ -153,7 +148,14 @@ enum Phase {
 }
 
 #[near(serializers = [json, borsh])]
+pub struct Route {
+    account: AccountId,
+    expires: u64,
+}
+
+#[near(serializers = [json, borsh])]
 pub struct Order {
+    route: Option<Route>,
     terms: Terms,
     phase: Phase,
     fill_deadline: Option<u64>,
@@ -227,10 +229,14 @@ impl Vault {
         self.orders.get(&id)
     }
 
-    pub fn lock(&mut self, id: String, terms: Terms) -> Promise {
+    pub fn lock(&mut self, id: String, terms: Terms, route: Option<Route>) -> Promise {
         self.require_verifier();
         require!(!self.orders.contains_key(&id));
         terms.validate(&id);
+        require!(terms.external(terms.mirror.is_none()) == route.is_some());
+        if let Some(route) = &route {
+            self.reserve_route(route);
+        }
         require!(self
             .used
             .insert(format!("deposit:{}:{}", terms.network, terms.deposit)));
@@ -241,6 +247,7 @@ impl Vault {
         self.orders.insert(
             id.clone(),
             Order {
+                route,
                 terms,
                 phase: Phase::Unconfirmed,
                 fill_deadline: None,
@@ -272,7 +279,7 @@ impl Vault {
         *reserved += t.locked();
         if t.mirror.is_none() {
             order.phase = Phase::RefundDue;
-            return Some(self.advance(id));
+            return self.pay(id);
         }
         if SWAP {
             order.phase = Phase::AwaitingFill;
@@ -289,12 +296,13 @@ impl Vault {
     /// Unfilled swaps can only return to the original payer. A late fill
     /// cannot race a refund past the deadline.
     #[cfg(feature = "swap")]
-    pub fn cancel_unfilled(&mut self, id: String) -> Promise {
+    pub fn cancel_unfilled(&mut self, id: String) -> Option<Promise> {
         self.require_verifier();
         let order = self.orders.get_mut(&id).unwrap();
         require!(order.phase == Phase::AwaitingFill && now() >= order.fill_deadline.unwrap());
         order.phase = Phase::RefundDue;
-        self.advance(id)
+        order.route = None; // A seller quote can never serve as a payer refund.
+        self.pay(id)
     }
 
     #[cfg(feature = "swap")]
@@ -382,15 +390,47 @@ impl Vault {
         let order = self.orders.get_mut(&id).unwrap();
         order.ever_reference = Some(receipt);
         order.phase = Phase::PayoutDue;
-        Some(self.advance(id))
+        self.pay(id)
     }
 
-    /// A burn is not evidence of a successful Ethereum or Solana payout.
-    pub fn delivered(&mut self, id: String, receipt: String) -> Option<Promise> {
+    /// Refresh an expired quote or prepare an unfilled swap refund.
+    pub fn route(&mut self, id: String, refund: bool, route: Route) -> Promise {
+        self.require_verifier();
+        let order = self.orders.get(&id).unwrap();
+        require!(
+            order.phase
+                == if refund {
+                    Phase::RefundDue
+                } else {
+                    Phase::PayoutDue
+                }
+        );
+        require!(order.terms.external(refund));
+        self.reserve_route(&route);
+        self.orders.get_mut(&id).unwrap().route = Some(route);
+        self.advance(id)
+    }
+
+    /// Confirm the specific 1Click transfer credited by this vault.
+    pub fn delivered(
+        &mut self,
+        id: String,
+        receipt: String,
+        account: AccountId,
+    ) -> Option<Promise> {
         let phase = self.orders.get(&id).unwrap().phase;
         require!(matches!(phase, Phase::Bridging | Phase::Returning) && reference(&receipt));
         self.require_verifier();
-        require!(self.used.insert(format!("delivery:{receipt}")));
+        require!(
+            self.orders
+                .get(&id)
+                .unwrap()
+                .route
+                .as_ref()
+                .unwrap()
+                .account
+                == account
+        );
         let order = self.orders.get_mut(&id).unwrap();
         order.delivery = Some(receipt);
         if phase == Phase::Returning {
@@ -401,7 +441,30 @@ impl Vault {
         Some(self.advance(id))
     }
 
-    /// Every withdrawal has a verifier-recorded transaction hash for bridge tracking.
+    fn reserve_route(&mut self, route: &Route) {
+        require!(
+            route.expires > now()
+                && route.account.as_str().len() == 64
+                && route
+                    .account
+                    .as_str()
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit())
+        );
+        require!(self.used.insert(format!("route:{}", route.account)));
+    }
+
+    fn pay(&mut self, id: String) -> Option<Promise> {
+        let order = self.orders.get(&id).unwrap();
+        if order.terms.external(order.phase == Phase::RefundDue)
+            && order.route.as_ref().is_none_or(|r| r.expires <= now())
+        {
+            return None;
+        }
+        Some(self.advance(id))
+    }
+
+    /// Only retry obligations with no successful payment.
     pub fn progress(&mut self, id: String) -> Promise {
         self.require_verifier();
         if self.orders.get(&id).unwrap().phase == Phase::AwaitingFill {
@@ -440,7 +503,16 @@ impl Vault {
             PayoutDue | RefundDue => {
                 let refund = order.phase == RefundDue;
                 order.phase = if refund { Refunding } else { Paying };
-                ledger("ft_withdraw", t.withdrawal(refund).2, 1, 70)
+                let (asset, amount, recipient) = t.withdrawal(refund);
+                if t.external(refund) {
+                    let route = order.route.as_ref().unwrap();
+                    require!(route.expires > now());
+                    let args = json!({"receiver_id":route.account,"token_id":asset,"amount":U128(amount),"memo":id});
+                    return ledger("mt_transfer", args, 1, 40)
+                        .then(callback.with_static_gas(Gas::from_tgas(20)).routed(id));
+                }
+                let args = json!({"token":&asset[7..],"receiver_id":recipient,"amount":U128(amount),"memo":null,"msg":null});
+                ledger("ft_withdraw", args, 1, 70)
                     .then(callback.with_static_gas(Gas::from_tgas(95)).withdrawn(id))
             }
             _ => panic!("no pending obligation"),
@@ -472,6 +544,26 @@ impl Vault {
     }
 
     #[private]
+    pub fn routed(
+        &mut self,
+        id: String,
+        #[callback_result] result: Result<(), near_sdk::PromiseError>,
+    ) {
+        use Phase::*;
+        let order = self.orders.get_mut(&id).unwrap();
+        let refund = order.phase == Refunding;
+        require!((refund || order.phase == Paying) && order.terms.external(refund));
+        if result.is_err() {
+            order.route = None;
+            order.phase = if refund { RefundDue } else { PayoutDue };
+            return;
+        }
+        let (asset, amount, _) = order.terms.withdrawal(refund);
+        order.phase = if refund { Returning } else { Bridging };
+        self.debit(asset, amount);
+    }
+
+    #[private]
     pub fn withdrawn(
         &mut self,
         id: String,
@@ -481,7 +573,8 @@ impl Vault {
         let order = self.orders.get_mut(&id).unwrap();
         let refund = order.phase == Refunding;
         require!(refund || order.phase == Paying);
-        let (asset, amount, args) = order.terms.withdrawal(refund);
+        require!(!order.terms.external(refund));
+        let (asset, amount, _) = order.terms.withdrawal(refund);
         // Only an explicit zero means Intents restored the entire amount.
         // A missing or partial result must never authorize a second payment.
         let used = used.expect("ambiguous withdrawal").0;
@@ -490,12 +583,7 @@ impl Vault {
             return None;
         }
         require!(used == amount);
-        order.phase = match (refund, args["memo"].is_null()) {
-            (true, true) => Refunded,
-            (true, false) => Returning,
-            (false, true) => FeeDue,
-            (false, false) => Bridging,
-        };
+        order.phase = if refund { Refunded } else { FeeDue };
         let fee = order.phase == FeeDue;
         self.debit(asset, amount);
         fee.then(|| self.advance(id))
@@ -607,15 +695,15 @@ mod tests {
         let t = terms();
         let (_, amount, args) = t.withdrawal(true);
         assert_eq!(amount, 5_150_000);
-        assert_eq!(args["receiver_id"], "alice.near");
-        assert_eq!(args["memo"], json!(null));
+        assert_eq!(args, "alice.near");
+        assert!(!t.external(true));
         let (_, amount, args) = t.withdrawal(false);
         assert_eq!(amount, 5_000_000);
-        assert_eq!(args["receiver_id"], "bob.near");
+        assert_eq!(args, "bob.near");
     }
 
     #[test]
-    fn bridge_memo_is_derived_from_destination() {
+    fn external_delivery_keeps_the_booked_asset_amount_and_payee() {
         for (network, recipient) in [
             ("ethereum", format!("0x{}", "a".repeat(40))),
             ("solana", near_sdk::bs58::encode([1; 32]).into_string()),
@@ -627,8 +715,8 @@ mod tests {
             s.output = U128(5_010_000);
             let (asset, amount, args) = t.withdrawal(false);
             assert_eq!(asset, token(network, "USDT"));
-            assert_eq!(args["receiver_id"], args["token"]);
-            assert_eq!(args["memo"], format!("WITHDRAW_TO:{recipient}"));
+            assert_eq!(args, recipient);
+            assert!(t.external(false));
             assert_eq!(amount, 5_010_000);
         }
     }

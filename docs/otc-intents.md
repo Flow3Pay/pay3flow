@@ -24,7 +24,7 @@ provide no proof of EVER receipt. The verifier uses [replicated HTTPS outcalls](
 and [threshold Ed25519 signing](https://docs.internetcomputer.org/guides/chain-fusion/solana).
 This adds a consensus and oracle assumption. It is neither an Everscale
 validator light client nor an atomic exchange. Trust the IC subnet, the two
-independent providers pinned per chain, the 1Click and PoA APIs, the ledger
+independent providers pinned per chain, 1Click and its selected bridge, the ledger
 and deployed code. A public RPC endpoint may rate limit replicated requests.
 Test the chosen readers for consensus, latency and capacity before enabling
 a pair. A reader outage or disagreement stops progress.
@@ -223,10 +223,11 @@ existing refund path. A fully specified order needs no further browser session.
    on Ethereum, Solana and NEAR. The service fee in atomic units is
    `ceil(net × 3 / 100)` for any net, with no connector surcharge. For example
    5 USDT costs 5.15 before infrastructure costs and 11.889 costs 12.24567.
-   The [PoA withdrawal estimate](https://github.com/defuse-protocol/sdk-monorepo/blob/983d2ac35f67d2def9e3740f75add05e0c5d00d9/packages/intents-sdk/src/bridges/poa-bridge/poa-bridge.ts)
-   funds the outbound reserve. A cross-network order also uses a dry preview
-   to price the taker's input budget. The only executable 1Click quote credits
-   the contract with the **same asset** from the origin chain. The buyer sends
+   A dry 1Click exact-output quote from Intents to the destination chain
+   prices the outbound reserve for Ethereum or Solana. A cross-network order
+   also uses a dry preview to price the taker's input budget. The executable
+   inbound quote credits the contract with the **same asset** from the
+   origin chain. Only the swap vault exchanges assets. The buyer sends
    exactly `gross_units`, including the input budget, service fee and inbound
    costs. `route_cost_units` excludes the fee. With 0.025 outbound and 0.001
    inbound cost the direct 5 USDT example requires **5.176 USDT**.
@@ -234,7 +235,13 @@ existing refund path. A fully specified order needs no further browser session.
    bid can match only on its source network. The service verifies final deposits,
    checks 1Click success and pairs exact quantities. The verifier rechecks
    the finalized stablecoin transfer, 1Click credit, seller's incoming
-   message and bridge fee against the registered terms before signing `lock`.
+   message and outgoing quote against the registered terms before signing `lock`.
+   For external delivery the verifier looks up a pending, unused 1Click
+   exact-input quote. It requires the same token on both sides, a fixed amount
+   and recipient, at least the seller's net, no app fees and refunds to the
+   vault on Intents. It binds the unique deposit account to this order and
+   direction. More than 15 minutes must remain before the earliest deadline
+   or inactivity cutoff. The vault stops using the quote 10 minutes early.
    The contract checks distinct references, matching amounts,
    destination, mode and available unreserved ledger balance. An unmatched
    cancellation, expiry or lost target uses `mirror=null` for a return to the
@@ -254,11 +261,12 @@ existing refund path. A fully specified order needs no further browser session.
    both readers. The vault checks the send timestamp against the actual
    match and consumes the proof once. The contract calls
    [ft_withdraw](https://github.com/near/intents/blob/2709cb80e6ad38bb73c6ffe4708a29e9b644ad84/contracts/defuse/src/contract/tokens/nep141/withdraw.rs)
-   to the fixed NEAR recipient (register token storage first) or burns through
-   the [PoA token](https://github.com/near/intents/blob/2709cb80e6ad38bb73c6ffe4708a29e9b644ad84/contracts/poa/token/src/lib.rs)
-   using `WITHDRAW_TO:<address>`. For `Bridging` or `Returning`, the verifier
-   traces its signed NEAR transaction hash through PoA `withdrawal_status`
-   to the final ERC-20 log or SPL balance change. It verifies the asset,
+   to the fixed NEAR recipient (register token storage first). For Ethereum
+   and Solana the contract uses `mt_transfer` to fund the verified 1Click
+   account on Intents. This lets 1Click select the current bridge, including
+   [assets migrated to Omni Bridge](https://github.com/defuse-protocol/sdk-monorepo/blob/983d2ac35f67d2def9e3740f75add05e0c5d00d9/packages/intents-sdk/src/constants/poa-tokens-migrated-to-omni-bridge.ts).
+   For `Bridging` or `Returning`, the verifier follows that account's successful
+   quote to the final ERC-20 log or SPL balance change. It verifies the asset,
    recipient and amount before signing `delivered`. The seller must receive at
    least the net. A refund must credit the payer after bridge costs.
 5. The contract automatically sends the 3% in the original token to the
@@ -291,12 +299,16 @@ near contract call-function as-transaction intents.near mt_transfer_call json-ar
 
 Check `order` on the contract, both RPCs, `otc.intents.*` and
 `otc_temp_settlements.last_error`. The relay automatically retries `progress`
-in `Unconfirmed`, `SolverDue`, `PayoutDue`, `RefundDue` or `FeeDue`.
-The contract determines the action, amount and receiver. Only an explicit zero
-withdrawal result permits a new withdrawal. A partial or missing result,
-disagreement, bridge delay or fee increase must be investigated. A resting
-order uses a provisional address for pricing. The verifier checks actual fees
-before matching. If costs rise, wait
-for adequate coverage. If a bridge delivers less than net the fee remains
-blocked. Investigate with the bridge provider. Never pay twice or reuse a
-deposit address. Debug tracing for verification and broadcasts is opt-in.
+in `Unconfirmed`, `SolverDue` or `FeeDue`. For `PayoutDue` or `RefundDue`
+it retries `progress` after a zero NEAR withdrawal result, or requests a
+verified `route` after an expired quote, failed ledger transfer or unfilled
+swap. Cancelling a swap discards any seller quote. A new refund quote must
+pay the proven sender. The vault determines the action, amount and receiver.
+
+A resting order uses a provisional address for dry pricing. The Solana
+estimate allows for creating an associated token account. The verifier
+checks actual coverage before matching. If costs rise, the relay waits for
+adequate coverage. After a successful ledger transfer, a partial delivery,
+provider refund to the vault, missing receipt or disagreement stops settlement
+and blocks fee collection. Investigate with the provider. Never pay twice
+or reuse a deposit address. Debug tracing for verification and broadcasts is opt-in.

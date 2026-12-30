@@ -100,6 +100,8 @@ impl Service {
             "" if order.is_null() => "lock",
             "Matched" if reference.is_some() => "release",
             "Returning" | "Bridging" => "delivered",
+            "PayoutDue" if body["vault_terms"]["mirror"]["network"] != "near" => "route",
+            "RefundDue" if body["vault_terms"]["network"] != "near" => "route",
             "Unconfirmed" | "PayoutDue" | "SolverDue" | "RefundDue" | "FeeDue" => "progress",
             "AwaitingFill" if swap => {
                 if order["fill_deadline"].as_u64().ok_or(Error::Unavailable)?
@@ -131,10 +133,17 @@ impl Service {
             }
             _ => return Ok(()),
         };
+        let refund = matches!(phase, "RefundDue" | "Returning")
+            || (op == "lock" && body["vault_terms"]["mirror"].is_null());
+        let account = match op {
+            "lock" | "route" => self.withdrawal_quote(body, refund).await?,
+            "delivered" => json!(field(&order["route"], "account")?),
+            _ => Value::Null,
+        };
         self.verifier_request(
             swap,
             json!({"op":op,"id":body["vault_order"],"terms":body["vault_terms"],
-            "receipt":reference,"refund":phase=="Returning"}),
+            "receipt":reference,"refund":refund,"account":account}),
         )
         .await
     }

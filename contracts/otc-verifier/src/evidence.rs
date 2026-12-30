@@ -154,77 +154,151 @@ pub(super) async fn deposits(
             units(&s.ever)?,
         )?;
         check(sale["now"].as_u64().is_some_and(|v| v >= *at))?;
-        if s.network != "near" {
-            let dest =
-                intents_asset::token(&s.network, &s.symbol).ok_or("unsupported destination")?;
-            let params =
-                json!([{"chain":bridge_chain(&s.network)?,"token":&dest[7..],"address":s.payee}]);
-            let report = reader
-                .read(BRIDGE, rpc("withdrawal_estimate", params))
-                .await?;
-            let fee = &report["result"];
-            check(
-                fee["token"]["defuseAssetId"] == dest
-                    && fee["withdrawalFeeDecimals"] == 6
-                    && number(&fee["withdrawalFee"])? <= units(&b.output)? - units(&b.net)?,
-            )?;
-        }
     }
     Ok(())
 }
 
-const BRIDGE: &str = "https://bridge.chaindefuser.com/rpc";
-fn bridge_chain(network: &str) -> Result<&'static str> {
-    match network {
-        "ethereum" => Ok("eth:1"),
-        "solana" => Ok("sol:mainnet"),
-        _ => Err("not a bridge withdrawal"),
-    }
+// External delivery is a same-asset transfer from the vault on Intents.
+// The provider chooses the bridge. It must have no alternative payee, fee
+// recipient or refund authority, even if the matcher created the quote.
+pub(super) struct Withdrawal<'a> {
+    network: &'a str,
+    symbol: &'a str,
+    payee: &'a str,
+    vault: &'a str,
+    amount: u128,
+    minimum: u128,
 }
 
-pub(super) async fn delivery(
-    cfg: &Config,
-    reader: &impl Reader,
-    t: &Value,
-    hash: &str,
-    refund: bool,
-) -> Result<String> {
-    let (network, to, minimum) = if refund {
-        (field(t, "network")?, field(t, "payer")?, 1)
-    } else {
-        let m = &t["mirror"];
-        (field(m, "network")?, field(m, "payee")?, number(&t["net"])?)
-    };
-    let symbol = field(t, "symbol")?;
-    let asset = intents_asset::token(network, symbol).ok_or("unsupported destination")?;
-    let result = reader
-        .read(
-            BRIDGE,
-            rpc("withdrawal_status", json!([{"withdrawal_hash":hash}])),
-        )
-        .await?;
-    let withdrawal = one(&result["result"]["withdrawals"])?;
-    let data = &withdrawal["data"];
-    check(
-        withdrawal["status"] == "COMPLETED"
-            && data["tx_hash"] == hash
-            && data["chain"] == bridge_chain(network)?
-            && data["near_token_id"] == asset[7..]
-            && same(field(data, "address")?, to),
-    )?;
-    let receipt = field(data, "transfer_tx_hash")?;
-    Transfer {
-        network,
-        symbol,
-        to,
-        from: None,
-        amount: minimum,
-        hash: receipt,
-        after: 0,
+impl<'a> Withdrawal<'a> {
+    pub(super) fn new(t: &'a Value, vault: &'a str, refund: bool) -> Result<Self> {
+        let net = number(&t["net"])?;
+        let (network, payee, amount, minimum) = if refund {
+            (
+                field(t, "network")?,
+                field(t, "payer")?,
+                number(&t["budget"])? + (net * 3).div_ceil(100),
+                1,
+            )
+        } else {
+            let m = &t["mirror"];
+            (
+                field(m, "network")?,
+                field(m, "payee")?,
+                number(&m["output"])?,
+                net,
+            )
+        };
+        Ok(Self {
+            network,
+            symbol: field(t, "symbol")?,
+            payee,
+            vault,
+            amount,
+            minimum,
+        })
     }
-    .verify(cfg, reader)
-    .await?;
-    Ok(receipt.into())
+
+    async fn status(&self, reader: &impl Reader, account: &str) -> Result<Value> {
+        check(
+            matches!(self.network, "solana" | "ethereum")
+                && account.len() == 64
+                && account
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+        )?;
+        let asset =
+            intents_asset::token(self.network, self.symbol).ok_or("unsupported destination")?;
+        let status = reader
+            .read(
+                &format!("https://1click.chaindefuser.com/v0/status?depositAddress={account}"),
+                None,
+            )
+            .await?;
+        let response = &status["quoteResponse"];
+        let req = &response["quoteRequest"];
+        let quote = &response["quote"];
+        check(
+            req["dry"] == false
+                && req["swapType"] == "EXACT_INPUT"
+                && req["depositMode"] == "SIMPLE"
+                && req["slippageTolerance"] == 0
+                && req["originAsset"] == asset
+                && req["destinationAsset"] == asset
+                && req["depositType"] == "INTENTS"
+                && req["recipientType"] == "DESTINATION_CHAIN"
+                && same(field(req, "recipient")?, self.payee)
+                && req["refundType"] == "INTENTS"
+                && req["refundTo"] == self.vault
+                && req["appFees"] == json!([])
+                && req["virtualChainRecipient"].is_null()
+                && req["virtualChainRefundRecipient"].is_null()
+                && quote["depositAddress"] == account
+                && quote["depositMemo"].is_null()
+                && number(&req["amount"])? == self.amount
+                && number(&quote["amountIn"])? == self.amount
+                && number(&quote["minAmountOut"])? >= self.minimum,
+        )?;
+        Ok(status)
+    }
+
+    pub(super) async fn route(
+        &self,
+        reader: &impl Reader,
+        account: &Value,
+        now: u64,
+    ) -> Result<Value> {
+        if self.network == "near" {
+            return Ok(Value::Null);
+        }
+        let account = account.as_str().ok_or("missing withdrawal quote")?;
+        let status = self.status(reader, account).await?;
+        check(
+            status["status"] == "PENDING_DEPOSIT"
+                && status["swapDetails"]["depositedAmount"].is_null(),
+        )?;
+        let q = &status["quoteResponse"];
+        let time = |s: &str| {
+            chrono::DateTime::parse_from_rfc3339(s)
+                .map(|dt| dt.timestamp().max(0) as u64)
+                .map_err(|_| "bad deadline")
+        };
+        let deadline = time(field(&q["quoteRequest"], "deadline")?)?
+            .min(time(field(&q["quote"], "deadline")?)?)
+            .min(time(field(&q["quote"], "timeWhenInactive")?)?);
+        // Leave room for finality and provider indexing.
+        check(deadline > now + 900)?;
+        Ok(json!({"account":account,"expires":deadline-600}))
+    }
+
+    pub(super) async fn delivery(
+        &self,
+        cfg: &Config,
+        reader: &impl Reader,
+        account: &str,
+    ) -> Result<String> {
+        let status = self.status(reader, account).await?;
+        let details = &status["swapDetails"];
+        check(
+            status["status"] == "SUCCESS"
+                && number(&details["amountIn"])? == self.amount
+                && number(&details["amountOut"])? >= self.minimum
+                && number(&details["refundedAmount"])? == 0,
+        )?;
+        let receipt = field(one(&details["destinationChainTxHashes"])?, "hash")?;
+        Transfer {
+            network: self.network,
+            symbol: self.symbol,
+            to: self.payee,
+            from: None,
+            amount: self.minimum,
+            hash: receipt,
+            after: 0,
+        }
+        .verify(cfg, reader)
+        .await?;
+        Ok(receipt.into())
+    }
 }
 
 struct Transfer<'a> {

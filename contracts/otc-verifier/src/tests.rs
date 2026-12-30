@@ -197,15 +197,59 @@ fn deposit_requires_final_payer_credit_to_this_vault_and_a_funded_ever_wallet() 
     assert!(run(wrong, 100).is_err());
 }
 
+fn quote(network: &str, payee: &str, receipt: &str) -> Value {
+    let asset = intents_asset::token(network, "USDT").unwrap();
+    let limit = "2030-01-01T00:00:00.000Z";
+    json!({"status":"SUCCESS","quoteResponse":{"quoteRequest":{
+      "dry":false,"swapType":"EXACT_INPUT","depositMode":"SIMPLE","slippageTolerance":0,
+      "originAsset":asset,"destinationAsset":asset,"recipient":payee,"amount":"5000000","deadline":limit,
+      "depositType":"INTENTS","recipientType":"DESTINATION_CHAIN","refundType":"INTENTS","refundTo":"direct.near","appFees":[]},
+      "quote":{"amountIn":"5000000","minAmountOut":"5000000","depositAddress":"a".repeat(64),
+               "deadline":limit,"timeWhenInactive":limit}},
+      "swapDetails":{"amountIn":"5000000","amountOut":"5000000","refundedAmount":"0","destinationChainTxHashes":[{"hash":receipt}]}})
+}
+
 #[test]
-fn delivery_traces_the_actual_burn_and_final_erc20_log() {
+fn refuses_expired_underfunded_or_redirected_withdrawals() {
+    let mut t = terms();
+    t["mirror"]["network"] = json!("solana");
+    let mut status = quote("solana", "bob.near", "sig");
+    status["status"] = json!("PENDING_DEPOSIT");
+    let run = |v: Value, now: u64| {
+        let reader = Replies::new(vec![v]);
+        let w = evidence::Withdrawal::new(&t, "direct.near", false).unwrap();
+        block_on(w.route(&reader, &json!("a".repeat(64)), now))
+    };
+    assert_eq!(run(status.clone(), 10).unwrap()["expires"], 1893455400);
+    assert!(run(status.clone(), 1893456000).is_err());
+    for (path, bad) in [
+        ("/quoteResponse/quoteRequest/recipient", json!("thief")),
+        ("/quoteResponse/quoteRequest/refundTo", json!("thief.near")),
+        (
+            "/quoteResponse/quoteRequest/appFees",
+            json!([{"recipient":"thief.near"}]),
+        ),
+        (
+            "/quoteResponse/quoteRequest/destinationAsset",
+            json!("nep141:wrong.near"),
+        ),
+        ("/quoteResponse/quote/minAmountOut", json!("4999999")),
+        ("/quoteResponse/quote/depositAddress", json!("b".repeat(64))),
+        ("/status", json!("SUCCESS")),
+    ] {
+        let mut v = status.clone();
+        *v.pointer_mut(path).unwrap() = bad;
+        assert!(run(v, 10).is_err(), "{path}");
+    }
+}
+
+#[test]
+fn delivery_traces_the_exact_quote_and_final_erc20_log() {
     let mut t = terms();
     let payee = format!("0x{}", "a".repeat(40));
     t["mirror"]["network"] = json!("ethereum");
     t["mirror"]["payee"] = json!(payee);
-    let asset = intents_asset::token("ethereum", "USDT").unwrap();
-    let bridge = json!({"result":{"withdrawals":[{"status":"COMPLETED","data":{"tx_hash":"burn",
-      "transfer_tx_hash":"0xabc","near_token_id":&asset[7..],"address":payee,"chain":"eth:1"}}]}});
+    let bridge = quote("ethereum", &payee, "0xabc");
     let run = |hash: &str, amount: u64, finalized: u64| {
         let tx = json!({"result":{"transactionHash":"0xabc","blockNumber":"0x5","blockHash":"0x6","status":"0x1",
           "logs":[{"address":"0xdac17f958d2ee523a2206206994597c13d831ec7",
@@ -222,12 +266,16 @@ fn delivery_traces_the_actual_burn_and_final_erc20_log() {
             block,
             head,
         ]);
-        block_on(evidence::delivery(&config(), &reader, &t, hash, false))
+        block_on(
+            evidence::Withdrawal::new(&t, "direct.near", false)
+                .unwrap()
+                .delivery(&config(), &reader, &hash.repeat(64)),
+        )
     };
-    assert!(run("another", 5000000, 5).is_err());
-    assert!(run("burn", 5000000, 4).is_err());
-    assert!(run("burn", 4999999, 5).is_err());
-    assert_eq!(run("burn", 5000000, 5).unwrap(), "0xabc");
+    assert!(run("b", 5000000, 5).is_err());
+    assert!(run("a", 5000000, 4).is_err());
+    assert!(run("a", 4999999, 5).is_err());
+    assert_eq!(run("a", 5000000, 5).unwrap(), "0xabc");
 }
 
 #[test]
@@ -235,15 +283,17 @@ fn solana_delivery_requires_a_final_net_credit_in_the_correct_mint() {
     let mut t = terms();
     t["mirror"]["network"] = json!("solana");
     t["mirror"]["payee"] = json!("recipient");
-    let asset = intents_asset::token("solana", "USDT").unwrap();
-    let bridge = json!({"result":{"withdrawals":[{"status":"COMPLETED","data":{"tx_hash":"burn",
-      "transfer_tx_hash":"sig","near_token_id":&asset[7..],"address":"recipient","chain":"sol:mainnet"}}]}});
+    let bridge = quote("solana", "recipient", "sig");
     let run = |mint: &str, balance: &str| {
         let entry = |amount: &str| json!({"mint":mint,"owner":"recipient","uiTokenAmount":{"amount":amount}});
         let tx = json!({"result":{"slot":123,"blockTime":105,"transaction":{"signatures":["sig"]},
            "meta":{"err":null,"preTokenBalances":[entry("1")],"postTokenBalances":[entry(balance)]}}});
         let reader = Replies::new(vec![bridge.clone(), tx.clone(), tx]);
-        block_on(evidence::delivery(&config(), &reader, &t, "burn", false))
+        block_on(
+            evidence::Withdrawal::new(&t, "direct.near", false)
+                .unwrap()
+                .delivery(&config(), &reader, &"a".repeat(64)),
+        )
     };
     let mint = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB";
     assert!(run("other", "5000001").is_err());

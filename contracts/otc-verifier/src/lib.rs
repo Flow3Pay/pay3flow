@@ -49,7 +49,7 @@ struct Registry {
     orders: BTreeMap<String, String>,
     locks: BTreeMap<String, Value>,
     sellers: BTreeMap<String, String>,
-    transactions: BTreeMap<String, Vec<String>>,
+    routes: BTreeMap<String, (String, bool)>,
 }
 
 fn check(ok: bool) -> Result<()> {

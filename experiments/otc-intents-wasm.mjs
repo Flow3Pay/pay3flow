@@ -109,7 +109,9 @@ for (const swap of [false, true]) {
       payee: swap ? 'seller.near' : payee
     }
   }
-  const balance = attest('lock', { id, terms })
+  const route = swap ? null : {account:'4'.repeat(64), expires:500}
+  if (!swap) assert.throws(() => call('lock', {id,terms,route:null}))
+  const balance = attest('lock', { id, terms, route })
   check(balance,'mt_balance_of',{ account_id: vault, token_id: sol })
   assert.throws(() => call('checked', { id, debits: 0 }, 'server.near', '5175000'))
   call('checked', { id, debits: 0 }, vault, '5174999')
@@ -142,18 +144,27 @@ for (const swap of [false, true]) {
   const release = { id, receipt: 'proof', paid_at: 100 }
   assert.throws(() => call('release', { ...release, paid_at: 99 }))
   const payment = attest('release', release)
-  const token = (swap ? near : sol).slice(7)
-  check(payment, 'ft_withdraw', { token, receiver_id:swap ? 'seller.near' : token,
-    amount:terms.mirror.output, memo:swap ? null : 'WITHDRAW_TO:' + payee, msg:null })
   assert.throws(() => call('release', release))
-  assert.throws(() => call('withdrawn', { id }, vault, '1'))
   assert.throws(() => call('progress', { id }))
-  call('withdrawn', { id }, vault, '0')
-  assert.deepEqual(call('progress', { id }), payment)
-  let fee = call('withdrawn', { id }, vault, terms.mirror.output)
-  if (!swap) {
+  let fee
+  if (swap) {
+    check(payment, 'ft_withdraw', {token:near.slice(7),receiver_id:'seller.near',amount:net,memo:null,msg:null})
+    assert.throws(() => call('withdrawn', { id }, vault, '1'))
+    call('withdrawn', { id }, vault, '0')
+    assert.deepEqual(call('progress', { id }), payment)
+    fee = call('withdrawn', { id }, vault, terms.mirror.output)
+  } else {
+    check(payment, 'mt_transfer', {receiver_id:route.account,token_id:sol,amount:terms.mirror.output,memo:id})
+    call('routed', {id}, vault, false)
+    assert.equal(phase(), 'PayoutDue')
+    assert.throws(() => call('route', {id,refund:false,route}))
+    const fresh = {account:'5'.repeat(64),expires:500}
+    assert.throws(() => call('route', {id,refund:true,route:fresh}))
+    attest('route', {id,refund:false,route:fresh})
+    call('routed', {id}, vault)
     assert.equal(phase(), 'Bridging')
-    fee = attest('delivered', { id, receipt: 'sellerTx' })
+    assert.throws(() => call('delivered', {id,receipt:'sellerTx',account:route.account}))
+    fee = attest('delivered', { id, receipt:'sellerTx', account:fresh.account })
   }
   check(fee, 'mt_transfer', {receiver_id:fee_recipient, token_id:sol, amount:'150000', memo:id})
   call('transferred', { id }, vault, false)
@@ -177,12 +188,14 @@ for (const swap of [false, true]) {
     call('checked', checkBalance[1].args, vault, '5175000')
     blockTime += 1800n
     assert.throws(() => call('mt_on_transfer', { ...fill, msg:payee }, 'intents.near'))
-    const calls = attest('cancel_unfilled', { id:payee })
-    assert.equal(calls[0].args.memo, 'WITHDRAW_TO:' + terms.payer)
-    assert.equal(calls[0].args.amount, '5175000')
+    attest('cancel_unfilled', { id:payee })
+    const account = '6'.repeat(64)
+    assert.throws(() => call('route', {id:payee,refund:true,route:{account,expires:1900}}))
+    const calls = attest('route', {id:payee,refund:true,route:{account,expires:3000}})
+    check(calls,'mt_transfer',{receiver_id:account,token_id:sol,amount:'5175000',memo:payee})
     assert.throws(() => call('mt_on_transfer', { ...fill, msg:payee }, 'intents.near'))
-    call('withdrawn', { id:payee }, vault, '5175000')
-    attest('delivered', { id:payee, receipt:'refundTx' })
+    call('routed', { id:payee }, vault)
+    attest('delivered', { id:payee, receipt:'refundTx', account })
     assert.equal(call('order', {id:payee}).phase,'Refunded')
     const liquidity = { ...fill, msg:'liquidity', sender_id:'maker.near',
       previous_owner_ids:['maker.near'], amounts:['6000000'] }

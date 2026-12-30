@@ -1421,7 +1421,7 @@ const OPERATIONS: &[Operation] = &[
         "/api/otc/offers/funding",
         "post",
         "Prepare a background order",
-        "Return one 1Click deposit address for the NEAR Intents escrow or one temporary EverWallet. Send the exact gross amount including the 3% stablecoin fee and separate quoted infrastructure costs, or the EVER amount plus reserve. target_id selects a mirror. Final deposits match or enter the book. Loss of a selected target triggers a refund. terms.vault_contract identifies the ledger recipient. A cross-network match waits for a full Intents fill. An immutable verifier checks both deposits and the final EVER receipt automatically. Register destination_key when the payout address will be supplied later. The contract pays the fixed seller and transfers the fee after confirmed delivery.",
+        "Return one 1Click deposit address for the NEAR Intents escrow or one temporary EverWallet. Send the exact gross amount including the 3% stablecoin fee and separate quoted infrastructure costs, or the EVER amount plus reserve. target_id selects a mirror. Final deposits match or enter the book. Loss of a selected target triggers a refund. terms.vault_contract identifies the ledger recipient. A cross-network match waits for a full Intents fill. An immutable verifier checks both deposits, the final EVER receipt and same-asset 1Click delivery to Ethereum or Solana automatically. Register destination_key when the payout address will be supplied later. The contract pays the fixed seller and transfers the fee after confirmed delivery.",
         "OTC",
         true,
         true,

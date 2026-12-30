@@ -126,15 +126,49 @@ async fn process(cfg: &Config, request: Value) -> Result<Value> {
     // Every method, receiver, amount and argument is selected or checked
     // here. No message or transaction supplied by a caller can be signed.
     let args = match op {
-        "lock" => {
+        "lock" | "route" => {
+            let locking = op == "lock";
+            let refund = if locking {
+                pair.seller.is_none()
+            } else {
+                request["refund"].as_bool().ok_or("missing direction")?
+            };
             check(
                 pair.seller
                     .as_ref()
                     .is_none_or(|(s, _)| (s.network != pair.bid.network) == (vault == &cfg.swap)),
             )?;
-            evidence::deposits(cfg, &Consensus, &pair, terms).await?;
-            REGISTRY.with_borrow_mut(|db| db.commit(id, terms))?;
-            json!({"id":id,"terms":terms})
+            if locking {
+                evidence::deposits(cfg, &Consensus, &pair, terms).await?;
+            }
+            let withdrawal = evidence::Withdrawal::new(terms, vault, refund)?;
+            let route = withdrawal
+                .route(
+                    &Consensus,
+                    &request["account"],
+                    ic_cdk::api::time() / 1_000_000_000,
+                )
+                .await?;
+            check(locking || !route.is_null())?;
+            REGISTRY.with_borrow_mut(|db| -> Result<()> {
+                let account = route["account"].as_str();
+                let owner = (id.to_owned(), refund);
+                if let Some(key) = account {
+                    check(db.routes.get(key).is_none_or(|v| v == &owner))?;
+                }
+                if locking {
+                    db.commit(id, terms)?;
+                }
+                if let Some(key) = account {
+                    db.routes.insert(key.into(), owner);
+                }
+                Ok(())
+            })?;
+            if locking {
+                json!({"id":id,"terms":terms,"route":route})
+            } else {
+                json!({"id":id,"route":route,"refund":refund})
+            }
         }
         "release" => {
             let receipt = field(&request, "receipt")?;
@@ -145,17 +179,14 @@ async fn process(cfg: &Config, request: Value) -> Result<Value> {
             let refund = request["refund"]
                 .as_bool()
                 .ok_or("missing delivery direction")?;
-            let hashes = REGISTRY
-                .with_borrow(|db| db.transactions.get(id).cloned())
-                .ok_or("no withdrawal")?;
-            let mut receipt = None;
-            for hash in hashes.iter().rev() {
-                if let Ok(found) = evidence::delivery(cfg, &Consensus, terms, hash, refund).await {
-                    receipt = Some(found);
-                    break;
-                }
-            }
-            json!({"id":id,"receipt":receipt.ok_or("bridge delivery pending")?})
+            let account = field(&request, "account")?;
+            REGISTRY.with_borrow(|db| {
+                check(db.routes.get(account) == Some(&(id.to_owned(), refund)))
+            })?;
+            let receipt = evidence::Withdrawal::new(terms, vault, refund)?
+                .delivery(cfg, &Consensus, account)
+                .await?;
+            json!({"id":id,"account":account,"receipt":receipt})
         }
         "progress" | "cancel_unfilled" => json!({"id":id}),
         _ => return Err("invalid method"),
@@ -173,16 +204,6 @@ async fn process(cfg: &Config, request: Value) -> Result<Value> {
         .map_err(|_| "threshold signing unavailable")?
         .signature;
     check(signature.len() == 64)?;
-    // Persist before returning. Lost broadcasts can be reconciled against
-    // the original NEAR hash even if the matcher loses its entire response.
-    if matches!(op, "lock" | "release" | "progress" | "cancel_unfilled") {
-        REGISTRY.with_borrow_mut(|db| {
-            db.transactions
-                .entry(id.into())
-                .or_default()
-                .push(bs58::encode(hash).into_string())
-        });
-    }
     tx.push(0); // Ed25519 signature variant
     tx.extend(signature);
     Ok(json!({"ok":true,"transaction":STANDARD.encode(tx)}))

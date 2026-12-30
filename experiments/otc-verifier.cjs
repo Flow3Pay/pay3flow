@@ -30,13 +30,34 @@ const receipt = "e".repeat(64)
 const internal = "f".repeat(64)
 const timestamp = 2000000000
 const asset = "nep141:usdt.tether-token.near"
-function reply(call, bounced) {
+const account = "4".repeat(64)
+const sol = "nep141:sol-c800a4bd850783ccb82c2b2c7e84175443606352.omft.near"
+const deadline = "2040-01-01T00:00:00.000Z"
+function reply(call, bounced, op) {
   if (call.url.startsWith("https://1click.chaindefuser.com/v0/status?")) {
+    if (call.url.endsWith("depositAddress="+account)) {
+      const delivered = op === "delivered"
+      return {status:delivered ? "SUCCESS" : "PENDING_DEPOSIT", quoteResponse:{
+        quoteRequest:{dry:false,swapType:"EXACT_INPUT",depositMode:"SIMPLE",slippageTolerance:0,deadline,
+          originAsset:sol,destinationAsset:sol,depositType:"INTENTS",recipientType:"DESTINATION_CHAIN",
+          recipient:sale.payee,refundType:"INTENTS",refundTo:bid.vault,appFees:[],amount:bid.output},
+        quote:{amountIn:bid.output,minAmountOut:bid.net,depositAddress:account,deadline,timeWhenInactive:deadline}},
+        swapDetails: delivered ? {amountIn:bid.output,amountOut:bid.net,refundedAmount:"0",
+          destinationChainTxHashes:[{hash:"solsig"}]} : {depositedAmount:null}}
+    }
+    assert.ok(call.url.endsWith("depositAddress="+bid.id))
     return { status:"SUCCESS", quoteResponse:{ quote:{depositAddress:bid.id}, quoteRequest:{
-      originAsset:asset, destinationAsset:asset, depositType:"ORIGIN_CHAIN", recipientType:"INTENTS", recipient:config.direct }},
+      originAsset:asset, destinationAsset:asset, depositType:"ORIGIN_CHAIN", recipientType:"INTENTS", recipient:bid.vault }},
       swapDetails:{ amountIn:bid.gross, amountOut:bid.gross, originChainTxHashes:[{hash:"hash"}] }}
   }
   const req = JSON.parse(Buffer.from(call.body))
+  if (req.method === "getTransaction") {
+    assert.equal(req.params[0],"solsig")
+    assert.equal(req.params[1].commitment,"finalized")
+    return {result:{slot:123,blockTime:timestamp,transaction:{signatures:["solsig"]},meta:{err:null,
+      preTokenBalances:[],postTokenBalances:[{owner:sale.payee,mint:"Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
+        uiTokenAmount:{amount:bid.net}}]}}}
+  }
   if (req.method === "tx") {
     const args = bytes({ receiver_id:bid.id, amount:bid.gross }).toString("base64")
     return { result:{ final_execution_status:"FINAL", status:{ SuccessValue:"" }, transaction_outcome:{ block_hash:"block" },
@@ -75,7 +96,7 @@ async function run(pic) {
     for (let i=0; i<60 && handled<count; ++i) {
       await pic.tick()
       for (const call of await pic.getPendingHttpsOutcalls()) {
-        await pic.mockPendingHttpsOutcall({ ...call, response:{type:"success",statusCode:200,headers:[],body:bytes(reply(call,bounced))} })
+        await pic.mockPendingHttpsOutcall({ ...call, response:{type:"success",statusCode:200,headers:[],body:bytes(reply(call,bounced,data.op))} })
         handled++
       }
     }
@@ -88,28 +109,51 @@ async function run(pic) {
       assert.ok(verify(null,digest(tx),publicKey,raw.subarray(-64)))
       assert.equal(tx.subarray(4,68).toString(),verifier)
       assert.equal(tx.readBigUInt64LE(101),42n)
-      assert.equal(tx.subarray(113,113+config.direct.length).toString(),config.direct)
-      const index = 113 + config.direct.length + 32
+      assert.equal(tx.subarray(113,113+bid.vault.length).toString(),bid.vault)
+      const index = 113 + bid.vault.length + 32
       assert.equal(tx.readUInt32LE(index),1)
       assert.equal(tx[index+4],2)
       assert.equal(tx.subarray(index+9,index+9+tx.readUInt32LE(index+5)).toString(),data.op)
+      const offset = index+9+data.op.length
+      const args = JSON.parse(tx.subarray(offset+4, offset+4+tx.readUInt32LE(offset)))
+      assert.equal(args.id,bid.id)
+      if (data.op === "lock") {
+        assert.deepEqual(args.terms,terms)
+        if (bid.vault === config.swap) assert.deepEqual(args.route,{account,expires:Date.parse(deadline)/1000-600})
+        else assert.equal(args.route,null)
+      }
+      if (data.op === "delivered") assert.deepEqual(args,{id:bid.id,account,receipt:"solsig"})
       assert.deepEqual(tx.subarray(-16),Buffer.alloc(16))
     }
     return result
   }
   for (const registration of [bid,sale]) assert.deepEqual(await post({op:"register",registration,id:registration.id}),{ok:true})
   assert.ok((await post({op:"lock",terms:{...terms,ever_payee:sale.payer}})).error)
-  assert.ok((await post({op:"lock",terms},7)).transaction)
+  const swap = bid.vault === config.swap
+  assert.ok((await post({op:"lock",terms,account:swap ? account : null},swap ? 8 : 7)).transaction)
   assert.ok((await post({op:"ft_withdraw",terms})).error)
   assert.ok((await post({op:"release",terms,receipt},4,true)).error)
   assert.ok((await post({op:"release",terms,receipt},4)).transaction)
-  console.log("Verifier Wasm checked both chains, refused redirection and bounce, and signed only constrained NEAR calls")
+  if (swap) {
+    const delivery = {op:"delivered",terms,account,refund:false}
+    assert.ok((await post({...delivery,refund:true})).error)
+    assert.ok((await post({...delivery,account:"5".repeat(64)})).error)
+    assert.ok((await post(delivery,3)).transaction)
+  }
+  console.log("Verifier Wasm checked deposits, EVER and constrained NEAR calls for",bid.vault)
 }
 async function main() {
   const server = await PocketIcServer.start({binPath:process.env.POCKET_IC_BIN})
   try {
     const pic = await PocketIc.create(server.getUrl(),{fiduciary:{state:{type:SubnetStateType.New}}})
-    try { await run(pic) } finally { await pic.tearDown() }
+    try {
+      await run(pic)
+      Object.assign(bid,{vault:config.swap,target:sale.order,budget:"5025000",output:"5025000",gross:"5175000"})
+      Object.assign(sale,{network:"solana",payee:"7cuUHfeapsxvtXWy2WsCPHpqrjXucV7A86ieYcDMzTjW"})
+      terms.budget = bid.budget
+      Object.assign(terms.mirror,{network:sale.network,payee:sale.payee,output:bid.output})
+      await run(pic)
+    } finally { await pic.tearDown() }
   } finally { await server.stop() }
 }
 main().catch(err=>{ console.error(err); process.exitCode=1 })
