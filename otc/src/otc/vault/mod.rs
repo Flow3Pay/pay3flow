@@ -10,11 +10,13 @@ use chrono::{Duration, Utc};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+mod fuel;
 mod relay;
 
 #[derive(Clone, Copy, PartialEq)]
-enum Quote {
-    Deposit(Uuid),
+enum Quote<'a> {
+    Deposit(&'a str),
+    Fuel,
     Preview,
     Withdrawal,
     Refund,
@@ -62,18 +64,13 @@ impl Service {
         previous.ok_or(Error::Unavailable)
     }
 
-    pub(super) async fn verify_vault(&self) -> Result<()> {
-        self.deployment().await?;
-        Ok(())
-    }
-
     async fn vault_quote(
         &self,
         source: &str,
         asset: &str,
         address: &str,
         amount: u128,
-        kind: Quote,
+        kind: Quote<'_>,
     ) -> Result<Value> {
         let vault = self.vault_account(false)?;
         let deposit = matches!(kind, Quote::Deposit(_));
@@ -82,9 +79,9 @@ impl Service {
             "dry":kind==Quote::Preview,"swapType":if refund {"EXACT_INPUT"} else {"EXACT_OUTPUT"},
             "slippageTolerance":0,"depositMode":"SIMPLE",
             "originAsset":source,"destinationAsset":asset,
-            "depositType":"ORIGIN_CHAIN","recipientType":"DESTINATION_CHAIN",
+            "depositType":"ORIGIN_CHAIN","recipientType":if kind==Quote::Fuel {"INTENTS"} else {"DESTINATION_CHAIN"},
             "recipient":if deposit {vault} else {address},
-            "refundType":"ORIGIN_CHAIN","refundTo":if deposit {address} else {vault},
+            "refundType":if kind==Quote::Fuel {"INTENTS"} else {"ORIGIN_CHAIN"},"refundTo":if deposit {address} else {vault},
             "amount":amount.to_string(),"quoteWaitingTimeMs":3000,
             "deadline":(Utc::now()+Duration::hours(24)).to_rfc3339_opts(chrono::SecondsFormat::Millis,true)
         });
@@ -114,7 +111,7 @@ impl Service {
         {
             return Err(invalid("1Click quote differs from escrow terms"));
         }
-        if matches!(kind, Quote::Withdrawal | Quote::Refund) {
+        if matches!(kind, Quote::Withdrawal | Quote::Refund | Quote::Fuel) {
             // Signed projection from the 1Click SDK. The companion contract
             // checks the manager signature and binds it to the frozen order.
             let mut fields = request;
@@ -153,7 +150,9 @@ impl Service {
             (
                 field(t, "network")?,
                 field(t, "payer")?,
-                budget + (net * 3).div_ceil(100) + units(&body["fee_policy"], "execution_units")?,
+                budget
+                    + units(&body["fee_policy"], "fee_units")?
+                    + units(&body["fee_policy"], "execution_units")?,
                 Quote::Refund,
             )
         } else {
@@ -185,9 +184,12 @@ impl Service {
         terms: &mut Value,
         seller: Option<&Value>,
         order: Uuid,
+        target: Option<Uuid>,
+        payee: &str,
+        key: Option<&str>,
+        execution: u128,
     ) -> Result<(String, u128)> {
-        let cfg = self.deployment().await?;
-        let execution = units(&cfg, "execution")?;
+        use sha2::{Digest, Sha256};
         let source = field(terms, "stablecoin_asset_id")?;
         let network = field(terms, "stablecoin_network")?;
         let symbol = field(terms, "stablecoin")?;
@@ -222,30 +224,43 @@ impl Service {
                 .await?;
             budget = budget.max(units(&price, "amountIn")?);
         }
-        let fee = (net * 3).div_ceil(100);
+        let fee = units(&terms["fee_policy"], "fee_units")?;
         let locked = budget
             .checked_add(fee)
             .and_then(|v| v.checked_add(execution))
             .ok_or(Error::RouteUnavailable)?;
+        let commitment = json!([
+            order,
+            target,
+            network,
+            terms["usdt_units"],
+            terms["ever_units"],
+            budget.to_string(),
+            terms["usdt_address"],
+            payee,
+            key
+        ]);
+        let digest = bs58::encode(Sha256::digest(serde_json::to_vec(&commitment)?)).into_string();
+        let message = format!("v5:{symbol}:{locked}:{digest}");
         let q = self
             .vault_quote(
                 source,
                 native,
                 field(terms, "usdt_address")?,
                 locked,
-                Quote::Deposit(order),
+                Quote::Deposit(&message),
             )
             .await?;
         let id = order_address(network, field(&q, "depositAddress")?)?;
         let gross = units(&q, "amountIn")?;
-        if gross < net + fee || units(&terms["fee_policy"], "fee_units")? != fee {
+        if gross < net + fee {
             return Err(Error::RouteUnavailable);
         }
         let policy = &mut terms["fee_policy"];
         policy["execution_units"] = json!(execution.to_string());
         policy["route_cost_units"] = json!((gross - net - fee).to_string());
         policy["gross_units"] = json!(gross.to_string());
-        terms["vault_message"] = json!(order);
+        terms["vault_message"] = json!(message);
         Ok((id, budget))
     }
 
@@ -286,7 +301,7 @@ impl Service {
                         .any(|tx| tx["hash"].as_str().is_some_and(|seen| same(seen, hash)))
                 })
             || self
-                .vault_view(account, "credited", json!({"id":id}))
+                .vault_view(account, "credited", json!({"id":route["vault_message"]}))
                 .await?
                 != true
         {
@@ -348,6 +363,9 @@ impl Service {
                 (t.state='delivery_pending' AND (s.ever_state='paid' OR s.intents_progress IS NULL)))
             ORDER BY s.last_polled_at NULLS FIRST, s.trade_id LIMIT 20", &[]).await?;
         drop(client);
+        if let Err(error) = self.fuel_tick().await {
+            tracing::warn!(%error,"otc.intents.refill_pending");
+        }
         for row in rows {
             let trade: Uuid = row.get(0);
             let body: Value = row.get(1);

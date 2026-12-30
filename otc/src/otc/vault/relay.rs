@@ -13,9 +13,9 @@ impl Service {
         let swap = self.vault_account(true)?;
         let cfg = self.vault_view(direct, "config", json!({})).await?;
         let pair = self.vault_view(swap, "config", json!({})).await?;
-        if cfg["version"] != 4
+        if cfg["version"] != 5
             || cfg["swap"] != swap
-            || pair["version"] != 4
+            || pair["version"] != 5
             || pair["escrow"] != direct
             || cfg["fee_recipient"]
                 != *self.cfg.fee_recipients.get("near").ok_or(Error::Disabled)?

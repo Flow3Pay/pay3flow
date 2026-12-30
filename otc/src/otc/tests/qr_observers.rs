@@ -102,7 +102,7 @@ async fn qr_ethereum_worker_checks_the_refund_payer_and_waits_for_the_destinatio
             actor,
             id,
             FundingAddress {
-                signature: Some("qr-signature".into()),
+                signature: Some(super::qr_signature(&seen, &ever)),
                 network: "everscale".into(),
                 address: ever.clone(),
             },

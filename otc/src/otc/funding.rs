@@ -9,8 +9,10 @@ use super::{
     vault::field,
     Service,
 };
+use base64::{engine::general_purpose::STANDARD, Engine};
 use chrono::Utc;
 use deadpool_postgres::GenericClient;
+use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -41,6 +43,13 @@ pub(crate) struct FundingAddress {
 }
 
 pub(super) use pay3flow_wallets::aml::order_address;
+fn destination_key(key: Option<&str>) -> Result<VerifyingKey> {
+    key.and_then(|k| STANDARD.decode(k).ok())
+        .and_then(|bytes| VerifyingKey::from_bytes(&bytes.try_into().ok()?).ok())
+        .filter(|key| !key.is_weak())
+        .ok_or_else(|| invalid("invalid destination key"))
+}
+
 impl Service {
     /// Every handoff gets a fresh address. This is also the replay boundary
     /// for chain observers that locate a transfer without a wallet response.
@@ -177,13 +186,30 @@ impl Service {
             funding.target = candidate.as_ref().map(|other| other.id);
         }
         let terms = &mut funding.terms;
+        if input.destination_key.is_some()
+            || (if buy {
+                funding.ever.is_empty()
+            } else {
+                terms["usdt_address"] == ""
+            })
+        {
+            destination_key(input.destination_key.as_deref())?;
+        }
+        let execution = self.funding_policy(terms).await?;
         let (kind, wallet_id, wallets, order, budget) = if buy {
             let (deposit, budget) = self
-                .vault_deposit(terms, candidate.as_ref().map(|c| &c.terms), id)
+                .vault_deposit(
+                    terms,
+                    candidate.as_ref().map(|c| &c.terms),
+                    id,
+                    funding.target,
+                    &funding.ever,
+                    input.destination_key.as_deref(),
+                    execution,
+                )
                 .await?;
             ("payment", None, json!([]), deposit, budget)
         } else {
-            self.verify_vault().await?;
             let (id, wallet) = self.reserve_input(&tx).await?;
             let address = field(&wallet, "address")?.to_owned();
             ("payout", Some(id), json!([wallet]), address, 0)
@@ -215,20 +241,19 @@ impl Service {
         if qr.is_some() {
             instructions["qr_deposit"] = json!(external);
         }
-        // Issue no payment instructions until the NEAR escrow has
-        // frozen the route, amount, target, and destination (or QR key).
+        // Persist the preimage privately. A buyer's 1Click message commits
+        // to these terms without a chargeable transaction for an unpaid order.
         let payee = if buy {
             &funding.ever
         } else {
             field(terms, "usdt_address")?
         };
-        self.vault_command(json!({"op":"register","id":order,"registration":{
+        body["vault_registration"] = json!({
             "id":order,"order":id,"target":funding.target,"buy":buy,
             "network":network,"symbol":terms["stablecoin"],"net":terms["usdt_units"],
             "ever":terms["ever_units"],"gross":leg.transfer_amount,"budget":budget.to_string(),
             "payer":leg.sender,"payee":payee,"key":input.destination_key
-        }}))
-        .await?;
+        });
         funding.insert(&tx, key, &request).await?;
         tx.execute(
             "UPDATE otc_temp_wallets SET funding_id=$1 WHERE id=$2",
@@ -264,15 +289,23 @@ impl Service {
             return Err(invalid("this sender is determined by the deposit"));
         }
         let address = order_address(network, input.address.trim())?;
+        if !sender {
+            let key = destination_key(funding.route["vault_registration"]["key"].as_str())?;
+            let deposit = field(&funding.route, "vault_order")?;
+            let message = format!("pay3flow/otc/v3\n{id}\n{deposit}\n{address}");
+            let signature = input
+                .signature
+                .as_ref()
+                .and_then(|s| STANDARD.decode(s).ok())
+                .and_then(|bytes| Signature::from_slice(&bytes).ok())
+                .ok_or_else(|| invalid("missing destination signature"))?;
+            key.verify_strict(message.as_bytes(), &signature)
+                .map_err(|_| invalid("invalid destination signature"))?;
+            funding.route["destination_signature"] = json!(input.signature);
+        }
         funding
             .save_address(&tx, attempt, &mut instructions, network, &address)
             .await?;
-        if !sender {
-            self.vault_command(json!({"op":"bind",
-                "id":funding.route["vault_order"],"payee":address,"signature":input.signature
-            }))
-            .await?;
-        }
         let view = repo::funding::view(&tx, actor, id).await?;
         tx.commit().await?;
         tracing::debug!(%id, network, sender, "otc.offer.address_bound");
@@ -349,8 +382,8 @@ impl Service {
             ),
         ];
         repo::aml::scores(&tx, wallets.into_iter().flatten(), false).await?;
-        if let Some(order) = funding.route.get("vault_order") {
-            if *order != evidence.leg.recipient {
+        if let Some(order) = funding.route.get("vault_order").cloned() {
+            if order != evidence.leg.recipient {
                 return Err(Error::RouteUnavailable);
             }
             let hash = reference.unwrap_or(&evidence.identity);
@@ -365,6 +398,18 @@ impl Service {
             } else {
                 // Canonical incoming message, independent of the transaction side supplied.
                 funding.route["vault_deposit"] = json!(evidence.identity);
+            }
+            if !expired || funding.terms["direction"] == "buy" {
+                let mut command = json!({"op":"register","id":order,"registration":funding.route["vault_registration"]});
+                if let Some(signature) = funding.route.get("destination_signature") {
+                    command["signature"] = signature.clone();
+                    command["payee"] = if funding.terms["direction"] == "buy" {
+                        json!(funding.ever)
+                    } else {
+                        funding.terms["usdt_address"].clone()
+                    };
+                }
+                self.vault_command(command).await?;
             }
             tx.execute(
                 "UPDATE otc_offer_funding SET route=$2 WHERE id=$1",

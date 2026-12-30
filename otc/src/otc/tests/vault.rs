@@ -26,18 +26,26 @@ const SOL: &str = "nep141:sol-c800a4bd850783ccb82c2b2c7e84175443606352.omft.near
 const MINT: &str = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB";
 const NEAR: &str = "nep141:usdt.tether-token.near";
 
+#[derive(Clone, Default)]
+pub(super) struct Scenario {
+    views: Arc<Mutex<Value>>,
+    commands: Arc<Mutex<Vec<Value>>>,
+}
+
 #[derive(Clone)]
 struct Fixture {
+    scenario: Scenario,
     pool: crate::db::DbPool,
     polls: Arc<Mutex<HashMap<String, usize>>>,
 }
 
-pub(super) fn routes(pool: crate::db::DbPool) -> Router {
+pub(super) fn routes(pool: crate::db::DbPool, scenario: Scenario) -> Router {
     Router::new()
         .route("/v0/quote", post(quote))
         .route("/v0/status", get(status))
         .route("/rpc/:reader", post(read))
         .with_state(Fixture {
+            scenario,
             pool,
             polls: Default::default(),
         })
@@ -47,8 +55,17 @@ async fn quote(Json(request): Json<Value>) -> Json<Value> {
     let mut amount = request["amount"].as_str().unwrap().parse::<u128>().unwrap();
     let mut quote = json!({"amountOut":request["amount"]});
     assert_eq!(request["depositType"], "ORIGIN_CHAIN");
-    assert_eq!(request["refundType"], "ORIGIN_CHAIN");
-    assert_eq!(request["recipientType"], "DESTINATION_CHAIN");
+    if request["destinationAsset"] == "nep141:wrap.near" {
+        assert_eq!(request["recipientType"], "INTENTS");
+        assert_eq!(request["recipient"], "escrow.near");
+        assert_eq!(request["amount"], "100000000000000000000000");
+        assert_eq!(request["refundType"], "INTENTS");
+        quote["refundFee"] = json!("0");
+        amount = 249000;
+    } else {
+        assert_eq!(request["refundType"], "ORIGIN_CHAIN");
+        assert_eq!(request["recipientType"], "DESTINATION_CHAIN");
+    }
     if request.get("customRecipientMsg").is_some() {
         assert_eq!(request["destinationAsset"], NEAR);
         assert_eq!(request["recipient"], "escrow.near");
@@ -78,6 +95,9 @@ async fn status(
     Query(query): Query<HashMap<String, String>>,
 ) -> Json<Value> {
     let id = &query["depositAddress"];
+    if id == &"a".repeat(64) {
+        return Json(json!({"status":"REFUNDED"}));
+    }
     let db = f.pool.get().await.unwrap();
     if id == &"b".repeat(64) {
         let body: Value = db
@@ -142,16 +162,15 @@ async fn command(f: &Fixture, encoded: &str) {
     assert_eq!(call.method_name, "command");
     assert_eq!(call.deposit.as_yoctonear(), 0);
     let req: Value = serde_json::from_slice(&call.args).unwrap();
+    f.scenario.commands.lock().unwrap().push(req.clone());
     let phase = match req["op"].as_str().unwrap() {
+        "refuel" | "fuel_step" | "recover_fuel" => return,
         "register" => {
             assert_eq!(req["registration"]["id"], req["id"]);
             if req["registration"]["payee"] == "" {
-                assert_eq!(req["registration"]["key"], "qr-public-key");
+                assert!(req["registration"]["key"].is_string());
+                assert_eq!(req["payee"].is_string(), req["signature"].is_string());
             }
-            return;
-        }
-        "bind" => {
-            assert_eq!(req["signature"], "qr-signature");
             return;
         }
         "lock" => "Pricing",
@@ -201,14 +220,27 @@ async fn read(State(f): State<Fixture>, Json(req): Json<Value>) -> Json<Value> {
             .unwrap(),
     )
     .unwrap();
-    let view = match params["method_name"].as_str().unwrap() {
+    let method = params["method_name"].as_str().unwrap();
+    let scenario = f.scenario.views.lock().unwrap().clone();
+    let view = match method {
+        "mt_balance_of" if args["token_id"] == NEAR => scenario["stable"].clone(),
+        _ if !scenario[method].is_null() && params["account_id"] != "swap.near" => {
+            scenario[method].clone()
+        }
         "config" if params["account_id"] == "swap.near" => {
-            json!({"version":4,"escrow":"escrow.near"})
+            json!({"version":5,"escrow":"escrow.near"})
         }
         "config" => {
-            json!({"version":4,"swap":"swap.near","fee_recipient":"fees.near","execution":"0"})
+            json!({"version":5,"swap":"swap.near","fee_recipient":"fees.near","execution":"0","fee_bps":300,"fuel":{"minimum":"3000000000000000000000000"}})
         }
-        "credited" => json!(true),
+        "credited" => {
+            assert!(args["id"].as_str().unwrap().starts_with("v5:USDT:"));
+            json!(true)
+        }
+        "fuel_status" => {
+            json!({"liquid":"4000000000000000000000000","fuel":{"retry_after":0,"policy":{"minimum":"3000000000000000000000000"}}})
+        }
+        "liquid" => json!("4000000000000000000000000"),
         "order" => {
             let id = args["id"].as_str().unwrap();
             let db = f.pool.get().await.unwrap();
@@ -572,5 +604,63 @@ async fn connected_near_payment_recovers_a_missing_wallet_reply() {
     // A provider hash still needs an independent, final NEAR receipt.
     assert_ne!(row.get::<_, String>(2), "verified");
     drop(db);
+    super::cleanup(service, task).await;
+}
+
+#[tokio::test]
+#[ignore = "requires OTC_TEST_DATABASE_URL"]
+async fn only_earned_fees_trigger_a_refill_and_unpaid_instructions_are_free() {
+    let scenario = Scenario::default();
+    let (mut service, task, owner, taker) = super::fixture_with_vault(scenario.clone()).await;
+    enable(&mut service);
+    let policy = json!({"minimum":"3000000000000000000000000","target":"4000000000000000000000000","max_price":"3000000"});
+    let mut state = json!({"config":{"version":5,"swap":"swap.near","fee_recipient":"fees.near","execution":"0","fee_bps":125,"fuel":policy},
+        "fuel_status":{"liquid":"2000000000000000000000000","fuel":{"retry_after":0,"policy":policy,"usdt":"0","usdc":"0"}}});
+    let apply = |state: &Value| *scenario.views.lock().unwrap() = state.clone();
+    let commands = || scenario.commands.lock().unwrap().clone();
+    apply(&state);
+    service
+        .fund_offer(&owner, "ask", funding_request(false, None))
+        .await
+        .unwrap();
+    let mut request = funding_request(true, None);
+    request.offer.usdt_amount = "5".into();
+    let order = service.fund_offer(&taker, "bid", request).await.unwrap();
+    assert_eq!(order["terms"]["fee_policy"]["fee_units"], "62500");
+    assert_eq!(order["terms"]["fee_policy"]["rate"], "0.0125");
+    service.vault_tick().await.unwrap();
+    assert!(commands().is_empty());
+
+    state["fuel_status"]["liquid"] = json!("1000000000000000000000000");
+    state["fuel_status"]["fuel"]["usdt"] = json!("300000");
+    apply(&state);
+    assert!(service
+        .fund_offer(&taker, "emergency", funding_request(true, None))
+        .await
+        .is_err());
+    service.vault_tick().await.unwrap();
+    assert_eq!(commands().len(), 1);
+    assert_eq!(commands()[0]["op"], "refuel");
+    assert_eq!(commands()[0]["payee"], "escrow.near");
+    assert_eq!(commands()[0]["quote"]["fields"]["amountIn"], "249000");
+
+    let route = "b".repeat(64);
+    state["fuel_status"]["fuel"]["job"] = json!({"step":"Awaiting","symbol":"USDT","route":{"account":route,"input":"249000"},"amount":"100000000000000000000000"});
+    state["stable"] = json!("0");
+    state["mt_balance_of"] = json!("0");
+    apply(&state);
+    service.vault_tick().await.unwrap();
+    assert_eq!(commands().len(), 1);
+    state["mt_balance_of"] = json!("100000000000000000000000");
+    apply(&state);
+    service.vault_tick().await.unwrap();
+    assert_eq!(commands()[1], json!({"op":"fuel_step","id":route}));
+    let refunded = "a".repeat(64);
+    state["fuel_status"]["fuel"]["job"]["route"]["account"] = json!(refunded);
+    state["mt_balance_of"] = json!("0");
+    state["stable"] = json!("249000");
+    apply(&state);
+    service.vault_tick().await.unwrap();
+    assert_eq!(commands()[2], json!({"op":"recover_fuel","id":refunded}));
     super::cleanup(service, task).await;
 }

@@ -1566,6 +1566,12 @@ async fn short_payment_can_only_refund_the_verified_actual_amount() {
 /// Isolated service for direct peer-to-peer settlement. The Ethereum RPC answers
 /// twice as two independent readers, so quorum reads behave as they do in production.
 async fn p2p_fixture() -> (Service, tokio::task::JoinHandle<()>, String, String) {
+    fixture_with_vault(Default::default()).await
+}
+
+async fn fixture_with_vault(
+    scenario: vault::Scenario,
+) -> (Service, tokio::task::JoinHandle<()>, String, String) {
     let url = std::env::var("OTC_TEST_DATABASE_URL")
         .expect("set OTC_TEST_DATABASE_URL to an isolated PostgreSQL database");
     let root = crate::db::build_pool(&url).await.unwrap();
@@ -1594,7 +1600,7 @@ async fn p2p_fixture() -> (Service, tokio::task::JoinHandle<()>, String, String)
     cfg.everwallet_code_hashes = vec![super::everwallet::CODE_HASH.to_string()];
     cfg.fee_recipients
         .insert("ethereum".into(), format!("0x{}", "f".repeat(40)));
-    let app = vault::routes(pool.clone()).route(
+    let app = vault::routes(pool.clone(), scenario).route(
         "/",
         axum::routing::post(|axum::Json(body): axum::Json<Value>| async move {
             axum::Json(json!({
@@ -3887,9 +3893,31 @@ async fn deposit(service: &Service, order: &Value) -> Uuid {
     id
 }
 
+fn qr_signature(order: &Value, address: &str) -> String {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use ed25519_dalek::Signer;
+    let id = order["id"].as_str().unwrap();
+    let deposit = order["attempt"]["instructions"]["leg"]["recipient"]
+        .as_str()
+        .unwrap();
+    let message = format!("pay3flow/otc/v3\n{id}\n{deposit}\n{address}");
+    STANDARD.encode(
+        ed25519_dalek::SigningKey::from_bytes(&[7; 32])
+            .sign(message.as_bytes())
+            .to_bytes(),
+    )
+}
+
 fn qr_request(buy: bool) -> super::funding::FundingRequest {
     let mut request = funding_request(buy, None);
-    request.destination_key = Some("qr-public-key".into());
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    request.destination_key = Some(
+        STANDARD.encode(
+            ed25519_dalek::SigningKey::from_bytes(&[7; 32])
+                .verifying_key()
+                .to_bytes(),
+        ),
+    );
     request.qr = Some(super::funding::QrFunding {
         deposit: true,
         ever_address: String::new(),
@@ -4003,7 +4031,7 @@ async fn qr_deposit_requires_finality_an_immutable_destination_and_both_aml_scor
         .unwrap();
     assert_eq!(service.public_offers(None).await.unwrap(), json!([]));
     let address = |network: &str, address: &str| FundingAddress {
-        signature: Some("qr-signature".into()),
+        signature: Some(qr_signature(&sell, address)),
         network: network.into(),
         address: address.into(),
     };
@@ -4068,7 +4096,14 @@ async fn qr_deposit_requires_finality_an_immutable_destination_and_both_aml_scor
     let (attempt, id, mut payment) = deposit_proof(&order);
     let destination = format!("0:{}", "f".repeat(64));
     service
-        .funding_address(buyer, id, address("everscale", &destination))
+        .funding_address(
+            buyer,
+            id,
+            FundingAddress {
+                signature: Some(qr_signature(&order, &destination)),
+                ..address("everscale", &destination)
+            },
+        )
         .await
         .unwrap();
     payment.leg.sender = format!("0x{}", "9".repeat(40));
