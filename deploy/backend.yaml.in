@@ -78,11 +78,11 @@ spec:
                   name: pay3flow-secrets
                   key: OTC_INTENTS_SWAP_VAULT
                   optional: true
-            - name: OTC_VERIFIER_TOKEN
+            - name: OTC_COMMAND_KEY
               valueFrom:
                 secretKeyRef:
                   name: pay3flow-secrets
-                  key: OTC_VERIFIER_TOKEN
+                  key: OTC_COMMAND_KEY
                   optional: true
             - name: OTC_TON_API_KEY
               valueFrom:

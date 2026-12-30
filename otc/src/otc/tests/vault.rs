@@ -1,4 +1,4 @@
-//! 1Click, verifier and finalized NEAR RPC fixtures.
+//! 1Click and finalized NEAR RPC fixtures.
 use super::{deposit, funding_request, p2p_fixture, Arc, Service, Uuid};
 use axum::{
     extract::{Query, State},
@@ -11,7 +11,7 @@ use std::{collections::HashMap, sync::Mutex};
 
 pub(super) fn enable(service: &mut Service) {
     let cfg = Arc::make_mut(&mut service.cfg);
-    cfg.verifier_token = Some("quota".into());
+    cfg.command_key = Some(STANDARD.encode([3u8; 32]));
     cfg.intents_vault = Some("escrow.near".into());
     cfg.intents_swap_vault = Some("swap.near".into());
     let base = &cfg.relay_origin;
@@ -34,7 +34,6 @@ struct Fixture {
 
 pub(super) fn routes(pool: crate::db::DbPool) -> Router {
     Router::new()
-        .route("/verify", post(verify))
         .route("/v0/quote", post(quote))
         .route("/v0/status", get(status))
         .route("/rpc/:reader", post(read))
@@ -47,39 +46,15 @@ pub(super) fn routes(pool: crate::db::DbPool) -> Router {
 async fn quote(Json(request): Json<Value>) -> Json<Value> {
     let mut amount = request["amount"].as_str().unwrap().parse::<u128>().unwrap();
     let mut quote = json!({"amountOut":request["amount"]});
-    if request["dry"] == true {
-        assert_eq!(request["depositType"], "INTENTS");
-        if request["originAsset"] == SOL && request["destinationAsset"] == NEAR {
-            amount += 116123;
-        } else if request["destinationAsset"] == SOL {
-            amount += 25000;
-        }
-    } else if request["depositType"] == "INTENTS" {
-        assert_eq!(request["swapType"], "EXACT_INPUT");
-        assert_eq!(request["originAsset"], request["destinationAsset"]);
-        assert_eq!(request["recipientType"], "DESTINATION_CHAIN");
-        assert_eq!(request["refundType"], "INTENTS");
-        assert!(matches!(
-            request["refundTo"].as_str(),
-            Some("escrow.near" | "swap.near")
-        ));
-        quote["minAmountOut"] = json!((amount
-            - if request["destinationAsset"] == SOL {
-                25000
-            } else {
-                0
-            })
-        .to_string());
-        quote["depositAddress"] = json!("b".repeat(64));
-    } else {
-        assert_eq!(request["depositType"], "ORIGIN_CHAIN");
-        assert_eq!(request["recipientType"], "INTENTS");
-        assert_eq!(request["originAsset"], request["destinationAsset"]);
-        assert!(matches!(
-            request["recipient"].as_str(),
-            Some("swap.near" | "escrow.near")
-        ));
-        if request["recipient"] == "escrow.near" && request["originAsset"] == SOL {
+    assert_eq!(request["depositType"], "ORIGIN_CHAIN");
+    assert_eq!(request["refundType"], "ORIGIN_CHAIN");
+    assert_eq!(request["recipientType"], "DESTINATION_CHAIN");
+    if request.get("customRecipientMsg").is_some() {
+        assert_eq!(request["destinationAsset"], NEAR);
+        assert_eq!(request["recipient"], "escrow.near");
+        assert_ne!(request["refundTo"], "escrow.near");
+        assert_ne!(request["refundTo"], "");
+        if request["originAsset"] == SOL {
             amount += 1000;
         }
         quote["depositAddress"] = json!(match request["originAsset"].as_str().unwrap() {
@@ -87,17 +62,44 @@ async fn quote(Json(request): Json<Value>) -> Json<Value> {
             NEAR => format!("{}.near", Uuid::new_v4().simple()),
             _ => format!("0x00000000{}", Uuid::new_v4().simple()),
         });
+    } else {
+        assert_eq!(request["originAsset"], NEAR);
+        assert_eq!(request["refundTo"], "escrow.near");
+        if request["destinationAsset"] == SOL && request["swapType"] == "EXACT_OUTPUT" {
+            amount += 25000;
+        }
+        quote["depositAddress"] = json!("b".repeat(64));
     }
     quote["amountIn"] = json!(amount.to_string());
-    Json(json!({"quoteRequest":request,"quote":quote}))
+    Json(json!({"quoteRequest":request,"quote":quote,"timestamp":"now","signature":"quote"}))
 }
-
 async fn status(
     State(f): State<Fixture>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Json<Value> {
     let id = &query["depositAddress"];
     let db = f.pool.get().await.unwrap();
+    if id == &"b".repeat(64) {
+        let body: Value = db
+            .query_one(
+                "SELECT body FROM otc_p2p_trades ORDER BY created_at DESC LIMIT 1",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        let refund = body["offer_refund"] == "usd";
+        let dest = if refund {
+            &body["usdt_payer"]
+        } else {
+            &body["usdt_payee"]
+        };
+        return Json(
+            json!({"status":"SUCCESS","quoteResponse":{"quote":{"depositAddress":id},
+            "quoteRequest":{"originAsset":NEAR,"destinationAsset":body["stablecoin_asset_id"],"recipientType":"DESTINATION_CHAIN","recipient":dest}},
+            "swapDetails":{"amountIn":body["vault_budget"],"amountOut":body["usdt_units"],"destinationChainTxHashes":[{"hash":"delivered"}]}}),
+        );
+    }
     let body: Value = db
         .query_one(
             "SELECT route FROM otc_offer_funding WHERE route->>'vault_order'=$1",
@@ -106,87 +108,85 @@ async fn status(
         .await
         .unwrap()
         .get(0);
-    let asset = &body["payer_asset_id"];
     let gross = &body["fee_policy"]["gross_units"];
-    let locked = body["vault_budget"]
-        .as_str()
-        .unwrap()
-        .parse::<u128>()
-        .unwrap()
-        + body["fee_policy"]["fee_units"]
-            .as_str()
-            .unwrap()
-            .parse::<u128>()
-            .unwrap();
+    let locked = gross.as_str().unwrap().parse::<u128>().unwrap()
+        - if body["payer_asset_id"] == SOL {
+            1000
+        } else {
+            0
+        };
     Json(
-        json!({"status":"SUCCESS","quoteResponse":{"quote":{"depositAddress":id},
-        "quoteRequest":{"originAsset":asset,"destinationAsset":asset,"depositType":"ORIGIN_CHAIN",
-        "recipientType":"INTENTS","recipient":body["vault_contract"]}},
+        json!({"status":body["fixture_status"].as_str().unwrap_or("SUCCESS"),"quoteResponse":{"quote":{"depositAddress":id},
+        "quoteRequest":{"originAsset":body["payer_asset_id"],"destinationAsset":NEAR,"depositType":"ORIGIN_CHAIN",
+        "refundType":"ORIGIN_CHAIN","refundTo":body["usdt_payer"],"customRecipientMsg":body["vault_message"],
+        "recipientType":"DESTINATION_CHAIN","recipient":body["vault_contract"]}},
         "swapDetails":{"amountIn":gross,"amountOut":locked.to_string(),"originChainTxHashes":[
             {"hash":id},{"hash":format!("0x{}","a".repeat(64))},{"hash":format!("0x{}","9".repeat(64))}
         ]}}),
     )
 }
-
-async fn verify(
-    State(f): State<Fixture>,
-    headers: axum::http::HeaderMap,
-    Json(req): Json<Value>,
-) -> Json<Value> {
-    assert_eq!(headers["authorization"], "Bearer quota");
-    assert_eq!(req["verifier"], "a".repeat(64));
+async fn command(f: &Fixture, encoded: &str) {
+    use near_api_types::{transaction::TransactionV0, Action};
+    // NEAR V0 wire format omits the enum tag, followed by an Ed25519 signature.
+    let bytes = STANDARD.decode(encoded).unwrap();
+    let (payload, signature) = bytes.split_at(bytes.len() - 65);
+    assert_eq!(signature[0], 0);
+    let tx: TransactionV0 = borsh::from_slice(payload).unwrap();
+    assert_eq!(tx.signer_id, tx.receiver_id);
+    assert_eq!(tx.receiver_id.as_str(), "escrow.near");
+    assert_eq!(tx.nonce, 42);
+    assert_eq!(tx.actions.len(), 1);
+    let Action::FunctionCall(call) = &tx.actions[0] else {
+        panic!()
+    };
+    assert_eq!(call.method_name, "command");
+    assert_eq!(call.deposit.as_yoctonear(), 0);
+    let req: Value = serde_json::from_slice(&call.args).unwrap();
     let phase = match req["op"].as_str().unwrap() {
         "register" => {
             assert_eq!(req["registration"]["id"], req["id"]);
-            assert!(req["registration"]["gross"].is_string());
             if req["registration"]["payee"] == "" {
                 assert_eq!(req["registration"]["key"], "qr-public-key");
             }
-            return Json(json!({"ok":true}));
+            return;
         }
         "bind" => {
             assert_eq!(req["signature"], "qr-signature");
-            return Json(json!({"ok":true}));
+            return;
         }
-        "lock" => {
-            if matches!(
-                req["terms"]["mirror"]["network"].as_str(),
-                Some("ethereum" | "solana")
-            ) {
-                assert_eq!(req["account"], "b".repeat(64));
-            }
+        "lock" => "Pricing",
+        "route" => {
+            assert_eq!(req["quote"]["fields"]["depositAddress"], "b".repeat(64));
             "Matched"
         }
-        "route" if req["refund"] == true => "Returning",
-        "route" => "Bridging",
         "release" => {
             assert!(req["receipt"].is_string());
             "Bridging"
         }
-        "delivered" if req["refund"] == true => "Refunded",
-        "delivered" => "Settled",
-        "progress" => "Matched",
-        "cancel_unfilled" => "Returning",
+        "delivered" => {
+            assert_eq!(req["receipt"], "delivered");
+            "Settled"
+        }
         _ => unreachable!(),
     };
-    assert_eq!(req["nonce"], 42);
-    assert_eq!(req["block"], STANDARD.encode([5u8; 32]));
     let db = f.pool.get().await.unwrap();
     db.execute("UPDATE otc_p2p_trades SET body=body || $1::jsonb WHERE body->>'vault_order'=$2 AND body ? 'fixture_auto'",
         &[&json!({"fixture_phase":phase}), &req["id"].as_str().unwrap()]).await.unwrap();
-    Json(json!({"ok":true,"transaction":STANDARD.encode(b"signed")}))
 }
-
 async fn read(State(f): State<Fixture>, Json(req): Json<Value>) -> Json<Value> {
     if req["method"] == "block" {
         return Json(json!({"result":{"header":{"hash":bs58::encode([5u8;32]).into_string()}}}));
     }
     if req["method"] == "broadcast_tx_commit" {
-        assert_eq!(req["params"][0], STANDARD.encode(b"signed"));
-        return Json(json!({"result":{"transaction":{"hash":"broadcast"}}}));
+        command(&f, req["params"][0].as_str().unwrap()).await;
+        return Json(
+            json!({"result":{"status":{"SuccessValue":""},"transaction":{"hash":"broadcast"}}}),
+        );
     }
     if req["params"]["request_type"] == "view_access_key" {
-        return Json(json!({"result":{"nonce":41}}));
+        return Json(
+            json!({"result":{"nonce":41,"permission":{"FunctionCall":{"receiver_id":"escrow.near","method_names":["command"]}}}}),
+        );
     }
     assert_eq!(req["method"], "query");
     let params = &req["params"];
@@ -199,10 +199,13 @@ async fn read(State(f): State<Fixture>, Json(req): Json<Value>) -> Json<Value> {
     )
     .unwrap();
     let view = match params["method_name"].as_str().unwrap() {
-        "config" => {
-            json!({"version":3,"verifier":"a".repeat(64),"canister":"aaaaa-aa","swap":params["account_id"]=="swap.near","fee_recipient":"fees.near"})
+        "config" if params["account_id"] == "swap.near" => {
+            json!({"version":4,"escrow":"escrow.near"})
         }
-        "liquidity" => json!("0"),
+        "config" => {
+            json!({"version":4,"swap":"swap.near","fee_recipient":"fees.near","execution":"0"})
+        }
+        "credited" => json!(true),
         "order" => {
             let id = args["id"].as_str().unwrap();
             let db = f.pool.get().await.unwrap();
@@ -240,7 +243,7 @@ async fn read(State(f): State<Fixture>, Json(req): Json<Value>) -> Json<Value> {
             if phase == "absent" {
                 Value::Null
             } else {
-                json!({"terms":terms,"route":{"account":"b".repeat(64)},"phase":phase,"fill_deadline":9999999999u64,"ever_reference":row.get::<_,Option<String>>(2)})
+                json!({"terms":terms,"route":{"account":"b".repeat(64),"input":body["vault_budget"]},"refund":refund,"phase":phase,"fill_deadline":9999999999u64,"ever_reference":row.get::<_,Option<String>>(2)})
             }
         }
         _ => unreachable!(),
@@ -283,10 +286,10 @@ async fn cross_network(cancel: bool) {
         .unwrap();
     assert_eq!(
         mirror["attempt"]["instructions"]["call"]["amount"],
-        "5266123"
+        "5151000"
     );
     assert!(mirror["attempt"]["instructions"]["temp_wallet_id"].is_null());
-    assert_eq!(mirror["terms"]["vault_contract"], "swap.near");
+    assert_eq!(mirror["terms"]["vault_contract"], "escrow.near");
     let (attempt, id, proof) = super::deposit_proof(&mirror);
     assert!(service
         .credit_funding(attempt, id, &proof, Some("unrelated"))
@@ -319,7 +322,7 @@ async fn cross_network(cancel: bool) {
     }
     for flag in [
         json!({"fixture_tamper":true}),
-        json!({"fixture_phase":"AwaitingFill","fixture_tamper":false}),
+        json!({"fixture_phase":"Pricing","fixture_tamper":false}),
         json!({"fixture_phase":"Matched"}),
     ] {
         client
@@ -334,7 +337,7 @@ async fn cross_network(cancel: bool) {
     let matched = &payouts[0].body;
     assert_eq!(matched["fee_policy"]["net_units"], "5000000");
     assert_eq!(matched["fee_policy"]["fee_units"], "150000");
-    assert_eq!(matched["fee_policy"]["route_cost_units"], "116123");
+    assert_eq!(matched["fee_policy"]["route_cost_units"], "1000");
     assert_eq!(matched["payer_asset_id"], SOL);
     assert_eq!(matched["stablecoin_asset_id"], NEAR);
     assert_eq!(matched["usdt_payee"], "seller.near");
@@ -400,6 +403,7 @@ async fn direct_solana_separates_inbound_and_bridge_costs_from_walletconnect_fee
         .unwrap()
         .is_empty());
     service.vault_tick().await.unwrap();
+    service.vault_tick().await.unwrap();
     let payouts = crate::otc::repo::temp_wallets::due_ever_payouts(&db)
         .await
         .unwrap();
@@ -439,6 +443,7 @@ async fn unattended_order_verifies_and_relays_each_step_without_operator_votes()
         .unwrap()
         .is_empty());
     service.vault_tick().await.unwrap();
+    service.vault_tick().await.unwrap();
     let payouts = temp_wallets::due_ever_payouts(&db).await.unwrap();
     assert_eq!(payouts.len(), 1);
     temp_wallets::set_ever_state(
@@ -459,6 +464,78 @@ async fn unattended_order_verifies_and_relays_each_step_without_operator_votes()
                 .get::<_, String>(0),
             fee
         );
+    }
+    drop(db);
+    super::cleanup(service, task).await;
+}
+
+#[tokio::test]
+#[ignore = "requires OTC_TEST_DATABASE_URL"]
+async fn resting_near_buyer_prepays_a_later_solana_seller() {
+    let (mut service, task, owner, taker) = p2p_fixture().await;
+    enable(&mut service);
+    enable_solana(&mut service).await;
+    let mut bid = funding_request(true, None);
+    bid.offer.stablecoin_network = "near".into();
+    bid.offer.stablecoin_asset_id = Some(NEAR.into());
+    bid.offer.usdt_address = "buyer.near".into();
+    let order = service.fund_offer(&taker, "resting", bid).await.unwrap();
+    assert_eq!(order["terms"]["fee_policy"]["route_cost_units"], "25000");
+    let id = deposit(&service, &order).await;
+    let mut ask = funding_request(false, None);
+    ask.offer.stablecoin_network = "solana".into();
+    ask.offer.stablecoin_asset_id = Some(SOL.into());
+    ask.offer.usdt_address = bs58::encode([4; 32]).into_string();
+    let sale = service.fund_offer(&owner, "later", ask).await.unwrap();
+    deposit(&service, &sale).await;
+    let db = service.pool.get().await.unwrap();
+    let body: Value = db
+        .query_one(
+            "SELECT body FROM otc_p2p_trades WHERE mirror_offer_id=$1",
+            &[&id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(body["vault_terms"]["network"], "near");
+    assert_eq!(body["vault_terms"]["mirror"]["network"], "solana");
+    assert_eq!(
+        body["vault_terms"]["mirror"]["payee"],
+        sale["terms"]["usdt_address"]
+    );
+    drop(db);
+    super::cleanup(service, task).await;
+}
+
+#[tokio::test]
+#[ignore = "requires OTC_TEST_DATABASE_URL"]
+async fn short_qr_stablecoin_is_refunded_by_1click_without_publishing() {
+    let (mut service, task, _, _) = p2p_fixture().await;
+    enable(&mut service);
+    let mut request = super::qr_request(true);
+    request.offer.usdt_address = format!("0x{}", "7".repeat(40));
+    let order = service
+        .fund_offer("guest:buyer", "partial", request)
+        .await
+        .unwrap();
+    let (_, id, _) = super::deposit_proof(&order);
+    let db = service.pool.get().await.unwrap();
+    for (progress, state) in [
+        ("INCOMPLETE_DEPOSIT", "confirming"),
+        ("REFUNDED", "refunded"),
+    ] {
+        db.execute(
+            "UPDATE otc_offer_funding SET route=route||$1::jsonb",
+            &[&json!({"fixture_status":progress})],
+        )
+        .await
+        .unwrap();
+        service.p2p_tick().await.unwrap();
+        let view = crate::otc::repo::funding::view(&db, "guest:buyer", id)
+            .await
+            .unwrap();
+        assert_eq!(view["state"], state);
+        assert!(view["trade_id"].is_null());
     }
     drop(db);
     super::cleanup(service, task).await;

@@ -27,6 +27,12 @@ const FEE_SWEEP_THRESHOLD_UNITS: u128 = 1_000_000;
 /// never holds the reserve in full and must not be asked for it again.
 const EVER_PAYOUT_FEE_ALLOWANCE_UNITS: u128 = 2_000_000;
 
+pub(super) fn ever_refundable(credit: u128) -> Result<u128> {
+    credit
+        .checked_sub(EVER_PAYOUT_FEE_ALLOWANCE_UNITS)
+        .filter(|v| *v > 0)
+        .ok_or_else(|| invalid("EVER credit cannot cover the refund network fee"))
+}
 fn ever_required_balance(units: u128) -> Result<u128> {
     units
         .checked_add(EVER_PAYOUT_FEE_ALLOWANCE_UNITS)

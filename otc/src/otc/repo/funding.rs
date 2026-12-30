@@ -25,7 +25,7 @@ pub(crate) async fn view(db: &(impl GenericClient + Sync), actor: &str, id: Uuid
         'id',f.id,'terms',f.terms,'target_id',f.target_id,'expires_at',f.expires_at,
         'destination_pending',CASE WHEN f.terms->>'direction'='buy' THEN f.owner_ever=''
             ELSE f.terms->>'usdt_address'='' END,
-        'state',CASE WHEN s.state='refunded' OR (o.state='cancelled' AND s.ever_state='paid') THEN 'refunded'
+        'state',CASE WHEN a.evidence->>'outcome'='refunded' OR s.state='refunded' OR (o.state='cancelled' AND s.ever_state='paid') THEN 'refunded'
                      WHEN o.state='cancelled' THEN 'refunding' WHEN o.id IS NOT NULL THEN o.state
                      WHEN f.expires_at<=now() AND a.state='prepared' THEN 'expired' ELSE a.state END,
         'attempt',jsonb_build_object('id',a.id,'kind',a.kind,'instructions',a.instructions,'state',a.state,'reference',a.reference),
@@ -141,12 +141,11 @@ impl Funding {
         .await
     }
 
-    /// An explicitly selected order is a hard constraint. A resting bid has
-    /// already paid on one network and cannot authorize a later route surcharge.
+    /// Match either arrival order. A resting bid has prepaid the maximum
+    /// outbound route cost. An explicitly selected order remains binding.
     pub(crate) async fn candidate(
         &self,
         db: &(impl GenericClient + Sync),
-        quote: bool,
         lock: bool,
     ) -> Result<Option<Self>> {
         let mut sql = "SELECT f.* FROM otc_public_offers o
@@ -163,17 +162,14 @@ impl Funding {
               AND (o.body->>'usdt_address'<>$4::jsonb->>'usdt_address' OR o.body->>'stablecoin_network'<>$4::jsonb->>'stablecoin_network')
               AND ((o.body->>'stablecoin_network'=$4::jsonb->>'stablecoin_network'
                     AND o.body->>'stablecoin_asset_id'=$4::jsonb->>'stablecoin_asset_id')
-                OR ($5 AND o.body->>'direction'='sell' AND o.body->>'stablecoin_network'<>$4::jsonb->>'stablecoin_network'))
+                OR (o.body ? 'vault_direct' AND o.body->>'stablecoin_network'<>$4::jsonb->>'stablecoin_network'))
             ORDER BY o.created_at,o.id LIMIT 1".to_string();
         // A preview can involve slow RPCs. Only final publication needs a row lock.
         if lock {
             sql.push_str(" FOR UPDATE OF o");
         }
         let row = db
-            .query_opt(
-                &sql,
-                &[&self.actor, &self.ever, &self.target, &self.terms, &quote],
-            )
+            .query_opt(&sql, &[&self.actor, &self.ever, &self.target, &self.terms])
             .await?;
         Ok(row.map(Self::from_row))
     }

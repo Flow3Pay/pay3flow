@@ -18,19 +18,24 @@ async fn readers(app: Router) -> ([String; 2], tokio::task::JoinHandle<()>) {
 
 #[tokio::test]
 #[ignore = "requires OTC_TEST_DATABASE_URL"]
-async fn qr_ethereum_worker_discovers_the_payer_and_waits_for_the_destination() {
+async fn qr_ethereum_worker_checks_the_refund_payer_and_waits_for_the_destination() {
     let (mut service, task, _, _) = p2p_fixture().await;
     super::vault::enable(&mut service);
     let session = service.guest_session().await.unwrap();
     let actor = session["actor"].as_str().unwrap();
-    let order = service
-        .fund_offer(actor, "bid", qr_request(true))
+    let mut bid = qr_request(true);
+    assert!(service
+        .fund_offer(actor, "missing-sender", qr_request(true))
         .await
-        .unwrap();
+        .is_err());
+    bid.offer.usdt_address = format!("0x{}", "7".repeat(40));
+    let order = service.fund_offer(actor, "bid", bid).await.unwrap();
     let (_, id, _) = deposit_proof(&order);
     let instructions = &order["attempt"]["instructions"];
-    assert_eq!(instructions["leg"]["sender"], "");
-    assert!(instructions["call"]["nonce"].is_null());
+    assert_eq!(
+        instructions["leg"]["sender"],
+        format!("0x{}", "7".repeat(40))
+    );
     let payer = format!("0x{}", "7".repeat(40));
     let hash = format!("0x{}", "9".repeat(64));
     let to = instructions["leg"]["recipient"].as_str().unwrap();
@@ -56,7 +61,11 @@ async fn qr_ethereum_worker_discovers_the_payer_and_waits_for_the_destination() 
                 "eth_getLogs" => {
                     assert_eq!(
                         body["params"][0]["topics"],
-                        json!([transfer["topics"][0], null, transfer["topics"][2]])
+                        json!([
+                            transfer["topics"][0],
+                            transfer["topics"][1],
+                            transfer["topics"][2]
+                        ])
                     );
                     json!([transfer])
                 }

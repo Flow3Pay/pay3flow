@@ -303,7 +303,7 @@ impl Service {
         terms["usdt_contract"] = json!(contract);
         terms["stablecoin_asset_id"] = json!(token.asset_id);
 
-        // The vault collects the fee on the Intents ledger in the
+        // The vault collects the fee in the NEP-141 representation of the
         // deposited token. No fee swap on the seller's chain is required.
         if self.cfg.intents_vault.is_some() && self.cfg.p2p_enabled {
             if !self.cfg.funding_networks().contains(&receiving_network)

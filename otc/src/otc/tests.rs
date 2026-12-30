@@ -4061,6 +4061,7 @@ async fn qr_deposit_requires_finality_an_immutable_destination_and_both_aml_scor
     assert!(service.wallet(actor, "everscale").await.is_err());
 
     let mut buy = qr_request(true);
+    buy.offer.usdt_address = format!("0x{}", "9".repeat(40));
     buy.target_id = Some(id);
     let buyer = "guest:buyer";
     let order = service.fund_offer(buyer, "bid", buy).await.unwrap();
@@ -4417,16 +4418,22 @@ async fn background_expiry_returns_both_late_and_unmatched_deposits_once() {
 #[tokio::test]
 #[ignore = "requires OTC_TEST_DATABASE_URL"]
 async fn background_worker_finds_and_finalizes_ever_without_a_browser_reference() {
-    check_background_ever(false).await;
+    check_background_ever(false, false).await;
 }
 
 #[tokio::test]
 #[ignore = "requires OTC_TEST_DATABASE_URL"]
 async fn qr_worker_discovers_ever_sender_only_after_finality() {
-    check_background_ever(true).await;
+    check_background_ever(true, false).await;
 }
 
-async fn check_background_ever(external: bool) {
+#[tokio::test]
+#[ignore = "requires OTC_TEST_DATABASE_URL"]
+async fn short_qr_ever_refunds_only_the_final_credit_less_gas() {
+    check_background_ever(true, true).await;
+}
+
+async fn check_background_ever(external: bool, short: bool) {
     use super::repo::funding;
     use axum::{routing::post, Json, Router};
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -4449,6 +4456,10 @@ async fn check_background_ever(external: bool) {
         assert!(leg.sender.is_empty());
         leg.sender = format!("0:{}", "7".repeat(64));
     }
+    if short {
+        leg.amount = "1000000000".into();
+        leg.transfer_amount = "1001000000".into();
+    }
     let sender = leg.sender.clone();
     let at = Utc::now().timestamp() + 2;
     let app = Router::new().route(
@@ -4458,7 +4469,8 @@ async fn check_background_ever(external: bool) {
             let hash = "3".repeat(64);
             assert!(
                 vars["id"] == hash
-                    || (vars["address"] == leg.recipient && vars["after"].as_i64().unwrap() <= at)
+                    || (vars["address"] == leg.recipient
+                        && vars["after"].as_i64().unwrap_or(0) <= at)
             );
             let reply = json!({"data":{"transactions":[{
                 "id":hash,"now":at,"status":if observed.load(Ordering::SeqCst) {3} else {1},
@@ -4476,6 +4488,28 @@ async fn check_background_ever(external: bool) {
         vec![format!("{base}/a"), format!("{base}/b")];
 
     let db = service.pool.get().await.unwrap();
+    if short {
+        db.execute(
+            "UPDATE otc_offer_funding SET expires_at=now()-interval '1 minute' WHERE id=$1",
+            &[&id],
+        )
+        .await
+        .unwrap();
+        finalized.store(true, Ordering::SeqCst);
+        service.p2p_tick().await.unwrap();
+        let body: Value = db
+            .query_one("SELECT body FROM otc_p2p_trades WHERE offer_id=$1", &[&id])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(body["offer_refund"], "ever");
+        assert_eq!(body["ever_payee"], sender);
+        assert_eq!(body["ever_units"], "998000000");
+        rpc.abort();
+        drop(db);
+        cleanup(service, task).await;
+        return;
+    }
     service.p2p_tick().await.unwrap();
     let seen = funding::view(&db, &owner, id).await.unwrap();
     if external {

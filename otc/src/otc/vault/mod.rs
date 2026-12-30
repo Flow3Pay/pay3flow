@@ -1,5 +1,4 @@
-//! The application can propose a match and observe finalized state. It has
-//! no signer, withdrawal address, approval endpoint or executable swap quote.
+//! OTC submits restricted commands and reconciles finalized escrow receipts.
 use super::{
     amount,
     error::{invalid, Error, Result},
@@ -15,9 +14,10 @@ mod relay;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Quote {
-    Deposit,
+    Deposit(Uuid),
     Preview,
     Withdrawal,
+    Refund,
 }
 
 pub(super) fn field<'a>(data: &'a Value, key: &str) -> Result<&'a str> {
@@ -62,39 +62,38 @@ impl Service {
         previous.ok_or(Error::Unavailable)
     }
 
-    pub(super) async fn verify_vault(&self, swap: bool) -> Result<&str> {
-        self.deployment(swap).await?;
-        self.vault_account(swap)
+    pub(super) async fn verify_vault(&self) -> Result<()> {
+        self.deployment().await?;
+        Ok(())
     }
 
-    // Executable quotes transfer the same asset. Only the vault exchanges
-    // tokens. The verifier independently checks the complete withdrawal.
     async fn vault_quote(
         &self,
-        vault: &str,
         source: &str,
         asset: &str,
         address: &str,
         amount: u128,
         kind: Quote,
     ) -> Result<Value> {
-        let deposit = kind == Quote::Deposit;
-        let withdrawing = kind == Quote::Withdrawal;
-        if kind != Quote::Preview && source != asset {
-            return Err(Error::RouteUnavailable);
-        }
-        let refund_origin = deposit && !address.is_empty();
-        let request = json!({
-            "dry":kind==Quote::Preview,"swapType":if withdrawing {"EXACT_INPUT"} else {"EXACT_OUTPUT"},"slippageTolerance":0,"depositMode":"SIMPLE",
+        let vault = self.vault_account(false)?;
+        let deposit = matches!(kind, Quote::Deposit(_));
+        let refund = kind == Quote::Refund;
+        let mut request = json!({
+            "dry":kind==Quote::Preview,"swapType":if refund {"EXACT_INPUT"} else {"EXACT_OUTPUT"},
+            "slippageTolerance":0,"depositMode":"SIMPLE",
             "originAsset":source,"destinationAsset":asset,
-            "depositType":if deposit {"ORIGIN_CHAIN"} else {"INTENTS"},
-            "recipientType":if deposit {"INTENTS"} else {"DESTINATION_CHAIN"},
+            "depositType":"ORIGIN_CHAIN","recipientType":"DESTINATION_CHAIN",
             "recipient":if deposit {vault} else {address},
-            "refundType":if refund_origin {"ORIGIN_CHAIN"} else {"INTENTS"},
-            "refundTo":if refund_origin {address} else {vault},
+            "refundType":"ORIGIN_CHAIN","refundTo":if deposit {address} else {vault},
             "amount":amount.to_string(),"quoteWaitingTimeMs":3000,
             "deadline":(Utc::now()+Duration::hours(24)).to_rfc3339_opts(chrono::SecondsFormat::Millis,true)
         });
+        if let Quote::Deposit(order) = kind {
+            if address.is_empty() {
+                return Err(invalid("provide the sending wallet before a QR deposit"));
+            }
+            request["customRecipientMsg"] = json!(order);
+        }
         let provider = self.near_intents.as_ref().ok_or(Error::Disabled)?;
         let mut builder = self.http.post(provider.endpoint("quote")).json(&request);
         if let Ok(jwt) = std::env::var("NEAR_INTENTS_JWT") {
@@ -107,125 +106,156 @@ impl Service {
             .unwrap()
             .iter()
             .all(|(k, v)| response["quoteRequest"][k] == *v)
+            || response["quoteRequest"]["appFees"]
+                .as_array()
+                .is_some_and(|fees| !fees.is_empty())
             || !quote["depositMemo"].is_null()
-            || units(quote, if withdrawing { "amountIn" } else { "amountOut" })? != amount
+            || units(quote, if refund { "amountIn" } else { "amountOut" })? != amount
         {
             return Err(invalid("1Click quote differs from escrow terms"));
+        }
+        if matches!(kind, Quote::Withdrawal | Quote::Refund) {
+            // Signed projection from the 1Click SDK. The companion contract
+            // checks the manager signature and binds it to the frozen order.
+            let mut fields = request;
+            fields.as_object_mut().unwrap().remove("depositMode");
+            fields["timestamp"] = response["timestamp"].clone();
+            for key in [
+                "amountIn",
+                "amountInFormatted",
+                "amountInUsd",
+                "minAmountIn",
+                "amountOut",
+                "amountOutFormatted",
+                "amountOutUsd",
+                "minAmountOut",
+                "depositAddress",
+                "deadline",
+                "timeWhenInactive",
+                "timeEstimate",
+                "refundFee",
+                "withdrawFee",
+            ] {
+                if !quote[key].is_null() && quote[key] != 0 && quote[key] != "" {
+                    fields[key] = quote[key].clone();
+                }
+            }
+            return Ok(json!({"fields":fields,"signature":response["signature"]}));
         }
         Ok(quote.clone())
     }
 
     async fn withdrawal_quote(&self, body: &Value, refund: bool) -> Result<Value> {
         let t = &body["vault_terms"];
-        let m = &t["mirror"];
-        let (network, recipient, input, minimum) = if refund {
-            let net = units(t, "net")?;
+        let net = units(t, "net")?;
+        let budget = units(t, "budget")?;
+        let (network, recipient, amount, kind) = if refund {
             (
                 field(t, "network")?,
                 field(t, "payer")?,
-                units(t, "budget")? + (net * 3).div_ceil(100),
-                1,
+                budget + (net * 3).div_ceil(100) + units(&body["fee_policy"], "execution_units")?,
+                Quote::Refund,
             )
         } else {
             (
-                field(m, "network")?,
-                field(m, "payee")?,
-                units(m, "output")?,
-                units(t, "net")?,
-            )
-        };
-        if network == "near" {
-            return Ok(Value::Null);
-        }
-        let asset = pay3flow_wallets::intents_asset::token(network, field(t, "symbol")?)
-            .ok_or(Error::RouteUnavailable)?;
-        let q = self
-            .vault_quote(
-                field(body, "vault_contract")?,
-                asset,
-                asset,
-                recipient,
-                input,
+                field(&t["mirror"], "network")?,
+                field(&t["mirror"], "payee")?,
+                net,
                 Quote::Withdrawal,
             )
+        };
+        let symbol = field(t, "symbol")?;
+        let proposal = self
+            .vault_quote(
+                asset("near", symbol)?,
+                asset(network, symbol)?,
+                recipient,
+                amount,
+                kind,
+            )
             .await?;
-        if units(&q, "minAmountOut")? < minimum {
+        if !refund && units(&proposal["fields"], "amountIn")? > budget {
             return Err(Error::RouteUnavailable);
         }
-        Ok(json!(field(&q, "depositAddress")?))
+        Ok(proposal)
     }
 
     pub(super) async fn vault_deposit(
         &self,
         terms: &mut Value,
         seller: Option<&Value>,
-        swap: bool,
-    ) -> Result<(String, u128, u128)> {
-        let vault = self.verify_vault(swap).await?;
+        order: Uuid,
+    ) -> Result<(String, u128)> {
+        let cfg = self.deployment().await?;
+        let execution = units(&cfg, "execution")?;
         let source = field(terms, "stablecoin_asset_id")?;
         let network = field(terms, "stablecoin_network")?;
+        let symbol = field(terms, "stablecoin")?;
+        let native = asset("near", symbol)?;
         let net = units(terms, "usdt_units")?;
-        let dest = seller.unwrap_or(terms);
-        let asset = field(dest, "stablecoin_asset_id")?;
-        let recipient = match seller {
-            Some(s) => field(s, "usdt_address")?,
-            None => match network {
-                "near" => "intents.near",
+        // A resting buyer funds one fixed ceiling for any enabled seller
+        // network. No second wallet interaction is possible after funding.
+        let networks = match seller {
+            Some(s) => vec![field(s, "stablecoin_network")?.to_owned()],
+            None => self.cfg.funding_networks(),
+        };
+        let mut budget = net;
+        for dest in networks {
+            let sample = match dest.as_str() {
+                "near" => continue,
                 "ethereum" => "0x0000000000000000000000000000000000000001",
-                // Dry pricing requires a recipient. Use a sample owner
-                // without an associated token account to include its rent.
                 "solana" => "7cuUHfeapsxvtXWy2WsCPHpqrjXucV7A86ieYcDMzTjW",
                 _ => return Err(Error::RouteUnavailable),
-            },
-        };
-        let output = if field(dest, "stablecoin_network")? == "near" {
-            net
-        } else {
+            };
+            let recipient = seller
+                .map(|s| field(s, "usdt_address"))
+                .transpose()?
+                .unwrap_or(sample);
             let price = self
-                .vault_quote(vault, asset, asset, recipient, net, Quote::Preview)
+                .vault_quote(
+                    native,
+                    asset(&dest, symbol)?,
+                    recipient,
+                    net,
+                    Quote::Preview,
+                )
                 .await?;
-            units(&price, "amountIn")?.max(net)
-        };
-        let budget = if swap {
-            let preview = self
-                .vault_quote(vault, source, asset, recipient, net, Quote::Preview)
-                .await?;
-            output.max(units(&preview, "amountIn")?)
-        } else {
-            output
-        };
+            budget = budget.max(units(&price, "amountIn")?);
+        }
         let fee = (net * 3).div_ceil(100);
-        let locked = budget.checked_add(fee).ok_or(Error::RouteUnavailable)?;
-        let deposit = self
+        let locked = budget
+            .checked_add(fee)
+            .and_then(|v| v.checked_add(execution))
+            .ok_or(Error::RouteUnavailable)?;
+        let q = self
             .vault_quote(
-                vault,
                 source,
-                source,
+                native,
                 field(terms, "usdt_address")?,
                 locked,
-                Quote::Deposit,
+                Quote::Deposit(order),
             )
             .await?;
-        let id = order_address(network, field(&deposit, "depositAddress")?)?;
-        let gross = units(&deposit, "amountIn")?;
-        if gross < locked || units(&terms["fee_policy"], "fee_units")? != fee {
+        let id = order_address(network, field(&q, "depositAddress")?)?;
+        let gross = units(&q, "amountIn")?;
+        if gross < net + fee || units(&terms["fee_policy"], "fee_units")? != fee {
             return Err(Error::RouteUnavailable);
         }
         let policy = &mut terms["fee_policy"];
+        policy["execution_units"] = json!(execution.to_string());
         policy["route_cost_units"] = json!((gross - net - fee).to_string());
         policy["gross_units"] = json!(gross.to_string());
-        Ok((id, budget, output))
+        terms["vault_message"] = json!(order);
+        Ok((id, budget))
     }
 
-    async fn confirm_credit(
-        &self,
-        vault: &str,
-        id: &str,
-        asset: &str,
-        gross: u128,
-        locked: u128,
-        hash: &str,
-    ) -> Result<()> {
+    pub(super) async fn check_vault_credit(&self, route: &Value, hash: &str) -> Result<()> {
+        let account = self.vault_account(false)?;
+        let id = field(route, "vault_order")?;
+        let policy = &route["fee_policy"];
+        let locked = units(route, "vault_budget")?
+            + units(policy, "fee_units")?
+            + units(policy, "execution_units")?;
         let status = self
             .near_intents
             .as_ref()
@@ -236,14 +266,18 @@ impl Service {
         let request = &response["quoteRequest"];
         let details = &status.raw["swapDetails"];
         let same = |a: &str, b: &str| a == b || (a.starts_with("0x") && a.eq_ignore_ascii_case(b));
-        if status.status != "SUCCESS"
+        if route["vault_contract"] != account
+            || status.status != "SUCCESS"
             || !same(field(&response["quote"], "depositAddress")?, id)
-            || request["originAsset"] != asset
-            || request["destinationAsset"] != asset
+            || request["originAsset"] != route["payer_asset_id"]
+            || request["destinationAsset"] != asset("near", field(route, "stablecoin")?)?
             || request["depositType"] != "ORIGIN_CHAIN"
-            || request["recipientType"] != "INTENTS"
-            || request["recipient"] != vault
-            || units(details, "amountIn")? != gross
+            || request["recipientType"] != "DESTINATION_CHAIN"
+            || request["recipient"] != account
+            || request["customRecipientMsg"] != route["vault_message"]
+            || request["refundType"] != "ORIGIN_CHAIN"
+            || request["refundTo"] != route["usdt_payer"]
+            || units(details, "amountIn")? != units(policy, "gross_units")?
             || units(details, "amountOut")? != locked
             || !details["originChainTxHashes"]
                 .as_array()
@@ -251,30 +285,52 @@ impl Service {
                     list.iter()
                         .any(|tx| tx["hash"].as_str().is_some_and(|seen| same(seen, hash)))
                 })
+            || self
+                .vault_view(account, "credited", json!({"id":id}))
+                .await?
+                != true
         {
             return Err(Error::RouteUnavailable);
         }
         Ok(())
     }
 
-    pub(super) async fn check_vault_credit(&self, route: &Value, hash: &str) -> Result<()> {
-        let account = self.vault_account(route["vault_swap"] == true)?;
-        if route["vault_contract"] != account {
-            return Err(Error::Disabled);
+    async fn delivery_receipt(&self, body: &Value, order: &Value) -> Result<String> {
+        let id = field(&order["route"], "account")?;
+        let status = self
+            .near_intents
+            .as_ref()
+            .ok_or(Error::Disabled)?
+            .status(id)
+            .await?;
+        let response = &status.raw["quoteResponse"];
+        let request = &response["quoteRequest"];
+        let details = &status.raw["swapDetails"];
+        let t = &body["vault_terms"];
+        let symbol = field(t, "symbol")?;
+        let (network, recipient, minimum) = if order["phase"] == "Returning" {
+            (field(t, "network")?, field(t, "payer")?, 1)
+        } else {
+            (
+                field(&t["mirror"], "network")?,
+                field(&t["mirror"], "payee")?,
+                units(t, "net")?,
+            )
+        };
+        if status.status != "SUCCESS"
+            || response["quote"]["depositAddress"] != id
+            || request["originAsset"] != asset("near", symbol)?
+            || request["destinationAsset"] != asset(network, symbol)?
+            || request["recipientType"] != "DESTINATION_CHAIN"
+            || request["recipient"] != recipient
+            || units(details, "amountIn")? != units(&order["route"], "input")?
+            || units(details, "amountOut")? < minimum
+        {
+            return Err(Error::RouteUnavailable);
         }
-        let policy = &route["fee_policy"];
-        self.confirm_credit(
-            account,
-            field(route, "vault_order")?,
-            field(route, "payer_asset_id")?,
-            units(policy, "gross_units")?,
-            units(route, "vault_budget")?
-                .checked_add(units(policy, "fee_units")?)
-                .ok_or(Error::RouteUnavailable)?,
-            hash,
-        )
-        .await
+        Ok(field(&details["destinationChainTxHashes"][0], "hash")?.to_owned())
     }
+
     /// Reconcile from finalized vault state on every pass, including after a
     /// lost response. Only mark the DB fee collected after its callback.
     pub(super) async fn vault_tick(&self) -> Result<()> {
@@ -317,7 +373,7 @@ impl Service {
     ) -> Result<()> {
         let id = field(body, "vault_order")?.to_owned();
         let refund = body["offer_refund"] == "usd";
-        let vault = self.vault_account(body["vault_swap"] == true)?;
+        let vault = self.vault_account(false)?;
         if body["vault_contract"] != vault {
             return Err(Error::Disabled);
         }
@@ -361,7 +417,7 @@ impl Service {
                 repo::p2p::collect_fee(&tx, &trade).await?;
                 repo::p2p::finish_trade(&tx, &trade).await?;
             }
-            "Refunded" if !refund && !paid && body["vault_swap"] == true => {
+            "Refunded" if !refund && !paid => {
                 // A cancelled unfilled swap cannot subsequently become Matched.
                 // Return EVER through the original seller's existing worker.
                 if tx.execute("UPDATE otc_temp_settlements SET intents_progress='unfilled',last_error=NULL,reference=$2
@@ -388,4 +444,7 @@ impl Service {
         tx.commit().await?;
         Ok(())
     }
+}
+fn asset(network: &str, symbol: &str) -> Result<&'static str> {
+    pay3flow_wallets::intents_asset::token(network, symbol).ok_or(Error::RouteUnavailable)
 }

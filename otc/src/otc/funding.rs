@@ -163,7 +163,7 @@ impl Service {
             target: input.target_id,
         };
         let candidate = if buy || funding.target.is_some() {
-            funding.candidate(&tx, buy, false).await?
+            funding.candidate(&tx, false).await?
         } else {
             None
         };
@@ -172,45 +172,39 @@ impl Service {
                 "selected offer is no longer available or does not match".into(),
             ));
         }
-        let cross = buy
-            && candidate
-                .as_ref()
-                .is_some_and(|other| other.terms["stablecoin_network"] != network);
-        if cross {
-            // An executable withdrawal budget is specific to this seller.
-            funding.target = Some(candidate.as_ref().ok_or(Error::RouteUnavailable)?.id);
+        if buy {
+            // A price calculated for one known payee cannot be moved to another.
+            funding.target = candidate.as_ref().map(|other| other.id);
         }
         let terms = &mut funding.terms;
-        let (kind, wallet_id, wallets, order, budget, output) = if buy {
-            let (id, budget, output) = self
-                .vault_deposit(terms, candidate.as_ref().map(|c| &c.terms), cross)
+        let (kind, wallet_id, wallets, order, budget) = if buy {
+            let (deposit, budget) = self
+                .vault_deposit(terms, candidate.as_ref().map(|c| &c.terms), id)
                 .await?;
-            ("payment", None, json!([]), id, budget, output)
+            ("payment", None, json!([]), deposit, budget)
         } else {
-            self.verify_vault(false).await?;
+            self.verify_vault().await?;
             let (id, wallet) = self.reserve_input(&tx).await?;
             let address = field(&wallet, "address")?.to_owned();
-            ("payout", Some(id), json!([wallet]), address, 0, 0)
+            ("payout", Some(id), json!([wallet]), address, 0)
         };
-        terms["vault_contract"] = json!(self.vault_account(cross)?);
+        terms["vault_contract"] = json!(self.vault_account(false)?);
         funding.route = terms.clone();
         let body = &mut funding.route;
         body["vault_order"] = json!(order);
         body["temp_wallets"] = wallets;
         if buy {
-            body["vault_swap"] = json!(cross);
             body["vault_budget"] = json!(budget.to_string());
-            body["vault_output"] = json!(output.to_string());
             body["usdt_payer"] = terms["usdt_address"].clone();
             body["payer_network"] = json!(network);
             body["payer_asset_id"] = terms["stablecoin_asset_id"].clone();
             body["fee_payer_actor"] = json!(actor);
             body["ever_payee"] = json!(funding.ever);
-            if cross {
-                body["intents_delivery"] = json!("direct");
-            }
         } else {
             body["ever_payer"] = json!(funding.ever);
+        }
+        if external {
+            body["qr_deposit"] = json!(true);
         }
         let leg = self.funding_leg(body, kind, external)?;
         let (call, checkpoint) = self.direct_call(body, kind, &leg, &None).await?;
@@ -221,19 +215,20 @@ impl Service {
         if qr.is_some() {
             instructions["qr_deposit"] = json!(external);
         }
-        // Issue no payment instructions until the independent registry has
+        // Issue no payment instructions until the NEAR escrow has
         // frozen the route, amount, target, and destination (or QR key).
         let payee = if buy {
             &funding.ever
         } else {
             field(terms, "usdt_address")?
         };
-        self.verifier_request(cross,json!({"op":"register","id":order,"registration":{
-            "id":order,"order":id,"target":funding.target,"buy":buy,"vault":terms["vault_contract"],
+        self.vault_command(json!({"op":"register","id":order,"registration":{
+            "id":order,"order":id,"target":funding.target,"buy":buy,
             "network":network,"symbol":terms["stablecoin"],"net":terms["usdt_units"],
             "ever":terms["ever_units"],"gross":leg.transfer_amount,"budget":budget.to_string(),
-            "output":output.to_string(),"payer":leg.sender,"payee":payee,"key":input.destination_key
-        }})).await?;
+            "payer":leg.sender,"payee":payee,"key":input.destination_key
+        }}))
+        .await?;
         funding.insert(&tx, key, &request).await?;
         tx.execute(
             "UPDATE otc_temp_wallets SET funding_id=$1 WHERE id=$2",
@@ -273,12 +268,9 @@ impl Service {
             .save_address(&tx, attempt, &mut instructions, network, &address)
             .await?;
         if !sender {
-            self.verifier_request(
-                funding.route["vault_swap"] == true,
-                json!({"op":"bind",
-                    "id":funding.route["vault_order"],"payee":address,"signature":input.signature
-                }),
-            )
+            self.vault_command(json!({"op":"bind",
+                "id":funding.route["vault_order"],"payee":address,"signature":input.signature
+            }))
             .await?;
         }
         let view = repo::funding::view(&tx, actor, id).await?;
@@ -313,6 +305,22 @@ impl Service {
                     "deposit reference changed".into(),
                 ));
             }
+        }
+        if expired
+            && instructions["qr_deposit"] == true
+            && funding.terms["direction"] == "sell"
+            && evidence.leg.transfer_amount != instructions["leg"]["transfer_amount"]
+        {
+            let value = super::amount::integer(&evidence.leg.transfer_amount)?;
+            if value >= super::amount::integer(field(&instructions["leg"], "transfer_amount")?)? {
+                return Err(invalid("unexpected EVER payment"));
+            }
+            let net = super::temp_settle::ever_refundable(
+                super::chain::number(&evidence.raw["balance_delta"])?.min(value),
+            )?;
+            instructions["leg"]["transfer_amount"] = json!(value.to_string());
+            instructions["leg"]["amount"] = json!(net.to_string());
+            funding.route["ever_units"] = json!(net.to_string());
         }
         if !evidence.canonical
             || !evidence.finalized
@@ -369,9 +377,7 @@ impl Service {
         let target = if expired {
             None
         } else {
-            funding
-                .candidate(&tx, funding.route.get("intents_delivery").is_some(), true)
-                .await?
+            funding.candidate(&tx, true).await?
         };
         tx.execute(
             "INSERT INTO otc_public_offers(id,actor,seller_ever,body,idempotency_key)
@@ -419,7 +425,7 @@ impl Service {
                 "wallet":sell.route["vault_order"], "deposit":sell.route["vault_deposit"],
                 "payer":sell.ever, "payee":sell.terms["usdt_address"],
                 "network":sell.terms["stablecoin_network"], "net":sell.terms["usdt_units"],
-                "ever":sell.terms["ever_units"], "output":buy.route["vault_output"]
+                "ever":sell.terms["ever_units"], "output":buy.route["vault_budget"]
             });
             body["vault_seller"] = sell.route["vault_order"].clone();
         }

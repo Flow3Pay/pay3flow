@@ -117,9 +117,9 @@ pub struct Config {
     pub intents_vault: Option<String>,
     #[serde(skip)]
     pub intents_swap_vault: Option<String>,
-    /// Quota for replicated outcalls, never a signing credential.
+    /// Zero-deposit function-call key restricted to the escrow command method.
     #[serde(skip)]
-    pub verifier_token: Option<String>,
+    pub command_key: Option<String>,
     /// Recovery of pre-vault rows only. Never authorizes new funding.
     #[serde(default)]
     pub temp_wallets: bool,
@@ -232,7 +232,7 @@ impl Default for Config {
             p2p_enabled: false,
             intents_vault: None,
             intents_swap_vault: None,
-            verifier_token: None,
+            command_key: None,
             temp_wallets: false,
             temp_gas_reserve: default_temp_gas_reserve(),
             temp_gas_low_threshold: default_temp_gas_low_threshold(),
@@ -305,7 +305,7 @@ impl Config {
             Err(std::env::VarError::NotPresent) => BTreeMap::new(),
             Err(error) => return Err(error.into()),
         };
-        cfg.verifier_token = std::env::var("OTC_VERIFIER_TOKEN").ok().and_then(non_empty);
+        cfg.command_key = std::env::var("OTC_COMMAND_KEY").ok().and_then(non_empty);
         cfg.intents_vault = std::env::var("OTC_INTENTS_VAULT").ok().and_then(non_empty);
         cfg.intents_swap_vault = std::env::var("OTC_INTENTS_SWAP_VAULT")
             .ok()
@@ -437,13 +437,13 @@ impl Config {
     }
 
     pub fn funding_networks(&self) -> Vec<String> {
-        if self.verifier_token.is_none() {
+        if self.command_key.is_none() {
             return vec![];
         }
         self.configured_routes()
     }
 
-    // Users may issue guest sessions without the OTC service's quota token.
+    // Users may issue guest sessions without the OTC service's command key.
     pub(crate) fn configured_routes(&self) -> Vec<String> {
         if self.intents_vault.is_none()
             || self.intents_swap_vault.is_none()
@@ -757,7 +757,7 @@ mod config_tests {
         assert!(cfg.funding_networks().is_empty());
         cfg.fee_recipients.insert("near".into(), "fees.near".into());
         assert!(cfg.funding_networks().is_empty());
-        cfg.verifier_token = Some("quota".into());
+        cfg.command_key = Some("quota".into());
         assert_eq!(cfg.funding_networks(), ["ethereum", "solana", "near"]);
         cfg.disabled_networks.push("eth".into());
         cfg.p2p_chain_rpcs.get_mut("near").unwrap().pop();

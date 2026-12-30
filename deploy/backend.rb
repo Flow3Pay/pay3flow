@@ -33,7 +33,7 @@ module Pay3flow
         container.fetch("env").select! { |entry| needs?(role, entry.fetch("name")) }
         # A deployment being split may predate the vault settings.
         if %w[otc users].include?(role)
-          %w[OTC_FEE_RECIPIENTS OTC_INTENTS_VAULT OTC_INTENTS_SWAP_VAULT OTC_VERIFIER_TOKEN].each do |key|
+          %w[OTC_FEE_RECIPIENTS OTC_INTENTS_VAULT OTC_INTENTS_SWAP_VAULT OTC_COMMAND_KEY].each do |key|
             next unless needs?(role, key)
             next if container["env"].any? { |entry| entry["name"] == key }
             ref = { "name" => "pay3flow-secrets", "key" => key, "optional" => true }
@@ -68,7 +68,7 @@ module Pay3flow
       case key
       when /^OTC_TREASURY_KEY_/, "OTC_OBSERVER_FUNCTION_KEY", "OTC_LEGACY_DRAIN" then false
       when "OTC_INTENTS_VAULT", "OTC_INTENTS_SWAP_VAULT", "OTC_FEE_RECIPIENTS" then %w[otc users].include?(role)
-      when "OTC_VERIFIER_TOKEN" then role == "otc"
+      when "OTC_COMMAND_KEY" then role == "otc"
       when /^OTC_INTENTS_/ then false
       when /^TG_/ then role == "users"
       when "NEAR_INTENTS_JWT" then role != "users"
