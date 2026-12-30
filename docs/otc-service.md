@@ -12,7 +12,8 @@ The separate desk and Safe workflows are described below.
 
 Follow the [contract build, deployment and migration guide](otc-intents.md).
 The supported stablecoin networks are Ethereum, Solana and NEAR. Keep the
-two operator devices and the EVER worker available through settlement or refund.
+verifier funded and the EVER and NEAR relay workers running. Deployment
+devices can remain offline throughout settlement and refunds.
 
 The terminal reads `background_offers`, `funding_available` and
 `funding_networks` from `GET /api/otc/config`. The chart spans the page above
@@ -147,9 +148,9 @@ and [Tonkeeper](https://cdn.prod.website-files.com/614c99cf4f23700c8aa3752a/6789
    precedence. If it disappears, the worker refunds the deposit and never
    substitutes another order. Unmatched independent orders remain open.
 5. The same transaction marks both orders taken, assigns both deposits to
-   one trade and accrues the fee once. Two independent device accounts approve
-   the mirror. The EVER worker waits for a finalized contract match. After
-   both devices attest EVER delivery, the contract pays the seller and
+   one trade and accrues the fee once. An immutable verifier checks both
+   deposits. The EVER worker waits for a finalized contract match. After
+   the verifier confirms the buyer’s EVER credit, the contract pays the seller and
    collects the fee after confirmed delivery. Both offers settle together.
    Neither trader needs to be online after depositing. My orders shows
    progress without requesting another signature. After recovery, the order
