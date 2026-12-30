@@ -38,7 +38,6 @@ mod temp_wallet;
 mod tests;
 mod transfers;
 mod vault;
-pub use vault::verify_intents;
 mod volumes;
 pub use wallet::{
     address as wallet_address, origin_host as wallet_origin_host, proof_wallet,
@@ -51,7 +50,7 @@ use error::Result;
 use std::sync::Arc;
 
 /// Durable OTC application service. New funded orders retain local EVER
-/// keys only. Stablecoin custody and device approvals are described in
+/// keys only. Stablecoin custody and automatic verification are described in
 /// `docs/otc-intents.md`.
 #[derive(Clone)]
 pub struct Service {
@@ -141,6 +140,19 @@ impl Service {
     /// Start persistent observation, relay reconciliation, and incident notification workers.
     pub fn start(&self) {
         self.start_aml();
+        // Slow replicated HTTPS reads must not block deposit polling, EVER
+        // broadcasts or the incident heartbeat.
+        if self.cfg.intents_vault.is_some() && self.p2p_available() && !self.cfg.demo {
+            let service = self.clone();
+            tokio::spawn(async move {
+                loop {
+                    if let Err(error) = service.vault_tick().await {
+                        tracing::warn!(%error,"otc.intents.settlement_failed");
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                }
+            });
+        }
         let service = self.clone();
         tokio::spawn(async move {
             // Provision the custody treasuries once so their addresses are public

@@ -1,4 +1,4 @@
-//! 1Click and finalized, read-only NEAR RPC fixtures.
+//! 1Click, verifier and finalized NEAR RPC fixtures.
 use super::{deposit, funding_request, p2p_fixture, Arc, Service, Uuid};
 use axum::{
     extract::{Query, State},
@@ -11,6 +11,7 @@ use std::{collections::HashMap, sync::Mutex};
 
 pub(super) fn enable(service: &mut Service) {
     let cfg = Arc::make_mut(&mut service.cfg);
+    cfg.verifier_token = Some("quota".into());
     cfg.intents_vault = Some("escrow.near".into());
     cfg.intents_swap_vault = Some("swap.near".into());
     let base = &cfg.relay_origin;
@@ -44,6 +45,7 @@ pub(super) fn routes(pool: crate::db::DbPool) -> Router {
             let asset=format!("nep141:{}",args["token"].as_str().unwrap());
             Json(json!({"result":{"token":{"defuseAssetId":asset},"withdrawalFeeDecimals":6,"withdrawalFee":fee}}))
         }))
+        .route("/verify", post(verify))
         .route("/v0/quote", post(quote))
         .route("/v0/status", get(status))
         .route("/rpc/:reader", post(read))
@@ -118,7 +120,56 @@ async fn status(
     )
 }
 
+async fn verify(
+    State(f): State<Fixture>,
+    headers: axum::http::HeaderMap,
+    Json(req): Json<Value>,
+) -> Json<Value> {
+    assert_eq!(headers["authorization"], "Bearer quota");
+    assert_eq!(req["verifier"], "a".repeat(64));
+    let phase = match req["op"].as_str().unwrap() {
+        "register" => {
+            assert_eq!(req["registration"]["id"], req["id"]);
+            assert!(req["registration"]["gross"].is_string());
+            if req["registration"]["payee"] == "" {
+                assert_eq!(req["registration"]["key"], "qr-public-key");
+            }
+            return Json(json!({"ok":true}));
+        }
+        "bind" => {
+            assert_eq!(req["signature"], "qr-signature");
+            return Json(json!({"ok":true}));
+        }
+        "lock" => "Matched",
+        "release" => {
+            assert!(req["receipt"].is_string());
+            "Bridging"
+        }
+        "delivered" if req["refund"] == true => "Refunded",
+        "delivered" => "Settled",
+        "progress" => "Matched",
+        "cancel_unfilled" => "Returning",
+        _ => unreachable!(),
+    };
+    assert_eq!(req["nonce"], 42);
+    assert_eq!(req["block"], STANDARD.encode([5u8; 32]));
+    let db = f.pool.get().await.unwrap();
+    db.execute("UPDATE otc_p2p_trades SET body=body || $1::jsonb WHERE body->>'vault_order'=$2 AND body ? 'fixture_auto'",
+        &[&json!({"fixture_phase":phase}), &req["id"].as_str().unwrap()]).await.unwrap();
+    Json(json!({"ok":true,"transaction":STANDARD.encode(b"signed")}))
+}
+
 async fn read(State(f): State<Fixture>, Json(req): Json<Value>) -> Json<Value> {
+    if req["method"] == "block" {
+        return Json(json!({"result":{"header":{"hash":bs58::encode([5u8;32]).into_string()}}}));
+    }
+    if req["method"] == "broadcast_tx_commit" {
+        assert_eq!(req["params"][0], STANDARD.encode(b"signed"));
+        return Json(json!({"result":{"transaction":{"hash":"broadcast"}}}));
+    }
+    if req["params"]["request_type"] == "view_access_key" {
+        return Json(json!({"result":{"nonce":41}}));
+    }
     assert_eq!(req["method"], "query");
     let params = &req["params"];
     assert_eq!(params["request_type"], "call_function");
@@ -131,8 +182,9 @@ async fn read(State(f): State<Fixture>, Json(req): Json<Value>) -> Json<Value> {
     .unwrap();
     let view = match params["method_name"].as_str().unwrap() {
         "config" => {
-            json!({"version":2,"swap":params["account_id"]=="swap.near","fee_recipient":"fees.near"})
+            json!({"version":3,"verifier":"a".repeat(64),"canister":"aaaaa-aa","swap":params["account_id"]=="swap.near","fee_recipient":"fees.near"})
         }
+        "liquidity" => json!("0"),
         "order" => {
             let id = args["id"].as_str().unwrap();
             let db = f.pool.get().await.unwrap();
@@ -167,7 +219,11 @@ async fn read(State(f): State<Fixture>, Json(req): Json<Value>) -> Json<Value> {
             if body["fixture_tamper"] == true {
                 terms["mirror"]["payee"] = json!("server.near");
             }
-            json!({"terms":terms,"phase":phase,"ever_reference":row.get::<_,Option<String>>(2)})
+            if phase == "absent" {
+                Value::Null
+            } else {
+                json!({"terms":terms,"phase":phase,"fill_deadline":9999999999u64,"ever_reference":row.get::<_,Option<String>>(2)})
+            }
         }
         _ => unreachable!(),
     };
@@ -321,6 +377,60 @@ async fn direct_solana_separates_inbound_and_bridge_costs_from_walletconnect_fee
     let terms = &payouts[0].body["vault_terms"];
     assert_eq!(terms["budget"], "5025000");
     assert_eq!(terms["mirror"]["output"], "5025000");
+    drop(db);
+    super::cleanup(service, task).await;
+}
+
+#[tokio::test]
+#[ignore = "requires OTC_TEST_DATABASE_URL"]
+async fn unattended_order_verifies_and_relays_each_step_without_operator_votes() {
+    use crate::otc::repo::temp_wallets;
+    let (mut service, task, owner, taker) = p2p_fixture().await;
+    enable(&mut service);
+    let sale = service
+        .fund_offer(&owner, "sale", funding_request(false, None))
+        .await
+        .unwrap();
+    let selected = deposit(&service, &sale).await;
+    let bid = service
+        .fund_offer(&taker, "bid", funding_request(true, Some(selected)))
+        .await
+        .unwrap();
+    deposit(&service, &bid).await;
+    let db = service.pool.get().await.unwrap();
+    db.execute(
+        "UPDATE otc_p2p_trades SET body=body || $1::jsonb",
+        &[&json!({"fixture_auto":true,"fixture_phase":"absent"})],
+    )
+    .await
+    .unwrap();
+    service.vault_tick().await.unwrap();
+    assert!(temp_wallets::due_ever_payouts(&db)
+        .await
+        .unwrap()
+        .is_empty());
+    service.vault_tick().await.unwrap();
+    let payouts = temp_wallets::due_ever_payouts(&db).await.unwrap();
+    assert_eq!(payouts.len(), 1);
+    temp_wallets::set_ever_state(
+        &db,
+        &payouts[0].trade_id,
+        "paid",
+        Some("external-message"),
+        None,
+    )
+    .await
+    .unwrap();
+    for fee in ["accrued", "accrued", "collected"] {
+        service.vault_tick().await.unwrap();
+        assert_eq!(
+            db.query_one("SELECT state FROM otc_p2p_fees", &[])
+                .await
+                .unwrap()
+                .get::<_, String>(0),
+            fee
+        );
+    }
     drop(db);
     super::cleanup(service, task).await;
 }

@@ -93,6 +93,7 @@ async fn qr_ethereum_worker_discovers_the_payer_and_waits_for_the_destination() 
             actor,
             id,
             FundingAddress {
+                signature: Some("qr-signature".into()),
                 network: "everscale".into(),
                 address: ever.clone(),
             },

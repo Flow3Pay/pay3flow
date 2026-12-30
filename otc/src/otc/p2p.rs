@@ -2237,9 +2237,6 @@ impl Service {
             tx.commit().await?;
         }
         if self.cfg.intents_vault.is_some() {
-            if let Err(error) = self.vault_tick().await {
-                tracing::warn!(%error,"otc.intents.settlement_failed");
-            }
             self.ever_settlement_tick().await?;
         }
         if let Err(error) = self.temp_settlement_tick().await {

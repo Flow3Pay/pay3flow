@@ -5,9 +5,6 @@ use pay3flow_runtime as runtime;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    if std::env::args().nth(1).as_deref() == Some("--verify-intents") {
-        return otc::verify_intents().await;
-    }
     let (cfg, pool) = runtime::connect(20).await?;
     let otc = otc::Service::build(
         pool.clone(),

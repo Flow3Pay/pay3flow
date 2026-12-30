@@ -3852,6 +3852,7 @@ fn funding_request(buy: bool, target_id: Option<Uuid>) -> super::funding::Fundin
         (Direction::Sell, "b")
     };
     super::funding::FundingRequest {
+        destination_key: None,
         qr: None,
         target_id,
         offer: draft(direction, &format!("0x{}", address.repeat(40))),
@@ -3888,6 +3889,7 @@ async fn deposit(service: &Service, order: &Value) -> Uuid {
 
 fn qr_request(buy: bool) -> super::funding::FundingRequest {
     let mut request = funding_request(buy, None);
+    request.destination_key = Some("qr-public-key".into());
     request.qr = Some(super::funding::QrFunding {
         deposit: true,
         ever_address: String::new(),
@@ -4001,6 +4003,7 @@ async fn qr_deposit_requires_finality_an_immutable_destination_and_both_aml_scor
         .unwrap();
     assert_eq!(service.public_offers(None).await.unwrap(), json!([]));
     let address = |network: &str, address: &str| FundingAddress {
+        signature: Some("qr-signature".into()),
         network: network.into(),
         address: address.into(),
     };

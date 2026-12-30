@@ -20,6 +20,7 @@ pub(crate) struct FundingRequest {
     pub target_id: Option<Uuid>,
     pub offer: PublicOfferDraft,
     pub qr: Option<QrFunding>,
+    pub destination_key: Option<String>,
 }
 
 /// These addresses are instructions for a single order, never proof of ownership.
@@ -36,6 +37,7 @@ pub(crate) struct QrFunding {
 pub(crate) struct FundingAddress {
     pub network: String,
     pub address: String,
+    pub signature: Option<String>,
 }
 
 pub(super) use pay3flow_wallets::aml::order_address;
@@ -84,6 +86,9 @@ impl Service {
         let tx = client.transaction().await?;
         repo::public_offers::lock_account(&tx, &format!("otc-offers:{actor}")).await?;
         let mut request = json!({"offer":input.offer,"target_id":input.target_id});
+        if let Some(key) = &input.destination_key {
+            request["destination_key"] = json!(key);
+        }
         if let Some(qr) = &input.qr {
             request["qr"] = json!(qr);
         }
@@ -216,6 +221,19 @@ impl Service {
         if qr.is_some() {
             instructions["qr_deposit"] = json!(external);
         }
+        // Issue no payment instructions until the independent registry has
+        // frozen the route, amount, target, and destination (or QR key).
+        let payee = if buy {
+            &funding.ever
+        } else {
+            field(terms, "usdt_address")?
+        };
+        self.verifier_request(cross,json!({"op":"register","id":order,"registration":{
+            "id":order,"order":id,"target":funding.target,"buy":buy,"vault":terms["vault_contract"],
+            "network":network,"symbol":terms["stablecoin"],"net":terms["usdt_units"],
+            "ever":terms["ever_units"],"gross":leg.transfer_amount,"budget":budget.to_string(),
+            "output":output.to_string(),"payer":leg.sender,"payee":payee,"key":input.destination_key
+        }})).await?;
         funding.insert(&tx, key, &request).await?;
         tx.execute(
             "UPDATE otc_temp_wallets SET funding_id=$1 WHERE id=$2",
@@ -254,6 +272,15 @@ impl Service {
         funding
             .save_address(&tx, attempt, &mut instructions, network, &address)
             .await?;
+        if !sender {
+            self.verifier_request(
+                funding.route["vault_swap"] == true,
+                json!({"op":"bind",
+                    "id":funding.route["vault_order"],"payee":address,"signature":input.signature
+                }),
+            )
+            .await?;
+        }
         let view = repo::funding::view(&tx, actor, id).await?;
         tx.commit().await?;
         tracing::debug!(%id, network, sender, "otc.offer.address_bound");
@@ -328,7 +355,8 @@ impl Service {
                     "budget":funding.route["vault_budget"], "mirror":null
                 });
             } else {
-                funding.route["vault_deposit"] = json!(hash);
+                // Canonical incoming message, independent of the transaction side supplied.
+                funding.route["vault_deposit"] = json!(evidence.identity);
             }
             tx.execute(
                 "UPDATE otc_offer_funding SET route=$2 WHERE id=$1",

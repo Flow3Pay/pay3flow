@@ -11,8 +11,7 @@ use chrono::{Duration, Utc};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-mod verify;
-pub use verify::verify_intents;
+mod relay;
 
 pub(super) fn field<'a>(data: &'a Value, key: &str) -> Result<&'a str> {
     data[key]
@@ -57,16 +56,8 @@ impl Service {
     }
 
     pub(super) async fn verify_vault(&self, swap: bool) -> Result<&str> {
-        let account = self.vault_account(swap)?;
-        let config = self.vault_view(account, "config", json!({})).await?;
-        if config["version"] != 2
-            || config["swap"] != swap
-            || config["fee_recipient"]
-                != *self.cfg.fee_recipients.get("near").ok_or(Error::Disabled)?
-        {
-            return Err(invalid("wrong Intents deployment"));
-        }
-        Ok(account)
+        self.deployment(swap).await?;
+        self.vault_account(swap)
     }
 
     // Only the same-asset credit to the configured contract is executable.
@@ -268,6 +259,12 @@ impl Service {
     /// lost response. Only mark the DB fee collected after its callback.
     pub(super) async fn vault_tick(&self) -> Result<()> {
         let client = self.pool.get().await?;
+        if repo::metrics::control_demo(&client)
+            .await?
+            .is_some_and(|mode| mode != self.cfg.demo)
+        {
+            return Err(Error::Disabled);
+        }
         let rows = client.query("SELECT s.trade_id,t.body,s.ever_reference,s.ever_state,s.intents_progress
             FROM otc_temp_settlements s JOIN otc_p2p_trades t ON t.id=s.trade_id
             WHERE t.body ? 'vault_order' AND s.state='awaiting_payment'
@@ -306,8 +303,7 @@ impl Service {
         }
         let order = self.vault_view(vault, "order", json!({"id":id})).await?;
         if order.is_null() {
-            tracing::debug!(%trade,"otc.intents.awaiting_approval");
-            return Ok(());
+            return self.relay_action(body, &order, None).await;
         }
         if order["terms"] != body["vault_terms"]
             || order["terms"]["mirror"].is_null() != refund
@@ -317,6 +313,8 @@ impl Service {
         {
             return Err(invalid("vault order differs from trade"));
         }
+        self.relay_action(body, &order, reference.as_deref().filter(|_| paid))
+            .await?;
         let mut client = self.pool.get().await?;
         let tx = client.transaction().await?;
         match field(&order, "phase")? {

@@ -393,7 +393,7 @@ fn components() -> Value {
             "properties": {
                 "background_offers": {"type":"boolean","description":"Public P2P orders require a finalized Intents credit or EVER deposit."},
                 "qr_funding": {"type":"boolean","description":"Single-use order deposits and address entry are available without a wallet login."},
-                "funding_available": {"type":"boolean","description":"P2P funding has distinct direct and swap contracts, a NEAR fee recipient and chain readers. Stablecoin deposits still need a quote."},
+                "funding_available": {"type":"boolean","description":"P2P funding has distinct direct and swap contracts, a NEAR fee recipient, verifier access and chain readers. Stablecoin deposits still need a quote."},
                 "funding_networks": {"type":"array","items":{"type":"string","enum":["ethereum","solana","near"]}},
                 "wallet_login_available": {"type":"boolean"},
                 "wallet_login_chains": {
@@ -1421,7 +1421,7 @@ const OPERATIONS: &[Operation] = &[
         "/api/otc/offers/funding",
         "post",
         "Prepare a background order",
-        "Return one 1Click deposit address for the NEAR Intents escrow or one temporary EverWallet. Send the exact gross amount including the 3% stablecoin fee and separate quoted infrastructure costs, or the EVER amount plus reserve. target_id selects a mirror. Final deposits match or enter the book. Loss of a selected target triggers a refund. terms.vault_contract identifies the ledger recipient. A cross-network match waits for a full Intents fill. Two device accounts approve the match and final EVER receipt. The contract pays the fixed seller and transfers the fee after confirmed delivery.",
+        "Return one 1Click deposit address for the NEAR Intents escrow or one temporary EverWallet. Send the exact gross amount including the 3% stablecoin fee and separate quoted infrastructure costs, or the EVER amount plus reserve. target_id selects a mirror. Final deposits match or enter the book. Loss of a selected target triggers a refund. terms.vault_contract identifies the ledger recipient. A cross-network match waits for a full Intents fill. An immutable verifier checks both deposits and the final EVER receipt automatically. Register destination_key when the payout address will be supplied later. The contract pays the fixed seller and transfers the fee after confirmed delivery.",
         "OTC",
         true,
         true,
@@ -1439,7 +1439,7 @@ const OPERATIONS: &[Operation] = &[
         "/api/otc/offers/funding/{id}/address",
         "post",
         "Set a missing order address",
-        "Bind a missing payout address or NEAR external sender once. Repeating the same address is safe. The address goes to FlowAML and does not prove wallet ownership.",
+        "Bind a missing payout address or NEAR external sender once. Sign a payout address with the pre-registered browser key. Repeating the same address is safe. The address goes to FlowAML and does not prove wallet ownership.",
         "OTC",
         true,
         true,
@@ -2366,12 +2366,14 @@ fn request_schema(path: &str, method: &str) -> Value {
     if path == "/api/otc/offers/funding/{id}/address" && method == "post" {
         return json!({"type":"object","additionalProperties":false,"required":["network","address"],"properties":{
             "network":{"type":"string","description":"everscale or the order's stablecoin network."},
-            "address":{"type":"string","description":"A single raw wallet address."}
+            "address":{"type":"string","description":"A single raw wallet address."},
+            "signature":{"type":"string","format":"byte","description":"Required for a pending payout. Base64 Ed25519 signature over four UTF-8 lines joined by LF without a final LF. In order, pay3flow/otc/v3, funding UUID, deposit leg recipient and canonical payout address (preserve Solana case, lowercase otherwise)."}
         }});
     }
     if path == "/api/otc/offers/funding" && method == "post" {
         return json!({"type":"object","required":["offer"],"properties":{
             "target_id":{"type":"string","format":"uuid","nullable":true,"description":"Match only this order, without substitution."},
+            "destination_key":{"type":"string","format":"byte","description":"Base64 raw Ed25519 public key, required when the payout address is empty. Retain the private key in the originating browser."},
             "qr":{"type":"object","required":["deposit"],"additionalProperties":false,
                 "description":"Order-only addresses. Use empty ever_address or offer.usdt_address for a pending payout or an external sender. Omit qr to require the existing verified wallet flow.",
                 "properties":{"deposit":{"type":"boolean","description":"External deposit without WalletConnect. False means the connected wallet pays."},"ever_address":{"type":"string"}}},
@@ -3023,6 +3025,7 @@ mod tests {
         let post = &doc["paths"]["/api/otc/offers/funding"]["post"];
         let props = &post["requestBody"]["content"]["application/json"]["schema"]["properties"];
         assert_eq!(props["target_id"]["format"], "uuid");
+        assert_eq!(props["destination_key"]["format"], "byte");
         assert!(props["offer"]["properties"]["ever_amount"].is_object());
         assert!(post["parameters"]
             .as_array()
@@ -3032,6 +3035,11 @@ mod tests {
         let get = &doc["paths"]["/api/otc/offers/funding/{id}"]["get"];
         assert_eq!(props["qr"]["properties"]["deposit"]["type"], "boolean");
         let address = &doc["paths"]["/api/otc/offers/funding/{id}/address"]["post"];
+        assert_eq!(
+            address["requestBody"]["content"]["application/json"]["schema"]["properties"]
+                ["signature"]["format"],
+            "byte"
+        );
         assert!(doc["paths"]["/api/otc/session/guest"]["post"]["security"].is_null());
         assert!(get["requestBody"].is_null());
         for op in [post, get, address] {
