@@ -295,12 +295,14 @@ impl Service {
         terms["usdt_contract"] = json!(contract);
         terms["stablecoin_asset_id"] = json!(token.asset_id);
 
-        // The vault always collects USDT on the Intents ledger. No local
-        // USDT withdrawal or fee swap is required on the seller's chain.
+        // The vault collects the fee on the Intents ledger in the
+        // deposited token. No fee swap on the seller's chain is required.
         if self.cfg.intents_vault.is_some() && self.cfg.p2p_enabled {
             if !self.cfg.funding_networks().contains(&receiving_network) {
                 return Err(Error::RouteUnavailable);
             }
+            terms["fee_policy"]["asset"] = terms["stablecoin"].clone();
+            terms["fee_policy"]["conversion"]["to"] = terms["stablecoin"].clone();
             return Ok(terms);
         }
         let fee_recipient = self

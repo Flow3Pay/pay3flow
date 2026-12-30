@@ -11,8 +11,6 @@ use uuid::Uuid;
 
 pub mod sponsor;
 
-const USDT: &str = "nep141:usdt.tether-token.near";
-
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Command {

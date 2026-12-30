@@ -1,7 +1,7 @@
 //! Run on an independent host behind an authenticated reverse proxy. The
 //! public OTC process never loads this key. The only signed receiver is the
 //! configured vault, with zero attached deposit and fixed method names.
-use super::{field, units, Command, Error, Result, Service, USDT};
+use super::{field, units, Command, Error, Result, Service};
 use crate::otc::{amount, chain::EvmNet, error::invalid, funding::order_address, model::Leg};
 use axum::{extract::State, routing::post, Json, Router};
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -70,7 +70,7 @@ pub async fn run() -> anyhow::Result<()> {
     };
     let config = sponsor.view("config", json!({})).await?;
     anyhow::ensure!(
-        config["asset"] == USDT
+        config["version"] == 1
             && config["observer"] == sponsor.account.as_str()
             && config["fee_recipient"] == sponsor.fee,
         "unexpected vault configuration"
@@ -135,13 +135,14 @@ async fn handle(
                     None => json!({"asset":asset,"payee":match network.as_str() {
                         "near"=>"intents.near",
                         "ethereum"=>"0x0000000000000000000000000000000000000001",
-                        _=>"11111111111111111111111111111111",
+                        _=>"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
                     }}),
                 };
                 let preview = s
                     .quote(
                         true,
                         false,
+                        &asset,
                         field(&dest, "asset")?,
                         field(&dest, "payee")?,
                         net,
@@ -151,7 +152,7 @@ async fn handle(
                 let locked = budget
                     .checked_add((net * 3).div_ceil(100) + extra)
                     .ok_or(Error::RouteUnavailable)?;
-                let deposit = s.quote(false, true, &asset, &payer, locked).await?;
+                let deposit = s.quote(false, true, &asset, &asset, &payer, locked).await?;
                 let gross = units(&deposit, "amountIn")?;
                 let address = order_address(&network, field(&deposit, "depositAddress")?)?;
                 (address, gross)
@@ -279,6 +280,7 @@ impl Sponsor {
         &self,
         dry: bool,
         deposit: bool,
+        source: &str,
         asset: &str,
         address: &str,
         amount: u128,
@@ -288,8 +290,8 @@ impl Sponsor {
         let request = json!({
             "dry":dry,"swapType":if deposit || dry {"EXACT_OUTPUT"} else {"EXACT_INPUT"},
             "slippageTolerance":0,"depositMode":"SIMPLE",
-            "originAsset":if deposit {asset} else {USDT},
-            "destinationAsset":if deposit {USDT} else {asset},
+            "originAsset":source,
+            "destinationAsset":asset,
             "depositType":if deposit {"ORIGIN_CHAIN"} else {"INTENTS"},
             "recipientType":if deposit {"INTENTS"} else {"DESTINATION_CHAIN"},
             "recipient":if deposit {vault} else {address},
@@ -417,7 +419,7 @@ impl Sponsor {
             confirm(
                 &status.raw,
                 id,
-                field(t, "asset")?,
+                (field(t, "asset")?, field(t, "asset")?),
                 self.vault.as_str(),
                 units(t, "gross")?,
                 locked,
@@ -475,7 +477,9 @@ impl Sponsor {
         let recipient = field(&dest, if refund { "payer" } else { "payee" })?;
         match (phase, refund) {
             ("Funded", true) | ("Matched", false) => {
-                let quote = self.quote(false, false, asset, recipient, amount).await?;
+                let quote = self
+                    .quote(false, false, field(t, "asset")?, asset, recipient, amount)
+                    .await?;
                 if units(&quote, "minAmountOut")? < minimum {
                     return Err(Error::IntentsQuoteOverBudget);
                 }
@@ -498,7 +502,7 @@ impl Sponsor {
                 confirm(
                     &status.raw,
                     receiver,
-                    asset,
+                    (field(t, "asset")?, asset),
                     recipient,
                     amount,
                     minimum,
@@ -513,10 +517,14 @@ impl Sponsor {
 
 // Finality on the source chain alone does not prove that the vault received
 // the swap. Likewise mt_transfer success does not prove delivery to the seller.
+fn same_address(a: &str, b: &str) -> bool {
+    a == b || (a.starts_with("0x") && a.eq_ignore_ascii_case(b))
+}
+
 fn confirm(
     status: &Value,
     id: &str,
-    asset: &str,
+    (source, asset): (&str, &str),
     recipient: &str,
     input: u128,
     minimum: u128,
@@ -527,9 +535,9 @@ fn confirm(
     let details = &status["swapDetails"];
     let inbound = origin.is_some();
     if status["status"] != "SUCCESS"
-        || response["quote"]["depositAddress"] != id
-        || request["originAsset"] != if inbound { asset } else { USDT }
-        || request["destinationAsset"] != if inbound { USDT } else { asset }
+        || !same_address(field(&response["quote"], "depositAddress")?, id)
+        || request["originAsset"] != source
+        || request["destinationAsset"] != asset
         || request["depositType"] != if inbound { "ORIGIN_CHAIN" } else { "INTENTS" }
         || request["recipientType"]
             != if inbound {
@@ -537,13 +545,19 @@ fn confirm(
             } else {
                 "DESTINATION_CHAIN"
             }
-        || request["recipient"] != recipient
+        || !same_address(field(request, "recipient")?, recipient)
         || units(details, "amountIn")? != input
         || units(details, "amountOut")? < minimum
         || origin.is_some_and(|hash| {
             !details["originChainTxHashes"]
                 .as_array()
-                .is_some_and(|list| list.iter().any(|tx| tx["hash"] == hash))
+                .is_some_and(|list| {
+                    list.iter().any(|tx| {
+                        tx["hash"]
+                            .as_str()
+                            .is_some_and(|seen| same_address(seen, hash))
+                    })
+                })
         })
     {
         return Err(Error::RouteUnavailable);
@@ -557,14 +571,14 @@ mod tests {
     #[test]
     fn require_success_for_this_deposit_asset_amount_and_destination() {
         let mut status = json!({"status":"SUCCESS","quoteResponse":{"quote":{"depositAddress":"deposit"},
-            "quoteRequest":{"originAsset":"sol","destinationAsset":USDT,"depositType":"ORIGIN_CHAIN",
+            "quoteRequest":{"originAsset":"sol","destinationAsset":"sol","depositType":"ORIGIN_CHAIN",
             "recipientType":"INTENTS","recipient":"vault.near"}},"swapDetails":{"amountIn":"5150001",
             "amountOut":"5150000","originChainTxHashes":[{"hash":"signature"}]}});
         let check = |s: &Value| {
             confirm(
                 s,
                 "deposit",
-                "sol",
+                ("sol", "sol"),
                 "vault.near",
                 5150001,
                 5150000,

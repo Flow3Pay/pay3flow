@@ -6,7 +6,21 @@ use near_sdk::{
     NearToken, PanicOnDefault, Promise,
 };
 
-const USDT: &str = "nep141:usdt.tether-token.near";
+// NEP-245 IDs, including the bridge representation of each source token.
+// A quote cannot introduce an arbitrary token or spend another order's asset.
+fn token(network: &str, symbol: &str) -> &'static str {
+    match (network, symbol) {
+        ("near", "USDT") => "nep141:usdt.tether-token.near",
+        ("ethereum", "USDT") => "nep141:eth-0xdac17f958d2ee523a2206206994597c13d831ec7.omft.near",
+        ("solana", "USDT") => "nep141:sol-c800a4bd850783ccb82c2b2c7e84175443606352.omft.near",
+        ("near", "USDC") => {
+            "nep141:17208628f84f5d6ad33f0da3bbbeb27ffcb398eac501a31bd6ad2011e36133a1"
+        }
+        ("ethereum", "USDC") => "nep141:eth-0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48.omft.near",
+        ("solana", "USDC") => "nep141:sol-5ce3bf3a31af18be40ba30f721101b4341690186.omft.near",
+        _ => panic!("unsupported asset"),
+    }
+}
 
 #[near(serializers = [json, borsh])]
 #[derive(Clone, Debug)]
@@ -143,7 +157,7 @@ impl Vault {
     }
 
     pub fn config(&self) -> near_sdk::serde_json::Value {
-        json!({"observer":self.observer, "fee_recipient":self.fee_recipient, "asset":USDT})
+        json!({"observer":self.observer, "fee_recipient":self.fee_recipient, "version":1})
     }
 
     pub fn order(&self, id: String) -> Option<&Order> {
@@ -154,11 +168,7 @@ impl Vault {
     pub fn open(&mut self, id: String, terms: Terms) {
         self.authorize();
         require!(!id.is_empty() && id.len() <= 128 && !self.orders.contains_key(&id));
-        require!(matches!(
-            terms.network.as_str(),
-            "near" | "ethereum" | "solana"
-        ));
-        require!(matches!(terms.symbol.as_str(), "USDT" | "USDC"));
+        require!(terms.asset == token(&terms.network, &terms.symbol));
         require!((1..=1_000_000_000_000).contains(&terms.net.0) && terms.ever.0 > 0);
         require!(terms.gross.0 > 0 && terms.supplement.0 <= 1_000_000_000);
         if terms.buy {
@@ -200,12 +210,9 @@ impl Vault {
     /// for the immutable mirror payee, or for the original payer on cancellation.
     pub fn dispatch(&mut self, id: String, receiver: AccountId, refund: bool) -> Promise {
         self.authorize();
-        let amount = self
-            .orders
-            .get_mut(&id)
-            .unwrap()
-            .send(receiver.clone(), refund);
-        Self::transfer(id, receiver, amount)
+        let order = self.orders.get_mut(&id).unwrap();
+        let amount = order.send(receiver.clone(), refund);
+        Self::transfer(id, receiver, &order.terms.asset, amount)
     }
 
     /// Only after 1Click confirms delivery to the destination chain.
@@ -221,6 +228,7 @@ impl Vault {
         Some(Self::transfer(
             id,
             self.fee_recipient.clone(),
+            &order.terms.asset,
             order.terms.fee(),
         ))
     }
@@ -245,8 +253,8 @@ impl Vault {
         require!(env::predecessor_account_id() == self.observer);
     }
 
-    fn transfer(id: String, receiver: AccountId, amount: u128) -> Promise {
-        let args = json!({"receiver_id":receiver,"token_id":USDT,"amount":U128(amount),"memo":id});
+    fn transfer(id: String, receiver: AccountId, asset: &str, amount: u128) -> Promise {
+        let args = json!({"receiver_id":receiver,"token_id":asset,"amount":U128(amount),"memo":id});
         Promise::new("intents.near".parse().unwrap())
             .function_call(
                 "mt_transfer",
@@ -272,7 +280,7 @@ mod tests {
                 buy,
                 network: "near".into(),
                 symbol: "USDT".into(),
-                asset: USDT.into(),
+                asset: token("near", "USDT").into(),
                 token: "usdt.tether-token.near".into(),
                 net: U128(5_000_000),
                 ever: U128(1_000_000_000),
@@ -316,6 +324,18 @@ mod tests {
         bid.phase = Phase::FeePending;
         bid.transferred(true);
         assert_eq!(bid.phase, Phase::Settled);
+    }
+
+    #[test]
+    fn cross_chain_requires_the_booked_ask_and_keeps_the_input_token() {
+        let mut bid = funded(true);
+        let mut ask = funded(false);
+        bid.terms.network = "solana".into();
+        bid.terms.asset = token("solana", "USDT").into();
+        bid.terms.target = Some("ask".into());
+        bid.pair("bid", &mut ask, "ask");
+        assert_eq!(bid.terms.asset, token("solana", "USDT"));
+        assert_eq!(ask.terms.asset, token("near", "USDT"));
     }
 
     #[test]
