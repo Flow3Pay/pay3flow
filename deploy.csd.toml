@@ -1,0 +1,15 @@
+# Deployment configuration for `servers deploy` and `servers <alias> deploy`.
+#
+# path: working directory on the server, relative to the remote user's home.
+#       Use "~" or "~/..." for home, or an absolute path.
+# commands: one local deployment file (Bash or Nix), or a list of steps.
+#           A list may contain remote shell commands, local script paths
+#           and inline Nix expressions.
+
+path = "workspaces/app"
+
+# Run the script in the remote checkout, even if a local deploy.sh exists.
+commands = [
+    "git pull --ff-only",
+    "bash ./deploy.sh",
+]
