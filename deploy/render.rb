@@ -24,6 +24,8 @@ module Pay3flow
       "PAY3FLOW_SECRETS_KEY" => "change-me-secrets",
       "PAY3FLOW_ADMIN_TOKEN" => "change-me-admin",
       "PAY3FLOW_NEAR_INTENTS_JWT" => "",
+      "PAY3FLOW_OTC_INTENTS_VAULT" => "",
+      "PAY3FLOW_OTC_INTENTS_SPONSOR_URL" => "",
       "PAY3FLOW_OTC_FEE_RECIPIENTS" => "",
       "PAY3FLOW_HEX_TRADING_ENABLED" => "false",
       "PAY3FLOW_BESTCHANGE_API_KEY" => "",

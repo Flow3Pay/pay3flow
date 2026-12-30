@@ -2,9 +2,6 @@
   "enabled": false,
   "public_offers_enabled": false,
   "p2p_enabled": false,
-  "temp_wallets": false,
-  "temp_gas_reserve": "0.0005",
-  "temp_reserve_payout": false,
   "demo": false,
   "ethereum_chain_id": 1,
   "usdt_contract": "0xdAC17F958D2ee523a2206206994597C13D831ec7",
@@ -19,6 +16,10 @@
     ]
   },
   "p2p_chain_rpcs": {
+    "near": [
+      "https://near-rpc.example.org",
+      "https://second-near-rpc.example.org"
+    ],
     "solana": [
       "https://solana.api.pocket.network",
       "https://solana-rpc.publicnode.com"

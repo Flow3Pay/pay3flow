@@ -111,7 +111,10 @@ def check_deployments(objects):
         env = {item["name"]: item for item in container["env"]}
         databases.add(json.dumps(env["DATABASE_URL"]))
         assert ("TG_BOT_TOKEN" in env) == (role == "users")
-        assert ("OTC_TREASURY_KEY_TON" in env) == (role == "otc")
+        assert not any(name.startswith("OTC_TREASURY_KEY_") for name in env)
+        assert "OTC_OBSERVER_FUNCTION_KEY" not in env
+        for key in ("OTC_INTENTS_VAULT", "OTC_INTENTS_SPONSOR_URL"):
+            assert (key in env) == (role in ("users", "otc"))
     assert len(images) == len(ROLES) and len(databases) == 1
 
 
@@ -127,6 +130,8 @@ def deployments(paths):
         assert service["build"]["args"]["SERVICE"] == role
         assert service["build"]["dockerfile"] == "deploy/service.Dockerfile"
         assert not service.get("command")
+        assert not service["environment"]["OTC_OBSERVER_FUNCTION_KEY"]
+        assert not any(v for k, v in service["environment"].items() if k.startswith("OTC_TREASURY_KEY_"))
     assert len({item["environment"]["DATABASE_URL"] for item in roles}) == 1
     assert all("ports" not in item for item in roles)
     assert services["backend"]["ports"][0]["published"] == "8080"

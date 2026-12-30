@@ -45,6 +45,8 @@ x-no-bot: &no-bot
   TG_CHANNEL_ID: ""
 
 x-no-treasury: &no-treasury
+  OTC_OBSERVER_FUNCTION_KEY: ""
+  OTC_LEGACY_DRAIN: "0"
   OTC_TREASURY_KEY_ETHEREUM: ""
   OTC_TREASURY_KEY_SOLANA: ""
   OTC_TREASURY_KEY_NEAR: ""
@@ -134,7 +136,7 @@ services:
       args:
         SERVICE: otc
     environment:
-      <<: [*backend-env, *no-bot]
+      <<: [*backend-env, *no-treasury, *no-bot]
 
   pay3flow-b2b:
     <<: *backend

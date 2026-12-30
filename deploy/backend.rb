@@ -57,7 +57,8 @@ module Pay3flow
 
     def needs?(role, key)
       case key
-      when /^OTC_TREASURY_KEY_/ then role == "otc"
+      when /^OTC_TREASURY_KEY_/, "OTC_OBSERVER_FUNCTION_KEY", "OTC_LEGACY_DRAIN" then false
+      when /^OTC_INTENTS_/ then %w[otc users].include?(role)
       when /^TG_/ then role == "users"
       when "NEAR_INTENTS_JWT" then role != "users"
       when "ADMIN_TOKEN", "REDIS_URL", "BESTCHANGE_API_KEY", "SYMBIOSIS_PARTNER_ID",
