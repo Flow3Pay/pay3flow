@@ -12,7 +12,7 @@ The separate desk and Safe workflows are described below.
 
 Follow the [contract build, deployment and migration guide](otc-intents.md).
 The supported stablecoin networks are Ethereum, Solana and NEAR. Keep the
-independent observer and the EVER worker available through settlement or refund.
+two operator devices and the EVER worker available through settlement or refund.
 
 The terminal reads `background_offers`, `funding_available` and
 `funding_networks` from `GET /api/otc/config`. The chart spans the page above
@@ -130,8 +130,8 @@ and [Tonkeeper](https://cdn.prod.website-files.com/614c99cf4f23700c8aa3752a/6789
    including the deployment's `min_usdt` (default 30) and live route limits.
 2. Review the returned `attempt.instructions.leg` and wallet call. A sale
    requires one ordinary non-bouncing EVER transfer including the forwarding
-   reserve. A purchase requires the seller's net plus the service fee, any
-   WalletConnect supplement and the cost of the booked exact-output route.
+   reserve. A purchase requires the seller's net plus 3% and the separate
+   infrastructure costs. The vault charges the same rate on every connector.
    Send `transfer_amount` in atomic units once. Each request reserves a fresh
    address. Repeating the key and request returns the saved instructions.
 3. Post the transaction hash in `reference` to
@@ -147,8 +147,10 @@ and [Tonkeeper](https://cdn.prod.website-files.com/614c99cf4f23700c8aa3752a/6789
    precedence. If it disappears, the worker refunds the deposit and never
    substitutes another order. Unmatched independent orders remain open.
 5. The same transaction marks both orders taken, assigns both deposits to
-   one trade and accrues the fee once. The worker verifies EVER delivery
-   before releasing the seller's stablecoin. Both offers settle together.
+   one trade and accrues the fee once. Two independent device accounts approve
+   the mirror. The EVER worker waits for a finalized contract match. After
+   both devices attest EVER delivery, the contract pays the seller and
+   collects the fee after confirmed delivery. Both offers settle together.
    Neither trader needs to be online after depositing. My orders shows
    progress without requesting another signature. After recovery, the order
    links to the deposit status. Chat and unrelated guest trades stay private.
@@ -161,12 +163,11 @@ newest first, ten at a time. The private list includes records beyond the most
 recent 100, even when publication is paused.
 
 A cross-network purchase requires a matching seller before the buyer signs.
-The service binds the exact-output NEAR Intents quote to that seller and
-books the source cost on the buyer's deposit. A resting bid has already
+The service estimates the cost for that seller and includes it in the
+buyer's deposit. The swap contract accepts only the full destination amount. A resting bid has already
 paid, so a later seller receives on the bid's network. Different networks
-without a booked route do not match. The vault always withdraws to the booked
-recipient through 1Click. A payout that cannot
-deliver the agreed net stays pending for retry or operator recovery.
+without a booked route do not match. The vault calls the Intents ledger to withdraw to the fixed payee. A payout
+that cannot deliver the agreed net stays pending for investigation.
 
 The private deposit window and the subsequent public listing each last 24
 hours. The owner can cancel an open listing via
@@ -528,7 +529,13 @@ payouts. Same-network deals use the exact booked token.
 
 Each P2P deal accrues a service fee exactly once from the net stablecoin
 leg (`otc_p2p_fees`; startup also applies `core/migrations/otc_p2p_fees.sql`).
-The stablecoin payer pays 3%, rounded up to six decimals. Only a payer
+For [vault orders](otc-intents.md), the stablecoin payer pays 3% of the net
+rounded up to six decimals in the input asset. WalletConnect adds nothing.
+The contract pays the configured NEAR account on the Intents ledger.
+
+### Legacy fee collection
+
+For legacy routes the stablecoin payer pays 3%, rounded up to six decimals. Only a payer
 booking WalletConnect adds the operator's `OTC_CONNECTION_FEE_USDT`
 supplement (default `0.50`, set `0` to disable). For a permitted 1 USDT order
 the gross is 1.03 USDT with a direct wallet and 1.53 USDT with WalletConnect

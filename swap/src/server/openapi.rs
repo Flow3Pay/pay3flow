@@ -393,7 +393,7 @@ fn components() -> Value {
             "properties": {
                 "background_offers": {"type":"boolean","description":"Public P2P orders require a finalized Intents credit or EVER deposit."},
                 "qr_funding": {"type":"boolean","description":"Single-use order deposits and address entry are available without a wallet login."},
-                "funding_available": {"type":"boolean","description":"P2P funding is configured with an Intents vault and independent observer. Individual orders still need a quote."},
+                "funding_available": {"type":"boolean","description":"P2P funding has distinct direct and swap contracts, a NEAR fee recipient and chain readers. Stablecoin deposits still need a quote."},
                 "funding_networks": {"type":"array","items":{"type":"string","enum":["ethereum","solana","near"]}},
                 "wallet_login_available": {"type":"boolean"},
                 "wallet_login_chains": {
@@ -412,7 +412,7 @@ fn components() -> Value {
                 },
                 "p2p_fee": {
                     "type": "object",
-                    "description": "The stablecoin payer pays 3% plus the configured supplement only when booking payment through WalletConnect. The default WalletConnect supplement is 0.50 USDT. Direct and unspecified connections pay only 3%. Accepted amounts are frozen.",
+                    "description": "Vault orders charge 3% of net in the deposited token for all connectors. Route costs are separate. The optional WalletConnect supplement applies only to legacy routes. Accepted amounts are frozen.",
                     "properties": {
                         "rate": { "type": "string", "example": "0.03" },
                         "payer": { "type": "string", "example": "stablecoin_sender" },
@@ -1412,7 +1412,7 @@ const OPERATIONS: &[Operation] = &[
         "/api/otc/p2p/assets",
         "get",
         "List candidate OTC stablecoin routes",
-        "For funded orders, list USDT and USDC candidates on Ethereum, Solana and NEAR. destination_asset_ids lists compatible representations of the same token. min_stablecoin_amount and effective_minimum reflect the operator minimum. The legacy swap_minimums map is empty for vault orders. The live quote checks route limits during funding. custody.contract identifies the NEAR vault. custody.readiness describes reader configuration.",
+        "For funded orders, list USDT and USDC candidates on Ethereum, Solana and NEAR. destination_asset_ids lists compatible representations of the same token. min_stablecoin_amount and effective_minimum reflect the operator minimum. The legacy swap_minimums map is empty for vault orders. The live quote checks route limits during funding. custody.contract identifies the direct NEAR contract and custody.swap_contract identifies the exact-fill contract. custody.readiness describes reader configuration.",
         "Catalogs",
         false,
         false,
@@ -1421,7 +1421,7 @@ const OPERATIONS: &[Operation] = &[
         "/api/otc/offers/funding",
         "post",
         "Prepare a background order",
-        "Return one 1Click deposit address for the NEAR Intents escrow or one temporary EverWallet. Send the exact gross amount including the 3% stablecoin fee, applicable supplement and quoted costs, or the EVER amount plus reserve. target_id selects a mirror. Final deposits match or enter the book. Loss of a selected target triggers a refund. The vault pays the seller after final EVER delivery and transfers the fee after withdrawal confirmation.",
+        "Return one 1Click deposit address for the NEAR Intents escrow or one temporary EverWallet. Send the exact gross amount including the 3% stablecoin fee and separate quoted infrastructure costs, or the EVER amount plus reserve. target_id selects a mirror. Final deposits match or enter the book. Loss of a selected target triggers a refund. terms.vault_contract identifies the ledger recipient. A cross-network match waits for a full Intents fill. Two device accounts approve the match and final EVER receipt. The contract pays the fixed seller and transfers the fee after confirmed delivery.",
         "OTC",
         true,
         true,
