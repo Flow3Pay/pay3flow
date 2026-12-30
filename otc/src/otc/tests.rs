@@ -11,6 +11,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 mod qr_observers;
+mod vault;
 
 fn config() -> Config {
     Config { enabled:true, demo:true, origin:"https://app.example".into(), relay_origin:"https://relay.example".into(),matcher_actor:"https://relay.example/actors/matcher".into(),desk_actor:"https://relay.example/actors/desk".into(),desk_name:"Fixture desk".into(),ever_resource:"https://assets.example/native-ever-everscale-42".into(),usdt_resource:"https://assets.example/usdt-ethereum-1-dac17f958d2ee523a2206206994597c13d831ec7".into(),ever_wallet:format!("0:{}","a".repeat(64)),usdt_wallet:format!("0x{}","a".repeat(40)),ever_gas_reserve:"1".into(),eth_gas_reserve:"0.01".into(),min_usdt:"1".into(),max_usdt:"100000".into(),quote_seconds:120,payment_seconds:300,payout_seconds:600,staffed_utc_start:0,staffed_utc_end:24,support_owner:"support".into(),incident_owner:"engineer".into(),incident_backup:"backup".into(),refund_policy:"Return verified payment to the booked proved customer wallet after original payout is resolved.".into(),net_delivery_policy:"Verify exact balance increase; quoted receiving allowance covers recipient transaction cost.".into(),..Config::default() }
@@ -1593,7 +1594,7 @@ async fn p2p_fixture() -> (Service, tokio::task::JoinHandle<()>, String, String)
     cfg.everwallet_code_hashes = vec![super::everwallet::CODE_HASH.to_string()];
     cfg.fee_recipients
         .insert("ethereum".into(), format!("0x{}", "f".repeat(40)));
-    let app = axum::Router::new().route(
+    let app = vault::routes().route(
         "/",
         axum::routing::post(|axum::Json(body): axum::Json<Value>| async move {
             axum::Json(json!({
@@ -3835,7 +3836,7 @@ async fn p2p_recovers_a_lost_wallet_reply_despite_an_rpc_outage_at_expiry() {
 #[ignore = "requires OTC_TEST_DATABASE_URL"]
 async fn guest_order_sessions_are_isolated_revocable_and_never_verify_wallets() {
     let (mut service, task, _, _) = p2p_fixture().await;
-    Arc::make_mut(&mut service.cfg).temp_wallets = true;
+    vault::enable(&mut service);
     let guest = service.guest_session().await.unwrap();
     let token = guest["token"].as_str().unwrap();
     assert_eq!(guest["wallets"], json!([]));
@@ -3908,7 +3909,7 @@ fn qr_request(buy: bool) -> super::funding::FundingRequest {
 #[ignore = "requires OTC_TEST_DATABASE_URL"]
 async fn only_the_proven_deposit_sender_recovers_a_guests_published_order() {
     let (mut service, task, sender, receiver) = p2p_fixture().await;
-    Arc::make_mut(&mut service.cfg).temp_wallets = true;
+    vault::enable(&mut service);
     let db = service.pool.get().await.unwrap();
     let ever = format!("0:{}", "b".repeat(64));
     let stable = format!("0x{}", "d".repeat(40));
@@ -3968,9 +3969,7 @@ async fn only_the_proven_deposit_sender_recovers_a_guests_published_order() {
 async fn qr_deposit_requires_finality_an_immutable_destination_and_both_aml_scores() {
     use super::funding::FundingAddress;
     let (mut service, task, owner, _) = p2p_fixture().await;
-    let cfg = Arc::make_mut(&mut service.cfg);
-    cfg.temp_wallets = true;
-    cfg.temp_gas_reserve = "0.000000000000000001".into();
+    vault::enable(&mut service);
     let db = service.pool.get().await.unwrap();
     let actor = "guest:external";
     assert!(service
@@ -4110,7 +4109,7 @@ async fn qr_deposit_requires_finality_an_immutable_destination_and_both_aml_scor
 #[ignore = "requires OTC_TEST_DATABASE_URL"]
 async fn qr_expiry_without_a_destination_refunds_the_observed_sender() {
     let (mut service, task, _, _) = p2p_fixture().await;
-    Arc::make_mut(&mut service.cfg).temp_wallets = true;
+    vault::enable(&mut service);
     let db = service.pool.get().await.unwrap();
     let order = service
         .fund_offer("guest:test", "expiry", qr_request(false))
@@ -4144,9 +4143,7 @@ async fn qr_expiry_without_a_destination_refunds_the_observed_sender() {
 async fn background_publication_and_selected_mirror_are_atomic() {
     use super::repo::{funding, p2p, temp_wallets};
     let (mut service, task, owner, taker) = p2p_fixture().await;
-    let cfg = Arc::make_mut(&mut service.cfg);
-    cfg.temp_wallets = true;
-    cfg.temp_gas_reserve = "0.000000000000000001".into();
+    vault::enable(&mut service);
     let db = service.pool.get().await.unwrap();
     let sell = service
         .fund_offer(&owner, "first", funding_request(false, None))
@@ -4221,6 +4218,18 @@ async fn background_publication_and_selected_mirror_are_atomic() {
         funding::view(&db, &owner, first).await.unwrap()["state"],
         "open"
     );
+    assert!(buy["attempt"]["instructions"]["temp_wallet_id"].is_null());
+    assert_eq!(buy["attempt"]["instructions"]["leg"]["amount"], "30900000");
+    assert!(db
+        .query("SELECT id FROM otc_temp_wallets WHERE role<>'ever'", &[])
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(temp_wallets::due_ever_payouts(&db)
+        .await
+        .unwrap()
+        .is_empty());
+    service.vault_tick().await.unwrap();
     let payouts = temp_wallets::due_ever_payouts(&db).await.unwrap();
     assert_eq!(payouts.len(), 1);
     assert_eq!(
@@ -4238,7 +4247,18 @@ async fn background_publication_and_selected_mirror_are_atomic() {
             .len(),
         1
     );
-    p2p::finish_trade(&db, &payouts[0].trade_id).await.unwrap();
+    temp_wallets::set_ever_state(&db, &payouts[0].trade_id, "paid", Some("proof"), None)
+        .await
+        .unwrap();
+    for expected in ["accrued", "collected", "collected"] {
+        service.vault_tick().await.unwrap();
+        let fee: String = db
+            .query_one("SELECT state FROM otc_p2p_fees", &[])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(fee, expected);
+    }
     for (actor, id) in [(&owner, second), (&taker, bid)] {
         assert_eq!(
             funding::view(&db, actor, id).await.unwrap()["state"],
@@ -4269,13 +4289,17 @@ async fn background_publication_and_selected_mirror_are_atomic() {
     );
     let refunds = temp_wallets::due_ever_payouts(&db).await.unwrap();
     assert_eq!(refunds.len(), 1);
-    assert_eq!(
-        temp_wallets::refundable_settlements(&db)
-            .await
-            .unwrap()
-            .len(),
-        1
-    );
+    assert!(temp_wallets::refundable_settlements(&db)
+        .await
+        .unwrap()
+        .is_empty());
+    for state in ["refunding", "refunded", "refunded"] {
+        service.vault_tick().await.unwrap();
+        assert_eq!(
+            funding::view(&db, &taker, lost).await.unwrap()["state"],
+            state
+        );
+    }
     assert_eq!(
         refunds[0].body["ever_payee"],
         format!("0:{}", "b".repeat(64))
@@ -4288,9 +4312,7 @@ async fn background_publication_and_selected_mirror_are_atomic() {
 #[ignore = "requires OTC_TEST_DATABASE_URL"]
 async fn background_matching_in_either_order_and_concurrently() {
     let (mut service, task, owner, taker) = p2p_fixture().await;
-    let cfg = Arc::make_mut(&mut service.cfg);
-    cfg.temp_wallets = true;
-    cfg.temp_gas_reserve = "0.000000000000000001".into();
+    vault::enable(&mut service);
     let db = service.pool.get().await.unwrap();
     for i in 0..3 {
         let buy = service
@@ -4327,9 +4349,7 @@ async fn background_matching_in_either_order_and_concurrently() {
 async fn background_expiry_returns_both_late_and_unmatched_deposits_once() {
     use super::repo::{funding, temp_wallets};
     let (mut service, task, owner, taker) = p2p_fixture().await;
-    let cfg = Arc::make_mut(&mut service.cfg);
-    cfg.temp_wallets = true;
-    cfg.temp_gas_reserve = "0.000000000000000001".into();
+    vault::enable(&mut service);
     let mut db = service.pool.get().await.unwrap();
     let ask = service
         .fund_offer(&owner, "ask", funding_request(false, None))
@@ -4369,13 +4389,17 @@ async fn background_expiry_returns_both_late_and_unmatched_deposits_once() {
         .is_empty());
     let refunds = temp_wallets::due_ever_payouts(&db).await.unwrap();
     assert_eq!(refunds.len(), 1);
-    assert_eq!(
-        temp_wallets::refundable_settlements(&db)
-            .await
-            .unwrap()
-            .len(),
-        1
-    );
+    assert!(temp_wallets::refundable_settlements(&db)
+        .await
+        .unwrap()
+        .is_empty());
+    for state in ["refunding", "refunded", "refunded"] {
+        service.vault_tick().await.unwrap();
+        assert_eq!(
+            funding::view(&db, &taker, bid).await.unwrap()["state"],
+            state
+        );
+    }
     assert!(db
         .query("SELECT id FROM otc_p2p_fees", &[])
         .await
@@ -4414,7 +4438,7 @@ async fn check_background_ever(external: bool) {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     let (mut service, task, owner, _) = p2p_fixture().await;
-    Arc::make_mut(&mut service.cfg).temp_wallets = true;
+    vault::enable(&mut service);
     let mut request = funding_request(false, None);
     if external {
         request.qr = qr_request(false).qr;

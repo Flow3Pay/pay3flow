@@ -20,9 +20,7 @@ async fn readers(app: Router) -> ([String; 2], tokio::task::JoinHandle<()>) {
 #[ignore = "requires OTC_TEST_DATABASE_URL"]
 async fn qr_ethereum_worker_discovers_the_payer_and_waits_for_the_destination() {
     let (mut service, task, _, _) = p2p_fixture().await;
-    let cfg = Arc::make_mut(&mut service.cfg);
-    cfg.temp_wallets = true;
-    cfg.temp_gas_reserve = "0.000000000000000001".into();
+    super::vault::enable(&mut service);
     let session = service.guest_session().await.unwrap();
     let actor = session["actor"].as_str().unwrap();
     let order = service
