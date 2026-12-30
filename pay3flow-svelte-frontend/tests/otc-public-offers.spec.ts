@@ -141,7 +141,7 @@ async function setup(page: Page, options: { funding?: FundingFixture; signedIn?:
       const call = buy
         ? { family: "evm", chain_id: 1, nonce: "0x1", to: "0x" + "2".repeat(40), data: "0x1234" }
         : { family: "everscale", bounce: false };
-      if (body.qr?.deposit) leg.sender = "";
+      if (body.qr?.deposit) leg.sender = buy ? body.offer.usdt_address : "";
       response = funding.order = { destination_pending: !!body.qr && !(buy ? body.qr.ever_address : body.offer.usdt_address), id, target_id: body.target_id, state: "prepared", expires_at: "2099-01-01T00:00:00Z",
         terms: { ...body.offer, background: true, fee_policy: { precision: 6, net_units: "10500000", fee_units: "315000", route_cost_units: "100000" } },
         attempt: { id: attempt, kind: attempt, state: "prepared", instructions: { qr_deposit: body.qr?.deposit, leg, call, submit_path: `/p2p/attempts/${attempt}/reference` } } };
@@ -1408,6 +1408,15 @@ async function emptyQrAboveInput(dialog: Locator) {
   return code;
 }
 
+async function confirmRefundAddress(page: Page, value = eth) {
+  const modal = page.getByTestId("otc-qr-refund");
+  const submit = modal.getByRole("button", { name: "Show deposit QR" });
+  await expect(submit).toBeDisabled();
+  await modal.getByLabel("Sender address").fill(value);
+  await expect(submit).toBeEnabled();
+  await submit.click();
+}
+
 async function qrAmounts(page: Page) {
   await page.getByTestId("otc-offer-ever").fill("10000");
   await page.getByTestId("otc-offer-usdt").fill("10.5");
@@ -1435,8 +1444,15 @@ for (const buy of [false, true]) {
     await qrAmounts(page);
     await page.getByTestId("otc-publish-offer").click();
     const dialog = page.getByTestId("otc-qr");
+    if (buy) {
+      await expect(page.getByTestId("otc-qr-refund")).toBeVisible();
+      expect(calls.some(c => c.path === "/offers/funding")).toBe(false);
+      await qrScreenshot(page, "refund-address", isMobile);
+      await confirmRefundAddress(page);
+    }
     await expect(dialog).toContainText(buy ? "10.915 USDT" : "10000.05 EVER");
     const offer = calls.find(call => call.path === "/offers/funding")!.body;
+    if (buy) expect(offer.offer.usdt_address).toBe(eth);
     expect(offer.qr).toEqual({ deposit: true, ever_address: "" });
     expect(offer.offer.payment_walletconnect).toBeUndefined();
     expect(calls.filter(call => call.path === "/session/guest")).toHaveLength(1);
@@ -1484,6 +1500,7 @@ for (const buy of [false, true]) {
       await qrAmounts(page);
       await page.getByTestId("otc-publish-offer").click();
       const dialog = page.getByTestId("otc-qr");
+      if (buy && connected === "ever") await confirmRefundAddress(page);
       if (connected === "stable") {
         await expect.poll(() => calls.filter(call => call.path === "/session/proof")).toHaveLength(1);
         expect(calls.some(call => call.path === "/session/guest")).toBe(false);
@@ -1578,6 +1595,7 @@ test("the empty payout opens the QR scanner immediately and waits for address co
   await setConnectedWallet(page, "evm", "");
   await qrAmounts(page);
   await page.getByTestId("otc-publish-offer").click();
+  await confirmRefundAddress(page);
   const modal = page.getByTestId("otc-qr");
   await modal.getByText("I’ve sent the transfer").click();
   // Reload the order without saving the address, using its QR as a camera feed.
@@ -1652,7 +1670,7 @@ test("QR deposit does not try to reconnect previously verified wallets", async (
 });
 
 for (const network of ["ton", "near"]) {
-  test(`QR ${network} deposits collect the sender and reference before asking for the payout`, async ({ page }) => {
+  test(`QR ${network} deposits collect the sender before asking for the payout`, async ({ page }) => {
     const { calls } = await setup(page, {
       funding: { qr: true, book: [] },
       destinationAssets: [
@@ -1665,6 +1683,15 @@ for (const network of ["ton", "near"]) {
     await page.getByRole("option").filter({ hasText: network.toUpperCase() }).click();
     await qrAmounts(page);
     await page.getByTestId("otc-publish-offer").click();
+    if (network === "near") {
+      await confirmRefundAddress(page, "payer.near");
+      const dialog = page.getByTestId("otc-qr");
+      await expect(dialog.getByPlaceholder("Transaction hash")).toHaveCount(0);
+      await dialog.getByText("I’ve sent the transfer").click();
+      await expect(dialog.getByLabel("Your payout address")).toBeVisible();
+      expect(calls.find(c => c.path === "/offers/funding")!.body.offer.usdt_address).toBe("payer.near");
+      return;
+    }
     const modal = page.getByTestId("otc-qr");
     const next = modal.getByText("I’ve sent the transfer");
     await expect(next).toBeDisabled();
