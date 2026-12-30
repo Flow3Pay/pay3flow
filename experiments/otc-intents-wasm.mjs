@@ -77,7 +77,7 @@ const token = "usdt.tether-token.near"
 const ever = "1000000000"
 const net = "5150000"
 const payer = "buyer.near"
-const id = "deposit.near"
+let id
 const buyer = "0:"+"1".repeat(64)
 const seller = "0:"+"2".repeat(64)
 const wallet = "0:"+"3".repeat(64)
@@ -92,14 +92,15 @@ function start(mode) {
   blockTime = 1798654000n
   call("new",mode === "direct" ? {swap,fee_recipient,costs_recipient:"costs.near",execution:"1000"} : {escrow:direct})
 }
-function prepare(network,payee,refund=false) {
+function prepare(network,payee,refund=false,source="near",sender=payer) {
+  id = source === "near" ? "deposit.near" : "11111111111111111111111111111111"
   start("direct")
   const order = "1".repeat(36)
   const budget = "5500000"
   const symbol = "USDT"
-  const terms = {net,ever,network:"near",symbol,payer,budget,ever_payee:buyer,deposit:"hash",
+  const terms = {net,ever,network:source,symbol,payer:sender,budget,ever_payee:buyer,deposit:"hash",
     mirror:refund ? null : {net,ever,network,wallet,payer:seller,payee,deposit:"hash2",output:budget}}
-  const registration = {order,id,network:"near",buy:true,symbol,net,ever,payer,payee:buyer,gross:"5655500",budget}
+  const registration = {order,id,network:source,buy:true,symbol,net,ever,payer:sender,payee:buyer,gross:"5655500",budget}
   assert.throws(()=>call("command",{op:"register",id,registration},"server.near"))
   cmd("register",{registration})
   assert.throws(()=>cmd("register",{registration:{...registration,payer:"server.near"}}))
@@ -178,4 +179,45 @@ for (const [chain,network] of [["sol","solana"],["eth","ethereum"]]) {
   transfer("costs.near",String(5501000-Number(quote.amountIn)))
   assert.equal(phase(),"Settled")
   console.log(network,"signed quote verification, tamper resistance and delivery passed")
+}
+
+// An unavailable solver can be retried or cancelled before EVER is released.
+prepare("solana","7cuUHfeapsxvtXWy2WsCPHpqrjXucV7A86ieYcDMzTjW")
+cmd("route",{quote:{}})
+call("reserved",{id},vault,false)
+assert.equal(phase(),"Pricing")
+assert.throws(()=>cmd("cancel_unfilled"))
+blockTime+=1801n
+cmd("cancel_unfilled")
+assert.throws(()=>cmd("release",{receipt:"late"}))
+transfer(payer,"5655500")
+assert.equal(phase(),"Refunded")
+
+// Return the entire credit to the original Solana wallet via EXACT_INPUT.
+{
+  const {quoteRequest,quote,signature,timestamp} = JSON.parse(readFileSync("experiments/fixtures/return-sol.json"))
+  const {depositMode,appFees,insured,confidentiality,...request}=quoteRequest
+  const fields={...request,...quote,timestamp}
+  prepare("near","seller.near",true,"solana",request.recipient)
+  const [reserve]=cmd("route",{quote:{fields,signature}})
+  const original=storage
+  start("swap")
+  const target=reserve.args.target
+  assert.equal(target.refund,true)
+  for (const overrides of [{recipient:"attacker"},{budget:"5655501"},{refund:false}]) {
+    assert.throws(()=>call("reserve",{...reserve.args,target:{...target,...overrides}},direct))
+  }
+  const route=call("reserve",reserve.args,direct)
+  vault=direct
+  wasm=modules.direct
+  storage=original
+  call("reserved",{id},vault,route)
+  transfer(quote.depositAddress,quote.amountIn,true)
+  transfer(quote.depositAddress,quote.amountIn)
+  assert.equal(phase(),"Returning")
+  assert.throws(()=>cmd("progress"))
+  cmd("delivered",{receipt:"refundhash"})
+  assert.equal(phase(),"Refunded")
+  assert.throws(()=>cmd("progress"))
+  console.log("Unfilled cancellation, signed Solana refund and failed transfer retry passed")
 }
