@@ -2394,8 +2394,9 @@ impl Service {
         };
         // A 1Click short payment never becomes an escrow credit. Track the
         // provider's return to the pre-registered origin even after expiry.
+        // NEAR also needs the origin hash when a wallet closes before submit.
         if kind == "payment"
-            && instructions["qr_deposit"] == true
+            && (instructions["qr_deposit"] == true || (chain == "near" && reference.is_none()))
             && instructions.get("funding_id").is_some()
         {
             let status = self

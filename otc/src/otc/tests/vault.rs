@@ -121,7 +121,7 @@ async fn status(
         "refundType":"ORIGIN_CHAIN","refundTo":body["usdt_payer"],"customRecipientMsg":body["vault_message"],
         "recipientType":"DESTINATION_CHAIN","recipient":body["vault_contract"]}},
         "swapDetails":{"amountIn":gross,"amountOut":locked.to_string(),"originChainTxHashes":[
-            {"hash":id},{"hash":format!("0x{}","a".repeat(64))},{"hash":format!("0x{}","9".repeat(64))}
+            {"hash":bs58::encode([7u8; 32]).into_string()},{"hash":id},{"hash":format!("0x{}","a".repeat(64))},{"hash":format!("0x{}","9".repeat(64))}
         ]}}),
     )
 }
@@ -174,6 +174,9 @@ async fn command(f: &Fixture, encoded: &str) {
         &[&json!({"fixture_phase":phase}), &req["id"].as_str().unwrap()]).await.unwrap();
 }
 async fn read(State(f): State<Fixture>, Json(req): Json<Value>) -> Json<Value> {
+    if req["method"] == "tx" {
+        return Json(json!({"result":{"final_execution_status":"STARTED"}}));
+    }
     if req["method"] == "block" {
         return Json(json!({"result":{"header":{"hash":bs58::encode([5u8;32]).into_string()}}}));
     }
@@ -537,6 +540,37 @@ async fn short_qr_stablecoin_is_refunded_by_1click_without_publishing() {
         assert_eq!(view["state"], state);
         assert!(view["trade_id"].is_null());
     }
+    drop(db);
+    super::cleanup(service, task).await;
+}
+
+#[tokio::test]
+#[ignore = "requires OTC_TEST_DATABASE_URL"]
+async fn connected_near_payment_recovers_a_missing_wallet_reply() {
+    let (mut service, task, _, taker) = p2p_fixture().await;
+    enable(&mut service);
+    let mut bid = funding_request(true, None);
+    bid.offer.stablecoin_network = "near".into();
+    bid.offer.stablecoin_asset_id = Some(NEAR.into());
+    bid.offer.usdt_address = "buyer.near".into();
+    let order = service.fund_offer(&taker, "closed-tab", bid).await.unwrap();
+    let (attempt, _, _) = super::deposit_proof(&order);
+    service.p2p_tick().await.unwrap();
+    let db = service.pool.get().await.unwrap();
+    let row = db
+        .query_one(
+            "SELECT reference,reference_discovered,state FROM otc_p2p_attempts WHERE id=$1",
+            &[&attempt],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        row.get::<_, Option<String>>(0),
+        Some(bs58::encode([7u8; 32]).into_string())
+    );
+    assert!(row.get::<_, bool>(1));
+    // A provider hash still needs an independent, final NEAR receipt.
+    assert_ne!(row.get::<_, String>(2), "verified");
     drop(db);
     super::cleanup(service, task).await;
 }
