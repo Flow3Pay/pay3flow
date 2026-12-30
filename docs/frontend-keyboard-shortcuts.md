@@ -3,7 +3,7 @@
 The web app is keyboard-first on desktop: every primary control has a shortcut,
 and hovering a control shows its combo in the tooltip next to the control name.
 Shortcuts are implemented in
-[`pay3low-svelte-frontend/src/lib/shortcuts.ts`](../pay3low-svelte-frontend/src/lib/shortcuts.ts)
+[`pay3flow-svelte-frontend/src/lib/shortcuts.ts`](../pay3flow-svelte-frontend/src/lib/shortcuts.ts)
 and attached to controls with the `use:hotkey` action. The action registers the
 element, publishes the combo in `data-shortcut` (rendered by
 `IconTooltip.svelte`) and runs the element's own click handler, so a shortcut

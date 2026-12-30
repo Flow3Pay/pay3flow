@@ -85,10 +85,24 @@ confirmation can bind it to an order.
 The local wallet icons are from [Meteor](https://meteorwallet.app/logo512.png)
 and [Tonkeeper](https://cdn.prod.website-files.com/614c99cf4f23700c8aa3752a/67894a5b18626943c462eaef_Tonkeeper.png).
 
-1. If there is no session, `POST /api/otc/session/guest` returns a new bearer
+1. If a supported login wallet is already connected, the terminal asks for
+   its sign-in signature before creating an order. A temporary failure to
+   restore a saved session triggers a retry. Without a session or a connected
+   login wallet, `POST /api/otc/session/guest` returns a new bearer
    token scoped to an independent random actor. Keep the tab open to manage
    guest orders. The browser keeps the token in session storage. Reloading
-   restores the private order without sending funds again.
+   restores the private order without sending funds again. My orders and
+   History identify the guest session. Use **Manage session** to sign out or
+   sign in with a wallet. Finish a pending deposit before switching accounts.
+   After losing the tab, sign in to OTC and prove the wallet that sent the
+   deposit on its original network. Once the deposit is verified and the order
+   published, the account linked to that wallet can list it under
+   `GET /api/otc/offers/mine`, read its funding status and cancel it if still
+   open. This also covers deposits made before the upgrade. The recovery view
+   joins the confirmed sender to the permanent wallet binding per order.
+   It grants no access to other orders in that guest session or to pending
+   address entry. Refunds still go to the original sender. A payout address,
+   browser identifier, or wallet connection without proof cannot recover orders.
 2. Include `qr` alongside `offer` and `target_id` in the funding request.
    Use `qr.deposit=true` for an external deposit and `false` for a wallet
    payment with a missing destination. Set `qr.ever_address` and
@@ -143,7 +157,15 @@ and [Tonkeeper](https://cdn.prod.website-files.com/614c99cf4f23700c8aa3752a/6789
    one trade and accrues the fee once. The worker verifies EVER delivery
    before releasing the seller's stablecoin. Both offers settle together.
    Neither trader needs to be online after depositing. My orders shows
-   progress without requesting another signature.
+   progress without requesting another signature. After recovery, the order
+   links to the deposit status. Chat and unrelated guest trades stay private.
+
+My orders groups the account's open offers, quotes and active deals by the
+same sides and price order as the public book. **Buy EVER** on the left
+contains my sell orders. **Sell EVER** on the right contains my buy orders.
+On mobile the sections stack in that order. History shows closed orders
+newest first, ten at a time. The private list includes records beyond the most
+recent 100, even when publication is paused.
 
 A cross-network purchase requires a matching seller before the buyer signs.
 The service binds the exact-output NEAR Intents quote to that seller and
@@ -162,7 +184,7 @@ costs. A matched pair cannot be cancelled by either participant.
 
 See [the two-account walkthrough](screenshots/otc-background/) and
 `tests/otc-public-offers.spec.ts` for the browser flow with simulated wallets.
-The PostgreSQL tests named `background_*` in `backend/src/otc/tests.rs`
+The PostgreSQL tests named `background_*` in `otc/src/otc/tests.rs`
 cover finality, selected and simultaneous matches, expiry and refunds.
 
 ### Advertisement mode with P2P disabled
@@ -270,8 +292,11 @@ owner and `stablecoin_aml_score` for `terms.usdt_address` on
 marks a pending check. Red D means Danger (1–3), yellow M means Mistrust
 (4–7) and green S means Safe (8–10). Hover, focus or tap a circle to see
 the network, wallet and score. Higher scores indicate lower estimated
-risk. The estimate uses local labels and heuristics and cannot guarantee
-the origin of funds.
+risk. The tooltip warns that AML data is indicative and may be inaccurate.
+FlowAML assigns 9/10 when it finds no risk or trusted labels and no stronger
+heuristic. This estimate cannot guarantee the origin of funds. The wallet
+picker and AML tooltip display raw TON accounts as user-friendly addresses
+with a checksum. The signed account and lookup key stay unchanged.
 
 Run [the network smoke test](../examples/otc-wallet-aml.py) with
 `python3 examples/otc-wallet-aml.py` against a local stack. It submits
@@ -296,7 +321,8 @@ embedded images, `use`, event handlers or external references) and stores the
 image for every wallet attached to the session actor. Public offers, P2P deals
 and the session response then return the stored image, falling back to the
 deterministic address identicon when a wallet has no custom avatar. Re-proving a
-wallet during sign-in never overwrites its custom image. Without a session the
+wallet during sign-in never overwrites its custom image. The header and deal
+views prefer the server image over a stale local variant. Without a session the
 selection remains local to the browser, and the studio says so instead of
 claiming that counterparties can see it.
 
@@ -324,8 +350,35 @@ network's setting. Hover over, focus, or tap the information icon for the
 delivery warning. The switch reflects the last successful server response.
 If saving fails, the previous value stays visible and the card shows the error.
 
-The disconnect icon on a card disconnects only that provider. Reconnecting
-the same address during a valid OTC session reuses its existing proof.
+### Restoring the OTC profile
+
+With wallet sign-in enabled, every network listed in `wallet_login_chains`
+supports the same ownership proof as `wallet_proof_chains`. Use the header
+wallet picker to sign in. The first signature creates or restores the account.
+Each additional wallet verified in that session becomes another permanent
+login identity. For example, sign in with TON, verify Everscale, then reopen
+the profile with only Everscale or only TON. The same history and studio
+image follow the account, including when the image predates a wallet link.
+On upgrade, unambiguous verified wallets on all supported networks become
+login identities, including expired transfer proofs. Existing bindings remain
+intact. Conflicting account mappings are rejected. A scanned payout address or an
+unsigned provider connection cannot link accounts.
+
+`GET /api/otc/session` returns permanent identities in `login_wallets`.
+A later address on the same network or expiry of a transfer proof does not
+erase a login identity. The separate `wallets` list only includes current
+transfer proofs. Signing in refreshes the proof for that wallet alone.
+
+The disconnect icon on a card disconnects that provider. A wallet login
+stays active while any one connected provider matches the signing wallet or
+another linked wallet on the same account. Losing
+the last match, including through an account switch, clears private browser
+state and requests session revocation. Reloading checks both provider access
+and the server session before loading private orders. Clearing tab storage
+ends the session on focus or the next refresh. Guest and operator sessions
+have no signing provider and support explicit sign-out.
+
+Reconnecting the same address during a valid OTC session reuses its existing proof.
 A different address requires its own proof before its setting becomes available.
 
 For cross-network temporary-wallet deals, acceptance checks a dry 1Click
@@ -385,8 +438,7 @@ address is attached to the account:
 A successful ownership proof records the wallet and its avatar in one
 transaction. Startup applies `otc_wallet_chain_checks.sql` after the P2P UI
 schema to align the avatar, inventory and login challenge checks with the
-custody migration. Existing rows are preserved. This does not enable new
-sign-in methods or inventory observers. Solana addresses retain their case
+custody migration. Existing rows and inventory observer requirements are preserved. Solana addresses retain their case
 when binding wallets and when replaying the schema.
 
 The frontend exposes proof-capable networks from `wallet_proof_chains` and
@@ -420,7 +472,7 @@ the EVER Wallet tooling that still uses them.
 
 `p2p_enabled` turns an open advertisement into a deal: `POST /offers/:id/accept`
 reserves the offer, books both wallets from the two verified accounts and writes
-`otc_p2p_trades` (startup applies `backend/migrations/otc_p2p.sql`). The offer
+`otc_p2p_trades` (startup applies `core/migrations/otc_p2p.sql`). The offer
 author and the taker then each sign one ordinary transfer in their own wallet
 through `POST /p2p/trades/:id/prepare` and `POST /p2p/attempts/:id/reference`:
 USDT first, EVER after that leg verifies. There is no escrow, no atomic swap and
@@ -476,7 +528,7 @@ the route catalog. Acceptance checks the booked source for cross-network
 payouts. Same-network deals use the exact booked token.
 
 Each P2P deal accrues a service fee exactly once from the gross USDT
-leg (`otc_p2p_fees`; startup also applies `backend/migrations/otc_p2p_fees.sql`).
+leg (`otc_p2p_fees`; startup also applies `core/migrations/otc_p2p_fees.sql`).
 The stablecoin payer pays 3%, rounded up to six decimals. Only a payer
 booking WalletConnect adds the operator's `OTC_CONNECTION_FEE_USDT`
 supplement (default `0.50`, set `0` to disable). For a permitted 1 USDT order
@@ -612,14 +664,14 @@ that may already be on chain.
 
 ### Desk settlement setup
 
-1. Run the normal backend database setup. Startup applies the additive `backend/migrations/otc.sql` and `backend/migrations/otc_escrow.sql` migrations. Use separate databases for demo and live: the first enabled worker binds the database mode, and demo quotes remain unsignable after a configuration switch. OTC records use separate tables from the legacy acquiring/exchange simulation ledger. Preserve the database, JWT secret and encryption key across restarts.
-2. Copy `backend/otc.example.json` outside version control. Set `OTC_CONFIG_FILE` to that absolute path in the backend environment. Without it the route is disabled. The example intentionally cannot enable live quotes.
+1. Run the normal backend database setup. Startup applies the additive `core/migrations/otc.sql` and `core/migrations/otc_escrow.sql` migrations. Use separate databases for demo and live: the first enabled worker binds the database mode, and demo quotes remain unsignable after a configuration switch. OTC records use separate tables from the legacy acquiring/exchange simulation ledger. Preserve the database, JWT secret and encryption key across restarts.
+2. Copy `otc/otc.example.json` outside version control. Set `OTC_CONFIG_FILE` to that absolute path in the backend environment. Without it the route is disabled. The example intentionally cannot enable live quotes.
 3. Record the onboarded desk identity, canonical lowercase desk wallets, inventory and gas, two independently operated HTTPS RPC endpoints per chain, approved deployed single-key EverWallet code hashes, limits, UTC staffed hours, three deadline durations, refund/net-delivery policies, support owner, incident lead and backup, tested alert webhook, independent external heartbeat receiver, and operating/live-gate evidence. Configure stable asset-definition IRIs that identify the precise chain and deployment. The issuer address is fixed in the adapter and its precision is checked on chain.
 4. Set the normal backend `SECRETS_KEY` and `JWT_SECRET` to strong persistent values (at least 32 characters for live OTC), and configure the externally served ActivityPub origin. Check the repository's normal configuration mapping for these values. Actor credentials are encrypted with the application encryption key; customer and desk login wallet signing keys are never uploaded or stored. Platform-owned temporary intermediary wallets are the only custody exception. With `OTC_TEMP_WALLETS=1` (default off), configured EVM, NEAR, Solana and TON routes can accept stablecoins into a temporary wallet. That wallet pays a same-network recipient directly. For cross-network deals it funds the exact-output NEAR Intents quote. Intents pays the booked recipient directly when the receiving wallet has custody turned off (the default), or delivers to `usd_out` when custody is enabled and the destination has a configured signer. `usd_out` then pays the booked net. The treasury funds the gas shortfall on each temporary wallet. Solana includes live ATA rent, and NEAR can register the recipient as part of the transfer at the token contract's current NEP-145 minimum. The worker persists each signed transfer before broadcasting and records final customer delivery before settling the fee. The booked refund path can return a deposit to its payer when the deal expires or is cancelled before a payout was signed. `/api/otc/p2p/assets` shows readiness for each configured custody network.
 
 The permanent treasury is the platform's main wallet. It pays native gas to deal wallets and receives the service fee (`OTC_FEE_RECIPIENTS`), and every custody flow assumes that one wallet does both. Point it at the main wallet with `scripts/setup-treasury "<mnemonic>"`: the script derives the address, seals the seed under `SECRETS_KEY` and rewrites that chain's treasury row, so the backend signs gas transfers with the main wallet instead of a generated one nobody funds. Without that step the backend provisions a fresh treasury per chain on first use (`ensure_treasury`), which holds no funds. For an operator who wants their own mnemonic to be the treasury (so the same wallet pays gas and receives the fee), use `scripts/setup-treasury-key <chain>` (or the per-chain wrappers `scripts/setup-treasury-key-ethereum|solana|near|ton`): it accepts a mnemonic or a 32-byte hex key (a mnemonic is derived with the wallet app's own path for that chain: Ethereum `m/44'/60'/0'/0/0`, Solana `m/44'/501'/0'/0'`, NEAR `m/44'/397'/0'`, TON `m/44'/607'/0'`, so the treasury is the operator's existing wallet rather than a new one; TON is published as the V4R2 address of that key), seals it as `OTC_TREASURY_KEY_<CHAIN>`, restarts the backend and wires the resulting treasury address as that chain's fee recipient so `gas_source_matches_fee_recipient` becomes true. `/api/otc/p2p/assets` reports `treasury_address`, `fee_recipient` and `gas_source_matches_fee_recipient` for every custody chain, so a treasury that is not the fee-receiving main wallet is visible before a deal needs gas.
 5. Run the coordinated fmatch changes in `/home/lion/workspaces/fmatch-pay3flow-routing` against its persistent database. Keep HTTP signatures required. The configured relay must expose its existing `/api/auth/api-key/generate` signup transport and link generated keys to its control plane. No relay credential environment variable is required: wallet sign-in creates a local account and does not contact the relay. The first federation operation generates an account-scoped delegation and encrypts it in the database. A relay outage or signup restriction cannot block wallet sign-in. First-time wallet users receive an opaque hosted actor automatically; retries reuse its persisted handle. Existing accounts keep their actor identity and trade history. New account identities reserve a stable relay handle locally; they are hosted on the relay only when federation is needed. The customer interface never asks for an actor URL or LF key. One application instance manages the onboarded desk and customer participants, with their hosted LF actors on the configured relay. Arbitrary remote desks are outside this one-desk MVP.
-6. The browser supports Ethereum EOAs through the existing injected/Reown connection and deployed single-key EVER Wallet accounts in workchain 0. Sign in with either wallet, then prove the other wallet before RFQ/booking. Either linked wallet can reopen the same account. Verified login addresses remain account login identities even when the active transfer wallet changes; there is no wallet-removal flow in this release. Proofs expire after 24 hours, challenges after 5 minutes and OTC sessions after 8 hours. OTC JWTs are isolated from the demo email login. Onboard the existing desk actor through the LF session API, prove the desk's exact inventory wallets, test observers, then use **Resume healthy route** in the restricted console. Initial database state is paused.
+6. Sign in with any one supported wallet. An RFQ or booking still requires fresh Ethereum and Everscale proofs. Each login or linking challenge lasts five minutes, a wallet session lasts eight hours and transfer proofs expire after seven days. OTC JWTs are isolated from the demo email login. Onboard the existing desk actor through the LF session API, prove the desk's exact inventory wallets, test observers, then use **Resume healthy route** in the restricted console. Initial database state is paused.
 
 The service validates configuration before enabled startup. Setting `enabled: true` is an operator release action, not proof of readiness: the independently reviewed live gate below must also pass. A route pause blocks new quotes/bookings. P0 additionally blocks new application signing handoffs. Read-only monitoring and reconciliation of existing obligations continue; external desk wallets are not frozen. Disabling new trading while retaining configuration also preserves reconciliation of outstanding trades.
 
@@ -627,7 +679,7 @@ For a Sell order paid from NEAR, Solana, or TON, the taker connects the wallet o
 
 ## Marketplace and negotiation
 
-The compatibility profile is `pay3flow-otc-fep0837-v1`, based on local peer commit `848e0c59b41d28a1e4654db5a1803c614de81a51` plus the coordinated relay fixes. The checked-in context is `backend/tests/fixtures/otc/context.json`; `/api/otc/config` reports its SHA-256. It uses ActivityStreams, Valueflows and OM2 terms. `OfferAgreement`, `AcceptAgreement`, `RejectAgreement` expand to ActivityStreams Offer/Accept/Reject. Public payloads add no fee, monitoring or proprietary namespace fields. Pin this context and the actual built peer revision together for deployment.
+The compatibility profile is `pay3flow-otc-fep0837-v1`, based on local peer commit `848e0c59b41d28a1e4654db5a1803c614de81a51` plus the coordinated relay fixes. The checked-in context is `otc/tests/fixtures/otc/context.json`; `/api/otc/config` reports its SHA-256. It uses ActivityStreams, Valueflows and OM2 terms. `OfferAgreement`, `AcceptAgreement`, `RejectAgreement` expand to ActivityStreams Offer/Accept/Reject. Public payloads add no fee, monitoring or proprietary namespace fields. Pin this context and the actual built peer revision together for deployment.
 
 The desk publishes two original, structured Proposal objects. `publishes` is always desk output and `reciprocal` customer input. Public LF outbox collections expose the original identities; publishing a bare Proposal needs no Create wrapper. The desk also follows the configured matcher for marketplace registration. All private RFQs, exact `unitBased: false` Proposals, offers, decisions and participant confirmations travel through LF authenticated actor outboxes and durable fmatch delivery jobs. A transport acknowledgement means queued; participant ingestion records delivery. No quote is accepted from prose or converted through floating point.
 
@@ -671,7 +723,7 @@ All mutations use the isolated OTC bearer session; private reads are participant
 | `POST /api/otc/desk/control`, `/accounting`, `/incidents/:key` | Pause/resume, evidence-backed accounting and incident actions |
 | `GET /api/otc/desk/dashboard`, `/metrics` | Restricted durable dashboard and Prometheus exposition |
 
-Connecting a provider whose OTC verification is unavailable does not authenticate it for trading. **Sign out of OTC** in the wallet dialog requests application-session revocation and disconnects the Ethereum and Everscale providers. Private browser state and their saved connections are cleared even if server revocation fails. Server-side relay delegation remains available for outstanding-trade delivery and reconciliation. An operator may revoke compromised delegation separately. Public wallet sign-in cannot restore revoked delegation or grant desk privileges. Access expiry never releases a reservation or declares an outgoing transfer failed.
+Connecting a provider whose OTC verification is unavailable does not authenticate it for trading. **Sign out of OTC** in the wallet dialog requests application-session revocation and disconnects the providers used by the account. Private browser state and their saved connections are cleared even if server revocation fails. Server-side relay delegation remains available for outstanding-trade delivery and reconciliation. An operator may revoke compromised delegation separately. Public wallet sign-in cannot restore revoked delegation or grant desk privileges. Access expiry never releases a reservation or declares an outgoing transfer failed.
 
 ## Fees, operations and alerts
 

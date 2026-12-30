@@ -1,3 +1,107 @@
+# Backend deployment
+
+## First rollout on an existing cluster
+
+Build the four images from the selected revision and make them available to
+all nodes first. The release tag is shared across the four repositories.
+For a local k3s deployment, run the following loop on the build host.
+
+```sh
+for service in swap users otc b2b; do
+  nerdctl --address /run/k3s/containerd/containerd.sock --namespace k8s.io build \
+    -f deploy/service.Dockerfile --build-arg SERVICE="$service" \
+    -t "localhost/pay3flow/$service:${IMAGE_TAG:?Set the release tag}" .
+done
+```
+
+The migration flag takes a registry and tag in the legacy `REGISTRY/backend:TAG`
+format. It expands that reference to four service images at render time. The release commands
+below expect the split topology to exist. During migration keep the original
+Deployment available for rollback. The following commands use the existing
+namespace, database, Secret references and mounted configuration. Run them
+from the repository root with a Kubernetes context for the target cluster.
+
+```bash
+set -euo pipefail
+umask 077
+namespace=pay3flow
+image="localhost/pay3flow/backend:${IMAGE_TAG:?Set the built release tag}"
+backup=$(mktemp -d)
+kube() { kubectl -n "$namespace" "$@"; }
+kube get deployment pay3flow-backend -o json > "$backup/backend.json"
+kube get service pay3flow-backend -o json > "$backup/service.json"
+ruby deploy/render.rb --split-backend "$image" < "$backup/backend.json" > "$backup/new.yaml"
+kube apply --dry-run=server -f "$backup/new.yaml"
+kube apply -f "$backup/new.yaml"
+for role in swap users otc b2b gateway; do
+  kube rollout status "deployment/pay3flow-$role" --timeout=10m
+done
+kube patch service pay3flow-backend --type=json -p='[{"op":"replace","path":"/spec/selector","value":{"app.kubernetes.io/name":"pay3flow-gateway"}}]'
+```
+
+Check the public `/health/ready`, `/api/otc/config`, `/openapi.json` and
+WebSocket connections. Health readiness checks all four upstreams. Once
+traffic has moved, drain the old pods and run
+`kube scale deployment/pay3flow-backend --replicas=0` to stop the old workers.
+Keep the overlap short, as with a rolling update. Update the host
+[Caddyfile](Caddyfile) to include the hosted checkout path. The internal
+[route table](backend.Caddyfile) is shared by the two deployment formats.
+Apply [monitoring.yaml](monitoring.yaml) to scrape all four endpoints.
+
+For a first-cutover rollback, restore the old replica count from the private
+snapshot, wait for readiness, restore the selector and stop the new workers.
+
+```bash
+kube scale deployment/pay3flow-backend --replicas="$(jq .spec.replicas "$backup/backend.json")"
+kube rollout status deployment/pay3flow-backend
+kube patch service pay3flow-backend --type=json -p="$(jq -c '[{op:"replace",path:"/spec/selector",value:.spec.selector}]' "$backup/service.json")"
+for role in b2b otc users swap gateway; do
+  kube scale "deployment/pay3flow-$role" --replicas=0
+done
+```
+
+Fresh installations can use `ruby deploy/render.rb` to render the full
+manifest. Never apply a default full manifest over operator-managed secrets.
+The gateway has no database credentials. SWAP owns migrations, provider
+refresh and the ActivityPub key. The per-process pool limits are 24 for SWAP,
+20 for OTC and 12 each for users and B2B. Budget a separate connection for
+the Telegram listener and account for surge replicas and other database clients.
+
+## Local checks
+
+```sh
+BASE_REF=upstream/master python3 experiments/backend-services.py
+cargo build --bins
+POSTGRES_BIN="$(pg_config --bindir)" python3 experiments/backend-processes.py
+```
+
+The first check uses PyYAML, Ruby, Compose and Caddy to exercise the rendered
+resources and public routing against local fixtures. The second requires a
+non-root user with PostgreSQL server binaries, Ruby and Caddy. It runs
+the exchange smoke test on a temporary cluster and stops each trading
+service in turn to verify the other servers keep handling requests.
+Set `CADDY` or `COMPOSE` to use standalone executables. To test the event
+bridge without Telegram credentials, set `OTC_TEST_DATABASE_URL` to a
+dedicated test database and run the following command.
+
+```sh
+cargo test users_receives_otc_offers_over_postgres -- --ignored
+```
+
+For a migration rehearsal, point `BASE_REF` at a local commit from before
+the split and `KUBEBUILDER_ASSETS` at the envtest directory containing
+`etcd`, `kube-apiserver` and `kubectl` (tested with Kubernetes 1.33).
+The check also uses Bash, OpenSSL, jq, Python 3 and Ruby.
+
+```sh
+BASE_REF=327f1536 KUBEBUILDER_ASSETS=/path/to/envtest bash experiments/k8s-api-check.sh
+```
+
+This starts a temporary API server on loopback with its own credentials.
+It checks both database modes, applies the old manifest, switches the Service
+to the gateway and back, and compares the five application Deployment specs
+before and after a release rollback. It does not schedule Pods or pull images.
+
 # Nix release commands
 
 ## PowerShell deploy (Windows workstation)
@@ -25,10 +129,10 @@ nix run .#rollback -- --image-tag RELEASE_TAG
 
 Deploy requires a clean tracked checkout. It archives the selected commit,
 builds the backend and frontend images on the existing Kubernetes host, saves
-both deployment specifications and the ConfigMap in a private backup directory,
-then rolls out backend followed by frontend. It preserves deployment settings
+all five application deployment specifications and the ConfigMap in a private backup directory,
+then rolls out SWAP, users, OTC, B2B and finally the frontend. It preserves deployment settings
 and secret references. Readiness and public reference rates must pass before
-release metadata is updated. A failure restores both deployments and the prior
+release metadata is updated. A failure restores all five deployments and the prior
 ConfigMap and waits for their rollouts.
 
 Already built and tested images can be reused when their application source
@@ -38,8 +142,8 @@ matches the selected revision:
 nix run .#deploy -- --reuse-images --revision COMMIT --image-tag RELEASE_TAG
 ```
 
-The image names are `localhost/pay3flow/backend:RELEASE_TAG` and
-`localhost/pay3flow/frontend:RELEASE_TAG`. Snapshots live under
+The images use `localhost/pay3flow/SERVICE:RELEASE_TAG` for each of `swap`,
+`users`, `otc`, `b2b` and `frontend`. Snapshots live under
 `/var/lib/pay3flow/backups/RELEASE_TAG`; an existing snapshot is never overwritten.
 Verification checks readiness, USD references for RUB/AMD/BYN/UAH/KZT, both
 RUB/AMD sources, and frontend availability. Readiness retries for up to three
@@ -73,10 +177,9 @@ Its Fish/Ruby deployment commands are superseded by the Nix commands above.
 
 # k3s deployment
 
-The flake renders Kubernetes resources for the services that exist in this
-checkout: the Rust backend and SvelteKit frontend, plus optional in-cluster
-PostgreSQL and Redis. The upstream README mentions `fmatch`, but that service
-is not present in the current source tree, so it is not deployed here.
+The Ruby renderer includes SWAP, users, OTC, B2B, the API gateway, the
+SvelteKit frontend and optional in-cluster PostgreSQL and Redis. The local
+Compose integration with `fmatch` is outside this deployment.
 
 ## Prerequisites
 
@@ -143,8 +246,8 @@ nix run .#deploy
 
 The command requires a clean Git worktree and existing SSH access to the
 production host. It connects to `root@195.123.218.200` by default. It stages a
-credential-free release, builds and verifies both images in parallel, rolls
-out the two Deployments, rolls back their
+credential-free release, builds the four Rust images in sequence alongside the frontend,
+verifies all five images, rolls out the five Deployments, rolls back their
 images if readiness fails, and checks the public home, health, and provider
 endpoints. See `nix run .#deploy -- --help` for host, identity, namespace, URL,
 and image-tag overrides.
@@ -168,7 +271,7 @@ prune is skipped with a warning.
 
 ### Watch the deploy in real time
 
-The deploy command builds both images on the host and redirects their output to
+The deploy command builds the five images on the host and redirects their output to
 `/tmp/pay3flow-backend-REV.log` and `/tmp/pay3flow-frontend-REV.log`. Use the
 wrapper to follow those logs while the deploy runs:
 
@@ -192,7 +295,7 @@ share a socket. Kubernetes service names still use the cluster DNS search list.
 
 The cluster and `pay3flow-secrets` must already be bootstrapped. In particular,
 the Secret must contain `BESTCHANGE_API_KEY`; `SYMBIOSIS_PARTNER_ID` may be
-omitted or empty for the public API tier. `backend/.env` is never copied to the
+omitted or empty for the public API tier. `.env` is never copied to the
 host.
 
 ## Aurora widget runtime key
@@ -223,7 +326,7 @@ overlay as well. After changing a Secret value, restart the frontend and wait
 for readiness so the new process receives it. Do not print Secret values in
 rollout evidence.
 
-Local development uses ignored `pay3low-svelte-frontend/.env.local`. These files
+Local development uses ignored `pay3flow-svelte-frontend/.env.local`. These files
 are excluded from the frontend image build context. Merely copying such a file
 to a release directory does not configure the running production process.
 
@@ -289,19 +392,19 @@ the release complete; retain the database backup and previous image tags.
 
 ## Deploy with in-cluster PostgreSQL and Redis via a registry
 
-The deployment app deletes and recreates the two build Jobs on each run, then
-waits for both images, restarts both Deployments, and waits for their rollouts.
+The deployment app deletes and recreates all five build Jobs on each run, then
+waits for all images, restarts the application Deployments, and waits for their rollouts.
 Application Pods always pull the requested image tag, so rebuilding a reused
 development tag cannot leave an older backend running:
 
 ```sh
-nix run .#deploy-k8s
+ruby deploy/deploy.rb
 ```
 
 For inspection without applying anything:
 
 ```sh
-nix run .#render-manifests > /tmp/pay3flow.yaml
+ruby deploy/render.rb > /tmp/pay3flow.yaml
 kubectl apply --dry-run=client -f /tmp/pay3flow.yaml
 ```
 
@@ -320,7 +423,7 @@ variables before rendering:
 export PAY3FLOW_DATABASE_MODE=external
 export PAY3FLOW_DATABASE_URL='postgres://user:password@db.example.com:5432/pay3flow?sslmode=require'
 export PAY3FLOW_REDIS_URL='rediss://:password@redis.example.com:6379'
-nix run .#deploy-k8s
+ruby deploy/deploy.rb
 ```
 
 In external mode the application manifest does not include PostgreSQL or Redis
@@ -329,8 +432,9 @@ resources at all. In-cluster services are rendered only when
 
 ## TLS and routing
 
-The Ingress routes `/api`, `/ws`, `/health`, ActivityPub paths, and `/routing`
-to the backend; all other paths go to the frontend. Leaving
+The Ingress routes `/api`, `/ws`, `/health`, `/metrics`, ActivityPub paths,
+`/routing`, `/pay`, `/scalar` and `/openapi.json` to the gateway. Other
+paths go to the frontend. Leaving
 `PAY3FLOW_PUBLIC_API_URL` empty makes the frontend use the browser's current
 origin, including WebSocket scheme conversion.
 
@@ -367,11 +471,11 @@ scripts/otc_config.sh get /tmp/otc-wallet.json
 scripts/otc_config.sh apply /tmp/otc-wallet.json
 ```
 
-The script validates the JSON, updates the ConfigMap, and restarts the backend
-Deployment so the new pod mounts the updated file. The same change can be made
+The script validates the JSON, updates the ConfigMap, and restarts all four backend
+Deployments so their pods mount the updated file. The same change can be made
 manually with `kubectl -n pay3flow create configmap pay3flow-otc-wallet-config
 --from-file=otc-wallet.json=<file> --dry-run=client -o yaml | kubectl apply -f -`
-followed by `kubectl -n pay3flow rollout restart deployment/pay3flow-backend`.
+followed by a rollout restart of `pay3flow-swap`, `pay3flow-users`, `pay3flow-otc` and `pay3flow-b2b`.
 
 To replace the old Solana mainnet pair that differs only by
 `?client=secondary`, prepare a separate copy before applying it.
@@ -386,7 +490,7 @@ scripts/otc_config.sh apply "$dir/otc-wallet.json"
 ```
 
 The offline `solana` step copies only `p2p_chain_rpcs.solana` from
-[`otc.example.json`](../backend/otc.example.json). It refuses to overwrite a
+[`otc.example.json`](../otc/otc.example.json). It refuses to overwrite a
 custom pair or an existing output file. Outside demo mode, `apply` requires
 two distinct HTTPS hosts when Solana is configured. Check that the operators
 are independent. Both must serve finalized mainnet transactions. The example
@@ -395,7 +499,8 @@ account and transaction reads but requires a token for indexed owner queries.
 Use a server-side endpoint with indexed access for balance failover. Keep
 private URLs out of frontend variables and source control.
 
-The backend exposes Prometheus metrics at `/metrics`. The optional monitoring
+Each backend process exposes Prometheus metrics at `/metrics`. The public
+path reaches SWAP. Scrape each internal service for complete coverage. The optional monitoring
 stack in [`monitoring.yaml`](monitoring.yaml) adds Prometheus, Grafana,
 PostgreSQL and Redis exporters, Loki, and Alloy. It provisions the Pay3Flow
 overview and logs dashboards. Create
@@ -423,7 +528,7 @@ matching `Caddyfile`; the dashboard is provisioned automatically as
 `Pay3Flow overview`.
 
 `Pay3Flow logs` shows the backend and frontend server container logs. Alloy
-collects only these two services from the `pay3flow` namespace and sends them
+collects the four Rust services and the frontend from the `pay3flow` namespace and sends them
 to the in-cluster Loki service. Loki keeps logs for seven days on a persistent
 volume. The dashboard does not include browser console messages. Alloy can
 read retained logs from running Pods, but it cannot backfill logs from Pods

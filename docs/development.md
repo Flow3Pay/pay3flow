@@ -10,7 +10,7 @@
 ## Start the stack
 
 ```bash
-docker compose up -d --build
+docker compose up -d --build backend pay3flow-svelte-frontend flowaml
 docker compose ps
 ```
 
@@ -29,26 +29,29 @@ to remove the local database and cache volumes.
 
 ## Backend workflow
 
-The backend lives in `backend/` and applies the SQL schema during startup.
+Use the root Cargo workspace for all checks. Each service has its own
+package and entry point. Build one with `cargo build -p pay3flow-otc`,
+substituting `swap`, `b2b` or `users` for `otc` as needed. SWAP applies the
+SQL schema before the other services start. See [the service overview](project-overview.md#backend-services).
 Providerfiles are converted into a committed SQL migration before the Rust
 build and are never read by the running service; see
 [`Providerfile.md`](Providerfile.md).
 Useful commands when Rust is installed:
 
 ```bash
-cargo fmt --manifest-path backend/Cargo.toml -- --check
-cargo check --manifest-path backend/Cargo.toml
-cargo test --all-features --manifest-path backend/Cargo.toml
-cargo clippy --all-targets --all-features --manifest-path backend/Cargo.toml
+cargo fmt --check
+cargo check
+cargo test --all-features
+cargo clippy --all-targets --all-features
 ```
 
-Use `backend/.env.example` as a reference. Development defaults are not safe
+Use `.env.example` as a reference. Development defaults are not safe
 for production.
 
 ## Frontend workflow
 
 ```bash
-cd pay3low-svelte-frontend
+cd pay3flow-svelte-frontend
 corepack enable
 pnpm install --frozen-lockfile
 pnpm run check
@@ -102,7 +105,7 @@ For disposable local data only:
 
 ```bash
 docker compose down -v
-docker compose up -d --build
+docker compose up -d --build backend pay3flow-svelte-frontend flowaml
 ```
 
 This removes Compose-managed PostgreSQL, Redis, and Typesense volumes. Never

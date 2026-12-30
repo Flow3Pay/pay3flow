@@ -3,7 +3,7 @@
 .SYNOPSIS
     Roll back to a previous deploy snapshot (PowerShell port of `nix run .#rollback`).
 .DESCRIPTION
-    Restores both deployments and the ConfigMap from
+    Restores all application deployments and the ConfigMap from
     /var/lib/pay3flow/backups/<ImageTag>.
 .EXAMPLE
     .\deploy\powershell\rollback.ps1 -ImageTag live-20261209-abc1234
@@ -29,16 +29,16 @@ namespace='$($cfg.Namespace)'
 image_tag='$ImageTag'
 kube() { k3s kubectl --request-timeout=30s -n "`$namespace" "`$@"; }
 backup="/var/lib/pay3flow/backups/`$image_tag"
-for service in backend frontend; do test -s "`$backup/`$service-before.json"; done
-for service in backend frontend; do
-  jq '{spec:.spec}' "`$backup/`$service-before.json" > "`$backup/`$service-rollback.json"
+for service in swap users otc b2b frontend; do test -s "`$backup/`$service-before.json"; done
+for service in swap users otc b2b frontend; do
+  jq '{spec:.spec} | .spec.template.metadata.annotations["pay3flow.io/source-revision"] //= null' "`$backup/`$service-before.json" > "`$backup/`$service-rollback.json"
   kube patch deployment "pay3flow-`$service" --type=merge --patch-file "`$backup/`$service-rollback.json"
 done
 if test -s "`$backup/config-before.json"; then
   jq '{data:.data}' "`$backup/config-before.json" > "`$backup/config-rollback.json"
   kube patch configmap pay3flow-config --type=merge --patch-file "`$backup/config-rollback.json"
 fi
-for service in backend frontend; do kube rollout status "deployment/pay3flow-`$service" --timeout=5m; done
+for service in swap users otc b2b frontend; do kube rollout status "deployment/pay3flow-`$service" --timeout=5m; done
 "@
 
 $remoteScript | Invoke-Remote -Config $cfg -Bash | Out-Null

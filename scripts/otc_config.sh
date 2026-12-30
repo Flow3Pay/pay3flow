@@ -57,7 +57,7 @@ case "${1:-}" in
     [[ $# == 3 && -f "$2" ]] || usage
     # Prepare the ConfigMap locally. Keep the original file for rollback.
     umask 077
-    python3 - "$2" "$3" "$(dirname "$0")/../backend/otc.example.json" <<'PY'
+    python3 - "$2" "$3" "$(dirname "$0")/../otc/otc.example.json" <<'PY'
 import json
 import sys
 
@@ -93,8 +93,10 @@ if urls is not None and not config.get("demo"):
         sys.exit("Configure two independent HTTPS Solana RPC hosts before applying.")
 PY
     remote_run "sudo $kubectl -n $namespace create configmap $configmap --from-file=$key=/dev/stdin --dry-run=client -o yaml | sudo $kubectl apply -f -" <"$file"
-    remote_run "sudo $kubectl -n $namespace rollout restart deployment/pay3flow-backend"
-    remote_run "sudo $kubectl -n $namespace rollout status --timeout=5m deployment/pay3flow-backend"
+    for role in swap users otc b2b; do
+      remote_run "sudo $kubectl -n $namespace rollout restart deployment/pay3flow-$role"
+      remote_run "sudo $kubectl -n $namespace rollout status --timeout=5m deployment/pay3flow-$role"
+    done
     echo "applied $file; backend restarted without rebuilding an image"
     ;;
   *)

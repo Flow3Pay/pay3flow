@@ -11,12 +11,12 @@ backend sends, where, with which HTTP headers, and with which parameters in the
 body.
 
 Related code:
-- =backend/src/quotes/mod.rs= -- content rendering + quote computation;
-- =backend/src/activitypub/service.rs= -- building the Proposal and sending it;
-- =backend/src/activitypub/model.rs= -- activity shape and response parsing;
-- =backend/src/activitypub/delivery.rs= -- HTTP delivery, signing, retries;
-- =backend/src/activitypub/signature.rs= -- HTTP Signature (rsa-sha256);
-- =backend/src/config.rs= -- fmatch settings.
+- =swap/src/quotes/mod.rs= -- content rendering + quote computation;
+- =swap/src/activitypub/service.rs= -- building the Proposal and sending it;
+- =swap/src/activitypub/model.rs= -- activity shape and response parsing;
+- =swap/src/activitypub/delivery.rs= -- HTTP delivery, signing, retries;
+- =swap/src/activitypub/signature.rs= -- HTTP Signature (rsa-sha256);
+- =core/runtime/src/config.rs= -- fmatch settings.
 
 * Overall flow
 
@@ -41,7 +41,7 @@ If fmatch is unreachable (timeout / network error / 5xx after retries),
 =compute_quote= does not fail; it switches to the local rules-based fallback
 (=routing/matcher.rs=) and =Quote.source= becomes =fallback=.
 
-* fmatch configuration (backend/src/config.rs)
+* fmatch configuration (core/runtime/src/config.rs)
 
 | Variable              | Default                              | Meaning                             |
 |-----------------------+--------------------------------------+-------------------------------------|
@@ -58,10 +58,10 @@ Also in =service/mod.rs=: =marketplace_resource = {AP_ORIGIN}/marketplace/resour
 * Where the request is triggered
 
 - =GET /ws/rates= -- WebSocket: each message ={"type":"quote","request":{...}}=
-  -> =quotes::compute_quote= (backend/src/server/routing/rates.rs);
+  -> =quotes::compute_quote= (swap/src/server/routing/rates.rs);
 - =POST /api/debug/quote= -- JSON =PaymentRequest= -> =compute_quote= (same file);
 - =POST /api/debug/task= -- raw =command= and =content=, sent directly through
-  =submit_request= (backend/src/server/routing/activitypub/mod.rs);
+  =submit_request= (swap/src/server/routing/activitypub/mod.rs);
 - =POST /payments/*= -- payment execution: reuses the same live-quote pipeline
   (fmatch -> fallback), see =payments/service.rs:146=.
 
@@ -70,7 +70,7 @@ All paths converge in =Service::submit_request("candidates", content)=
 
 * Request parameters in =content=
 
-The payment request (backend/src/routing/request.rs) has these fields:
+The payment request (swap/src/routing/request.rs) has these fields:
 
 | Field        | Type | Meaning                            | Example         |
 |--------------+------+------------------------------------+-----------------|

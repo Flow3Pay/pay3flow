@@ -25,7 +25,7 @@ is an experimental MVP.
   the general inbox does not implement the full agreement lifecycle.
 - [FEP-8fba](https://w3id.org/fep/8fba#): experimental exchange interface
   metadata, input/output shapes, preview, and invocation links. See the
-  [implementation](../backend/src/activitypub/fep8fba.rs) for the exact vocabulary
+  [implementation](../swap/src/activitypub/fep8fba.rs) for the exact vocabulary
   and payloads supported by Pay3Flow.
 
 ## Actors and discovery
@@ -123,5 +123,5 @@ HTTP 429, and server errors, except recognized no-candidate rejections.
   [offer schema](fmatch-offer-schema.md): fmatch-specific payloads.
 - [fmatch API](fmatch-api.md): the separate matcher's endpoints, including
   its NodeInfo and outbox support; these are not Pay3Flow backend endpoints.
-- [ActivityPub source](../backend/src/activitypub) and
-  [HTTP handlers](../backend/src/server/routing/activitypub/mod.rs).
+- [ActivityPub source](../swap/src/activitypub) and
+  [HTTP handlers](../swap/src/server/routing/activitypub/mod.rs).

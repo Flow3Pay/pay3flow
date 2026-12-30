@@ -1,0 +1,46 @@
+{
+	admin off
+}
+
+# The public edge already sets these headers. Keep the original request
+# information when adding this internal hop, including for signed inboxes.
+(forward) {
+	header_up X-Forwarded-For {http.request.header.X-Forwarded-For}
+	header_up X-Forwarded-Proto {http.request.header.X-Forwarded-Proto}
+}
+
+:8080 {
+	@users path /api/anonymous/* /api/auth/* /api/referrals/* /api/otc/avatar /api/otc/session /api/otc/session/* /api/otc/wallet/*
+	@b2b path /api/b2b /api/b2b/* /api/v1 /api/v1/* /pay /pay/*
+	@otc path /api/otc /api/otc/* /ws/otc /ws/otc/*
+
+	@ready {
+		method GET
+		path /health/ready
+	}
+
+	route {
+		# Fall through to SWAP only if the other three readiness probes pass.
+		forward_auth @ready pay3flow-users:8080 {
+			uri /health/ready
+		}
+		forward_auth @ready pay3flow-otc:8080 {
+			uri /health/ready
+		}
+		forward_auth @ready pay3flow-b2b:8080 {
+			uri /health/ready
+		}
+		reverse_proxy @users pay3flow-users:8080 {
+			import forward
+		}
+		reverse_proxy @b2b pay3flow-b2b:8080 {
+			import forward
+		}
+		reverse_proxy @otc pay3flow-otc:8080 {
+			import forward
+		}
+		reverse_proxy pay3flow-swap:8080 {
+			import forward
+		}
+	}
+}

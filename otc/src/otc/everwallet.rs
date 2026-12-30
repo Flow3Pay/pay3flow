@@ -1,0 +1,190 @@
+//! EVER transfer construction and signing stay in the settlement service.
+use super::error::{invalid, Result};
+use ed25519_dalek::SigningKey;
+use everscale_types::{
+    boc::Boc,
+    cell::{Cell, CellBuilder},
+};
+use pay3flow_wallets::everwallet::CODE;
+pub(crate) use pay3flow_wallets::everwallet::{address, CODE_HASH};
+
+/// Parses `workchain:hex` into a workchain id and a 32-byte address.
+fn parse_address(value: &str) -> Result<(i8, [u8; 32])> {
+    let (workchain, hash) = value
+        .trim()
+        .split_once(':')
+        .ok_or_else(|| invalid("EVER recipient must be written as workchain:hex"))?;
+    let workchain: i8 = workchain
+        .parse()
+        .map_err(|_| invalid("invalid EVER workchain"))?;
+    let hash: [u8; 32] = super::wallet::unhex(hash)?
+        .as_slice()
+        .try_into()
+        .map_err(|_| invalid("invalid EVER recipient address"))?;
+    Ok((workchain, hash))
+}
+
+fn empty_cell() -> Result<Cell> {
+    CellBuilder::new()
+        .build()
+        .map_err(|_| invalid("EVER message body could not be built"))
+}
+
+/// Builds and signs an EverWallet `sendTransaction` external inbound message.
+///
+/// Returns the message hash (the identity Everscale assigns to the transaction
+/// it produces) and the base64 BOC the GraphQL endpoint accepts. The signature
+/// covers the ABI 2.0 body without the 513-bit signature prefix, so the
+/// contract can verify it after skipping that prefix.
+pub(crate) fn transfer(
+    key: &[u8; 32],
+    to: &str,
+    amount: u128,
+    now_ms: u64,
+    expire: u32,
+) -> Result<(String, String)> {
+    if amount == 0 {
+        return Err(invalid("EVER transfer amount must be positive"));
+    }
+    use everscale_types::abi::{AbiValue, Contract, NamedAbiValue};
+    use everscale_types::cell::CellBuilder;
+    use everscale_types::models::{IntAddr, StateInit, StdAddr};
+
+    let signing = SigningKey::from_bytes(key);
+    let public_key: [u8; 32] = signing.verifying_key().to_bytes();
+    let own = address(&public_key)?;
+    let (workchain, address) = parse_address(to)?;
+
+    let code = Boc::decode_base64(CODE).map_err(|_| invalid("invalid pinned EverWallet code"))?;
+    if code.repr_hash().to_string() != CODE_HASH {
+        return Err(invalid("EverWallet code hash mismatch"));
+    }
+    let mut data = CellBuilder::new();
+    data.store_raw(&public_key, 256)
+        .map_err(|_| invalid("invalid EverWallet initial data"))?;
+    data.store_u64(0)
+        .map_err(|_| invalid("invalid EverWallet initial data"))?;
+    let data_cell = data
+        .build()
+        .map_err(|_| invalid("invalid EverWallet data cell"))?;
+    let init = StateInit {
+        code: Some(code),
+        data: Some(data_cell),
+        ..StateInit::default()
+    };
+
+    let abi_json = r#"{"ABI version":2,"version":"2.3","header":["pubkey","time","expire"],"functions":[{"name":"sendTransaction","inputs":[{"name":"dest","type":"address"},{"name":"value","type":"uint128"},{"name":"bounce","type":"bool"},{"name":"flags","type":"uint8"},{"name":"payload","type":"cell"}],"outputs":[]}],"data":[],"events":[],"fields":[{"name":"_pubkey","type":"uint256"},{"name":"_timestamp","type":"uint64"}]}"#;
+    let contract: Contract =
+        serde_json::from_str(abi_json).map_err(|_| invalid("EVER ABI could not be parsed"))?;
+    let function = contract
+        .functions
+        .get("sendTransaction")
+        .ok_or_else(|| invalid("EVER sendTransaction function missing"))?;
+
+    let dest_std = StdAddr::from((workchain as i8, address));
+    let dest_addr: IntAddr = dest_std.into();
+
+    let tokens = vec![
+        NamedAbiValue {
+            name: "dest".into(),
+            value: AbiValue::address(dest_addr),
+        },
+        NamedAbiValue {
+            name: "value".into(),
+            value: AbiValue::uint(128, amount),
+        },
+        NamedAbiValue {
+            name: "bounce".into(),
+            value: AbiValue::Bool(false),
+        },
+        NamedAbiValue {
+            name: "flags".into(),
+            value: AbiValue::uint(8, 3u8),
+        },
+        NamedAbiValue {
+            name: "payload".into(),
+            value: AbiValue::Cell(empty_cell()?),
+        },
+    ];
+
+    let (own_workchain, own_hash) = parse_address(&own)?;
+    let own_std = StdAddr::from((own_workchain, own_hash));
+
+    let mut input = function.encode_external(&tokens);
+    let verifying_key = signing.verifying_key();
+    input.set_pubkey(&verifying_key);
+    input.set_time(now_ms);
+    input.set_expire_at(expire);
+    input.set_address(&own_std);
+
+    let mut unsigned = input
+        .build_message(&own_std)
+        .map_err(|_| invalid("EVER message could not be built"))?;
+    unsigned.set_state_init(Some(init));
+
+    // Try signature_id = None first; if lands, good.
+    let owned = unsigned
+        .sign(&signing, None)
+        .map_err(|_| invalid("EVER message could not be signed"))?;
+
+    // Convert OwnedMessage to Cell
+    let message = CellBuilder::build_from(&owned)
+        .map_err(|_| invalid("EVER message could not be encoded"))?;
+
+    Ok((
+        message.repr_hash().to_string(),
+        Boc::encode_base64(&message),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The external message must address the wallet derived from the key; a
+    /// message addressed to the payee is rejected by every validator.
+    #[test]
+    fn transfer_addresses_the_derived_wallet_and_not_the_payee() {
+        let key = [7u8; 32];
+        let to = format!("0:{}", "11".repeat(32));
+        let (_, boc) =
+            transfer(&key, &to, 29_000_000_000, 1_760_000_000_000, 1_760_000_600).unwrap();
+        let root = Boc::decode_base64(&boc).unwrap();
+        let mut slice = root.as_slice().unwrap();
+        assert_eq!(slice.load_uint(2).unwrap(), 0b10, "external inbound header");
+        assert_eq!(slice.load_uint(2).unwrap(), 0, "no source address");
+        assert_eq!(slice.load_uint(2).unwrap(), 0b10, "standard destination");
+        assert!(!slice.load_bit().unwrap(), "no anycast");
+        assert_eq!(slice.load_u8().unwrap(), 0, "base workchain");
+        let destination = slice.load_u256().unwrap().to_string();
+        let public_key = SigningKey::from_bytes(&key).verifying_key().to_bytes();
+        assert_eq!(format!("0:{destination}"), address(&public_key).unwrap());
+        assert_ne!(format!("0:{destination}"), to);
+    }
+
+    #[test]
+    fn transfer_builds_a_deterministic_signed_boc_for_the_derived_wallet() {
+        let key = [7u8; 32];
+        let to = format!("0:{}", "11".repeat(32));
+        let (hash, boc) =
+            transfer(&key, &to, 29_000_000_000, 1_760_000_000_000, 1_760_000_600).unwrap();
+        assert_eq!(hash.len(), 64);
+        assert!(hash.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        let root = Boc::decode_base64(&boc).expect("BOC decodes");
+        assert_eq!(root.repr_hash().to_string(), hash);
+        let (again, _) =
+            transfer(&key, &to, 29_000_000_000, 1_760_000_000_000, 1_760_000_600).unwrap();
+        assert_eq!(again, hash);
+        let (other, _) = transfer(
+            &[8u8; 32],
+            &to,
+            29_000_000_000,
+            1_760_000_000_000,
+            1_760_000_600,
+        )
+        .unwrap();
+        assert_ne!(other, hash);
+        assert!(transfer(&key, "not-an-address", 1, 1, 1).is_err());
+        assert!(transfer(&key, &to, 0, 1, 1).is_err());
+    }
+}

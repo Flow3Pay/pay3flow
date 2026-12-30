@@ -22,7 +22,10 @@ data:
         metrics_path: /metrics
         static_configs:
           - targets:
-              - pay3flow-backend.pay3flow.svc.cluster.local:8080
+              - pay3flow-swap.pay3flow.svc.cluster.local:8080
+              - pay3flow-otc.pay3flow.svc.cluster.local:8080
+              - pay3flow-b2b.pay3flow.svc.cluster.local:8080
+              - pay3flow-users.pay3flow.svc.cluster.local:8080
             labels:
               service: backend
               namespace: pay3flow
@@ -432,7 +435,7 @@ data:
       }
       selectors {
         role = "pod"
-        label = "app.kubernetes.io/name in (pay3flow-backend,pay3flow-frontend)"
+        label = "app.kubernetes.io/name in (pay3flow-swap,pay3flow-otc,pay3flow-users,pay3flow-b2b,pay3flow-frontend)"
       }
     }
 

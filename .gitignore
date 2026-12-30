@@ -63,7 +63,7 @@ Thumbs.db
 
 # === Backend (Rust) ===
 
-backend/target/
+/target/
 
 
 
@@ -75,7 +75,7 @@ searcher/redis-data/
 
 # Local machine settings and non-production OTC config
 .qoder/settings.local.json
-backend/otc.local.json
+otc/otc.local.json
 
 # === Move / Aptos build artifacts ===
 contracts/**/build/

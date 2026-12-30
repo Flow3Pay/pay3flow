@@ -2,6 +2,7 @@
 
 require "optparse"
 require "json"
+require_relative "backend"
 
 module Pay3flow
   module Render
@@ -89,7 +90,7 @@ module Pay3flow
       values["PAY3FLOW_INGRESS_TLS_BLOCK"] = if tls_secret.empty?
         ""
       else
-        <<~YAML.chomp
+        <<~YAML.lines.map { |line| "  " + line }.join.chomp
             tls:
               - hosts:
                   - #{values.fetch("PAY3FLOW_INGRESS_HOST")}
@@ -102,6 +103,12 @@ module Pay3flow
 
     def render(application_template, services_template: nil, environment: ENV.to_h)
       values = values(environment)
+      base = File.read(File.join(__dir__, "backend.yaml.in"))
+      values["PAY3FLOW_BACKEND_RESOURCES"] = Backend.resources(YAML.safe_load(substitute(base, values)))
+      job = File.read(File.join(__dir__, "build-service.yaml.in"))
+      values["PAY3FLOW_BUILD_JOBS"] = Backend::ROLES.map do |role|
+        substitute(job, values.merge("PAY3FLOW_SERVICE" => role)).chomp
+      end.join("\n---\n")
       templates = [application_template]
       templates << services_template if services_template && values.fetch("PAY3FLOW_DATABASE_MODE") == "in-cluster"
 
@@ -117,12 +124,23 @@ module Pay3flow
         opts.banner = "Usage: render-pay3flow-k8s [--output FILE]"
         opts.on("--template FILE") { |value| options[:template] = value }
         opts.on("--services-template FILE") { |value| options[:services_template] = value }
+        opts.on("--split-backend IMAGE", "Read live Deployment JSON from stdin") { |image| options[:image] = image }
         opts.on("--output FILE") { |value| options[:output] = value }
       end
       parser.parse!(arguments)
       abort parser.to_s unless arguments.empty?
 
-      output = render(options.fetch(:template), services_template: options.fetch(:services_template))
+      output = if options[:image]
+        base = JSON.parse($stdin.read)
+        abort "expected pay3flow-backend Deployment" unless base.dig("metadata", "name") == "pay3flow-backend" && base["kind"] == "Deployment"
+        container = base.dig("spec", "template", "spec", "containers").find { |entry| entry["name"] == "backend" }
+        abort "expected REGISTRY/backend:TAG" unless options.fetch(:image).match?(%r{/backend:[^/]+$})
+        container["image"] = options.fetch(:image)
+        container["imagePullPolicy"] = "IfNotPresent"
+        Backend.resources(base) + "\n"
+      else
+        render(options.fetch(:template), services_template: options.fetch(:services_template))
+      end
       if options[:output]
         File.write(options[:output], output)
       else

@@ -26,11 +26,11 @@ Use a disposable PostgreSQL database. Each database test creates and drops its o
 
 ```sh
 export OTC_TEST_DATABASE_URL='postgres://USER@127.0.0.1:PORT/otc_tests'
-cargo check --manifest-path backend/Cargo.toml
-cargo test --manifest-path backend/Cargo.toml --lib otc:: -- --include-ignored
-cargo test --manifest-path backend/Cargo.toml --lib activitypub::signature::tests
+cargo check
+cargo test --lib otc:: -- --include-ignored
+cargo test --lib activitypub::signature::tests
 
-cd pay3low-svelte-frontend
+cd pay3flow-svelte-frontend
 npm run check
 npm run test:unit
 npm run build
@@ -49,7 +49,7 @@ cargo test otc_two_origin_fixtures
 bash tools/check_line_limits.sh
 ```
 
-The static compatibility context and both directions are checked in at `backend/tests/fixtures/otc/`; fmatch consumes the identical negotiation fixture. Pin their digest and the final built peer revision together. The profile extends peer base `848e0c59b41d28a1e4654db5a1803c614de81a51` with the accompanying uncommitted relay changes.
+The static compatibility context and both directions are checked in at `otc/tests/fixtures/otc/`; fmatch consumes the identical negotiation fixture. Pin their digest and the final built peer revision together. The profile extends peer base `848e0c59b41d28a1e4654db5a1803c614de81a51` with the accompanying uncommitted relay changes.
 
 ## Definition of Done evidence mapping
 

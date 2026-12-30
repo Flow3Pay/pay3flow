@@ -1,0 +1,28 @@
+[package]
+name = "pay3flow-users"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "AGPL-3.0-or-later"
+
+default-run = "pay3flow-users"
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+chrono.workspace = true
+deadpool-postgres.workspace = true
+pay3flow-runtime.workspace = true
+pay3flow-wallets.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+teloxide.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-postgres.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+pay3flow-runtime = { workspace = true, features = ["test-support"] }
