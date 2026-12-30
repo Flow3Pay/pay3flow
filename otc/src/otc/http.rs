@@ -281,7 +281,7 @@ async fn p2p_assets(State(state): State<OtcState>) -> Result<Json<Value>> {
     for token in tokens {
         let symbol = token.symbol.to_ascii_uppercase();
         let network = crate::route_engine::canonical_network_id(&token.blockchain);
-        if vault && !networks.contains(&network) {
+        if vault && (!networks.contains(&network) || token.decimals != Some(6)) {
             continue;
         }
         if !matches!(symbol.as_str(), "USDT" | "USDC")
@@ -356,6 +356,29 @@ async fn p2p_assets(State(state): State<OtcState>) -> Result<Json<Value>> {
         }) {
             continue;
         }
+        let output = json!({
+            "asset": destination,
+            "symbol": symbol,
+            "network": destination.location,
+            "asset_id": token.asset_id,
+            "decimals": token.decimals,
+            "contract_address": token.contract_address,
+            "effective_minimum": {
+                "incoming": super::amount::decimal(super::config::required_stablecoin_units(
+                    min_units, network, super::config::StablecoinLeg::Incoming
+                ), 6),
+                "outgoing": super::amount::decimal(super::config::required_stablecoin_units(
+                    min_units, network, super::config::StablecoinLeg::Outgoing
+                ), 6),
+            },
+        });
+        if vault {
+            // The fee stays on the Intents ledger. Funding verifies a fresh
+            // 1Click quote for the exact order before showing the deposit.
+            destination_assets.push(output.clone());
+            buy_destination_assets.push(output);
+            continue;
+        }
         let Ok(fee_asset) = crate::route_engine::Asset::new("USDT", Some(network)) else {
             continue;
         };
@@ -386,22 +409,6 @@ async fn p2p_assets(State(state): State<OtcState>) -> Result<Json<Value>> {
                 continue;
             }
         }
-        let output = json!({
-            "asset": destination,
-            "symbol": symbol,
-            "network": destination.location,
-            "asset_id": token.asset_id,
-            "decimals": token.decimals,
-            "contract_address": token.contract_address,
-            "effective_minimum": {
-                "incoming": super::amount::decimal(super::config::required_stablecoin_units(
-                    min_units, network, super::config::StablecoinLeg::Incoming
-                ), 6),
-                "outgoing": super::amount::decimal(super::config::required_stablecoin_units(
-                    min_units, network, super::config::StablecoinLeg::Outgoing
-                ), 6),
-            },
-        });
         let mut any_route = false;
         for (source, source_token) in &candidates {
             let payment_route = (direct_network
@@ -416,7 +423,7 @@ async fn p2p_assets(State(state): State<OtcState>) -> Result<Json<Value>> {
             } else {
                 provider.route_available(source, &fee_asset).await
             };
-            if vault || fee_route {
+            if fee_route {
                 any_route = true;
                 break;
             }
@@ -444,7 +451,7 @@ async fn p2p_assets(State(state): State<OtcState>) -> Result<Json<Value>> {
                 provider.route_available(&buy_source, &fee_asset).await
             };
         let buy_route = buy_payment_route && buy_fee_route;
-        if vault || buy_route {
+        if buy_route {
             buy_destination_assets.push(output);
         }
     }
@@ -467,6 +474,12 @@ async fn p2p_assets(State(state): State<OtcState>) -> Result<Json<Value>> {
                 )
                 .is_err()
             }) {
+                continue;
+            }
+            if vault {
+                if token.symbol.eq_ignore_ascii_case(&destination_token.symbol) {
+                    destination_asset_ids.push(destination_token.asset_id.clone());
+                }
                 continue;
             }
             let Ok(fee_asset) = crate::route_engine::Asset::new("USDT", Some(network)) else {
@@ -494,7 +507,7 @@ async fn p2p_assets(State(state): State<OtcState>) -> Result<Json<Value>> {
             } else {
                 provider.route_available(source, &fee_asset).await
             };
-            if payment_route && (vault || fee_route) {
+            if payment_route && fee_route {
                 destination_asset_ids.push(destination_token.asset_id.clone());
             }
         }

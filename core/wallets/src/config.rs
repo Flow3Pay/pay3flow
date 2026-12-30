@@ -725,6 +725,29 @@ mod config_tests {
     }
 
     #[test]
+    fn funding_requires_intents_and_only_advertises_supported_readers() {
+        let readers = vec!["https://rpc-a".into(), "https://rpc-b".into()];
+        let mut cfg = Config {
+            p2p_ethereum_rpc: readers.clone(),
+            intents_vault: Some("vault.near".into()),
+            ..Default::default()
+        };
+        for network in ["solana", "near", "ton"] {
+            cfg.p2p_chain_rpcs.insert(network.into(), readers.clone());
+        }
+        assert!(cfg.funding_networks().is_empty());
+        cfg.intents_sponsor = Some("https://observer.example/v1/order".into());
+        assert!(cfg.funding_networks().is_empty());
+        cfg.fee_recipients.insert("near".into(), "fees.near".into());
+        assert_eq!(cfg.funding_networks(), ["ethereum", "solana", "near"]);
+        cfg.disabled_networks.push("eth".into());
+        cfg.p2p_chain_rpcs.get_mut("near").unwrap().pop();
+        assert_eq!(cfg.funding_networks(), ["solana"]);
+        cfg.temp_wallets = true;
+        assert!(cfg.funding_networks().is_empty());
+    }
+
+    #[test]
     fn treasury_networks_only_include_configured_temp_signers() {
         let mut cfg = Config::default();
         assert!(cfg.temp_wallet_networks().is_empty());
