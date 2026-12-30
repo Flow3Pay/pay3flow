@@ -67,19 +67,27 @@ impl Proposal {
             env::ed25519_verify(&signature, message.as_bytes(), &decode(MANAGER)),
             "invalid 1Click signature"
         );
-        require!(
-            f["dry"] == false
-                && f["depositType"] == "ORIGIN_CHAIN"
-                && f["recipientType"] == "DESTINATION_CHAIN"
-        );
-        require!(
-            f["originAsset"] == token("near", &target.symbol)
-                && f["destinationAsset"] == token(&target.network, &target.symbol)
-        );
+        require!(f["dry"] == false && f["depositType"] == "ORIGIN_CHAIN");
+        require!(f["originAsset"] == token("near", &target.symbol));
+        if target.network == "fuel" {
+            require!(
+                !target.refund
+                    && target.recipient == escrow.as_str()
+                    && f["recipientType"] == "INTENTS"
+                    && f["refundType"] == "INTENTS"
+                    && f["refundFee"] == "0"
+                    && f["destinationAsset"] == "nep141:wrap.near"
+            );
+        } else {
+            require!(
+                f["recipientType"] == "DESTINATION_CHAIN"
+                    && f["refundType"] == "ORIGIN_CHAIN"
+                    && f["destinationAsset"] == token(&target.network, &target.symbol)
+            );
+        }
         require!(
             target.network != "near"
                 && f["recipient"] == target.recipient
-                && f["refundType"] == "ORIGIN_CHAIN"
                 && f["refundTo"] == escrow.as_str()
         );
         require!(
@@ -150,11 +158,24 @@ impl Swap {
     }
 
     pub fn config(&self) -> Value {
-        json!({"version":4,"escrow":self.escrow})
+        json!({"version":5,"escrow":self.escrow})
     }
 
-    pub fn reserve(&mut self, target: Target, quote: Proposal) -> Route {
+    pub fn liquid(&self) -> U128 {
+        U128(liquid_near())
+    }
+
+    pub fn reserve(
+        &mut self,
+        target: Target,
+        quote: Proposal,
+        refill_swap: Option<FuelPolicy>,
+    ) -> Route {
         require!(env::predecessor_account_id() == self.escrow);
+        if let Some(policy) = refill_swap {
+            require!(target.network == "fuel");
+            policy.check_balance(target.net.0);
+        }
         let route = quote.verify(&self.escrow, &target);
         require!(
             self.used.insert(route.account.clone()),

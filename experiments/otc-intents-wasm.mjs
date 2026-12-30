@@ -1,6 +1,7 @@
 // Run from the repository root after building the release Wasm. Each call
 // gets fresh linear memory, persistent storage and a mock NEAR receipt.
 import { createHash, verify } from 'node:crypto'
+import { message } from './otc-intents-message.mjs'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 
@@ -9,6 +10,11 @@ let vault = "example.near"
 let wasm
 let storage
 let blockTime = 100n
+const ONE = 10n ** 24n
+let balance = ONE
+let fee_bps = 300
+let max_price = "500000"
+const asBytes = n => Buffer.from(n.toString(16).padStart(32,'0'),'hex').reverse()
 
 function call(method, args, caller = vault, result = undefined) {
   const store = new Map(storage)
@@ -31,6 +37,9 @@ function call(method, args, caller = vault, result = undefined) {
     })
   }
   const env = {
+    account_balance: p => write(p, asBytes(balance)),
+    storage_usage: () => 1000n,
+    promise_batch_action_transfer: (idx,p) => calls.push({to:receivers[idx], amount:read(16,p)}),
     block_timestamp: () => blockTime * 1_000_000_000n,
     input: r => reg.set(r, Buffer.from(JSON.stringify(args))),
     attached_deposit: p => write(p, Buffer.alloc(16)),
@@ -90,7 +99,7 @@ function start(mode) {
   wasm = modules[mode]
   storage = new Map()
   blockTime = 1798654000n
-  call("new",mode === "direct" ? {swap,fee_recipient,costs_recipient:"costs.near",execution:"1000"} : {escrow:direct})
+  call("new",mode === "direct" ? {swap,fee_recipient,costs_recipient:"costs.near",execution:"1000",fee_bps,fuel:{minimum:String(ONE),target:String(ONE+ONE/10n),max_price}} : {escrow:direct})
 }
 function prepare(network,payee,refund=false,source="near",sender=payer) {
   id = source === "near" ? "deposit.near" : "11111111111111111111111111111111"
@@ -102,15 +111,19 @@ function prepare(network,payee,refund=false,source="near",sender=payer) {
     mirror:refund ? null : {net,ever,network,wallet,payer:seller,payee,deposit:"hash2",output:budget}}
   const registration = {order,id,network:source,buy:true,symbol,net,ever,payer:sender,payee:buyer,gross:"5655500",budget}
   assert.throws(()=>call("command",{op:"register",id,registration},"server.near"))
-  cmd("register",{registration})
+  assert.throws(()=>cmd("register",{registration}))
   assert.throws(()=>cmd("register",{registration:{...registration,payer:"server.near"}}))
   cmd("register",{id:wallet,registration:{...registration,order:"2".repeat(36),id:wallet,payer:seller,payee,network,buy:false}})
   assert.throws(()=>cmd("lock",{terms}))
-  const deposit = {sender_id:"intents.near",amount:"5655500",msg:order}
+  const amount = String(5501000 + Number(net) * fee_bps / 10000)
+  const deposit = {sender_id:"intents.near",amount,msg:message(registration,amount)}
   assert.throws(()=>call("ft_on_transfer",deposit,"other.near"))
   assert.throws(()=>call("ft_on_transfer",{...deposit,amount:"5655499"},token))
   assert.equal(call("ft_on_transfer",deposit,token),"0")
   assert.throws(()=>call("ft_on_transfer",deposit,token))
+  assert.throws(()=>cmd("register",{registration:{...registration,payer:"server.near"}}))
+  cmd("register",{registration})
+  cmd("register",{registration})
   assert.throws(()=>cmd("lock",{terms:{...terms,payer:"server.near"}}))
   if (!refund) assert.throws(()=>cmd("lock",{terms:{...terms,mirror:{...terms.mirror,payee:"server.near"}}}))
   cmd("lock",{terms})
@@ -133,8 +146,8 @@ cmd("release",{receipt:"hash3"})
 transfer("seller.near",net,true)
 assert.equal(phase(),"PayoutDue")
 transfer("seller.near",net)
-transfer(fee_recipient,"154500",true)
-transfer(fee_recipient,"154500")
+transfer(fee_recipient,"54500",true)
+transfer(fee_recipient,"54500")
 transfer("costs.near","351000")
 assert.equal(phase(),"Settled")
 assert.throws(()=>cmd("progress"))
@@ -175,7 +188,7 @@ for (const [chain,network] of [["sol","solana"],["eth","ethereum"]]) {
   transfer(quote.depositAddress,quote.amountIn)
   assert.equal(phase(),"Bridging")
   cmd("delivered",{receipt:"hash5"})
-  transfer(fee_recipient,"154500")
+  transfer(fee_recipient,"54500")
   transfer("costs.near",String(5501000-Number(quote.amountIn)))
   assert.equal(phase(),"Settled")
   console.log(network,"signed quote verification, tamper resistance and delivery passed")
@@ -220,4 +233,93 @@ assert.equal(phase(),"Refunded")
   assert.equal(phase(),"Refunded")
   assert.throws(()=>cmd("progress"))
   console.log("Unfilled cancellation, signed Solana refund and failed transfer retry passed")
+}
+
+const fuel = () => call("fuel_status",{}).fuel
+const {quoteRequest,quote,signature,timestamp} = JSON.parse(readFileSync("experiments/fixtures/signed-gas.json"))
+const {depositMode,appFees,insured,confidentiality,...request} = quoteRequest
+const fields = {...request,...quote,timestamp}
+const refill = payee => cmd("refuel",{id:"USDT",payee,quote:{fields,signature}})
+const step = () => cmd("fuel_step",{id:quote.depositAddress})
+const callback = result => call("fuel_result",{id:quote.depositAddress},direct,result)
+max_price="3000000"
+fee_bps=600
+for (const payee of [direct,swap]) {
+  prepare("near","seller.near")
+  assert.equal(fuel().usdt,"0")
+  assert.throws(()=>refill(payee))
+  cmd("release",{receipt:"hash6"})
+  transfer("seller.near",net)
+  assert.throws(()=>refill(payee))
+  cmd("progress")
+  assert.equal(fuel().usdt,"309000")
+  assert.throws(()=>refill("attacker.near"))
+  balance=2n*ONE
+  assert.throws(()=>refill(direct))
+  balance=ONE
+  assert.equal(call("fuel_status",{}).liquid,String(ONE-10n**22n))
+  const [reserve]=refill(payee)
+  assert.throws(()=>refill(payee))
+  const original=storage
+  start("swap")
+  if (payee === swap) {
+    balance=2n*ONE
+    assert.throws(()=>call("reserve",reserve.args,direct))
+    balance=ONE
+  }
+  const book = target => call("reserve",{...reserve.args,target},direct)
+  for (const override of [{budget:"1"},{recipient:"server.near"},{network:"solana"},{refund:true}]) {
+    assert.throws(()=>book({...reserve.args.target,...override}))
+  }
+  const route=book(reserve.args.target)
+  assert.throws(()=>book(reserve.args.target))
+  vault=direct
+  wasm=modules.direct
+  storage=original
+  call("fuel_reserved",{id:"USDT"},direct,route)
+  assert.throws(()=>cmd("fuel_step",{id:"wrong"}))
+  assert.equal(step()[1].args.receiver_id,quote.depositAddress)
+  assert.throws(step)
+  callback(false)
+  assert.throws(step)
+  assert.equal(fuel().usdt,"309000")
+  blockTime+=301n
+  assert.equal(step()[1].args.amount,quote.amountIn)
+  callback()
+  assert.equal(fuel().usdt,String(309000-Number(quote.amountIn)))
+  assert.throws(()=>refill(payee))
+  const awaiting = storage
+  const recover = () => cmd("recover_fuel",{id:quote.depositAddress})
+  const [withdraw] = recover()
+  assert.equal(withdraw.args.token,token)
+  assert.equal(withdraw.args.amount,quote.amountIn)
+  callback("0")
+  assert.equal(fuel().job.step,"Awaiting")
+  blockTime+=301n
+  recover()
+  callback(quote.amountIn)
+  assert.equal(fuel().usdt,"309000")
+  assert.equal(fuel().job,null)
+  assert.throws(recover)
+  storage=awaiting
+  assert.equal(step()[0].method,"ft_withdraw")
+  callback("0")
+  blockTime+=301n
+  assert.equal(step()[0].method,"ft_withdraw")
+  callback(quote.amountOut)
+  assert.equal(step()[0].method,"near_withdraw")
+  callback(false)
+  blockTime+=301n
+  assert.equal(step()[0].method,"near_withdraw")
+  callback()
+  if(payee===swap) {
+    assert.deepEqual(step()[0],{to:swap,amount:asBytes(BigInt(quote.amountOut))})
+    callback(false)
+    blockTime+=301n
+    assert.equal(step()[0].to,swap)
+    callback()
+  }
+  assert.equal(fuel().job,null)
+  assert.throws(step)
+  console.log(payee,"earned-fee isolation, signed refill, single debit, retries and destination passed")
 }

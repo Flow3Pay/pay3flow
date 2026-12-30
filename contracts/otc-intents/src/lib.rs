@@ -36,3 +36,30 @@ pub struct Route {
     input: U128,
     expires: u64,
 }
+
+#[cfg(not(feature = "swap"))]
+const ONE: u128 = 10u128.pow(24);
+#[cfg(not(feature = "swap"))]
+const LOT: u128 = ONE / 10;
+
+fn liquid_near() -> u128 {
+    env::account_balance()
+        .as_yoctonear()
+        .saturating_sub(u128::from(env::storage_usage()) * env::storage_byte_cost().as_yoctonear())
+}
+
+#[near(serializers=[json,borsh])]
+#[derive(Clone, Copy)]
+pub struct FuelPolicy {
+    minimum: U128,
+    target: U128,
+    /// Millionths of a stablecoin per NEAR.
+    max_price: U128,
+}
+
+impl FuelPolicy {
+    fn check_balance(&self, amount: u128) {
+        let balance = liquid_near();
+        require!(balance < self.minimum.0 && amount <= self.target.0 - balance);
+    }
+}

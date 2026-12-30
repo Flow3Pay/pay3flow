@@ -1,4 +1,7 @@
 use super::*;
+#[path = "fuel.rs"]
+mod fuel;
+use fuel::Fuel;
 use near_sdk::{
     json_types::Base64VecU8,
     serde_json::{self, Value},
@@ -83,11 +86,29 @@ pub struct Registration {
     key: Option<Base64VecU8>,
 }
 
-fn fee(net: u128) -> u128 {
-    (net * 3).div_ceil(100)
+fn fee(net: u128, bps: u16) -> u128 {
+    (net * u128::from(bps)).div_ceil(10_000)
 }
 
 impl Registration {
+    fn message(&self, execution: u128, bps: u16) -> String {
+        let locked = self.budget.0 + fee(self.net.0, bps) + execution;
+        let terms = json!([
+            self.order,
+            self.target,
+            self.network,
+            self.net,
+            self.ever,
+            self.budget,
+            self.payer,
+            self.payee,
+            self.key
+        ]);
+        let hash =
+            near_sdk::bs58::encode(env::sha256(&serde_json::to_vec(&terms).unwrap())).into_string();
+        format!("v5:{}:{locked}:{hash}", self.symbol)
+    }
+
     fn validate(&self) {
         token(&self.network, &self.symbol);
         require!(
@@ -149,6 +170,8 @@ pub struct Order {
     delivery: Option<String>,
     fill_deadline: u64,
     refund: bool,
+    service_fee: U128,
+    profit: Option<U128>,
 }
 
 impl Order {
@@ -158,7 +181,7 @@ impl Order {
             (
                 &t.network,
                 &t.payer,
-                U128(t.budget.0 + fee(t.net.0) + execution),
+                U128(t.budget.0 + self.service_fee.0 + execution),
             )
         } else {
             let m = t.mirror.as_ref().unwrap();
@@ -207,8 +230,10 @@ pub struct Vault {
     fee_recipient: AccountId,
     costs_recipient: AccountId,
     execution: U128,
+    fee_bps: u16,
+    fuel: Fuel,
     registrations: LookupMap<String, Registration>,
-    messages: LookupMap<String, String>,
+    registered: LookupSet<String>,
     credits: LookupSet<String>,
     orders: LookupMap<String, Order>,
     used: LookupSet<String>,
@@ -235,18 +260,23 @@ impl Vault {
         fee_recipient: AccountId,
         costs_recipient: AccountId,
         execution: U128,
+        fee_bps: u16,
+        fuel: FuelPolicy,
     ) -> Self {
         for account in [&swap, &fee_recipient, &costs_recipient] {
             require!(*account != env::current_account_id());
         }
         require!(execution.0 <= u64::MAX as u128);
+        require!((1..=10_000).contains(&fee_bps));
         Self {
+            fee_bps,
+            fuel: Fuel::new(fuel),
             swap,
             fee_recipient,
             costs_recipient,
             execution,
             registrations: LookupMap::new(b"r"),
-            messages: LookupMap::new(b"m"),
+            registered: LookupSet::new(b"m"),
             credits: LookupSet::new(b"c"),
             orders: LookupMap::new(b"o"),
             used: LookupSet::new(b"u"),
@@ -254,7 +284,7 @@ impl Vault {
     }
 
     pub fn config(&self) -> Value {
-        json!({"version":4,"swap":self.swap,"fee_recipient":self.fee_recipient,"execution":self.execution,"costs_recipient":self.costs_recipient})
+        json!({"version":5,"fee_bps":self.fee_bps,"fuel":self.fuel.policy,"swap":self.swap,"fee_recipient":self.fee_recipient,"execution":self.execution,"costs_recipient":self.costs_recipient})
     }
     pub fn order(&self, id: String) -> Option<&Order> {
         self.orders.get(&id)
@@ -267,15 +297,23 @@ impl Vault {
     /// order credit. No balance snapshots or off-chain transaction IDs confer it.
     pub fn ft_on_transfer(&mut self, sender_id: AccountId, amount: U128, msg: String) -> U128 {
         require!(sender_id.as_str() == "intents.near");
-        let id = self.messages.get(&msg).unwrap();
-        let reg = self.registrations.get(id).unwrap();
+        // The quote commits to the buyer's terms. No transaction or
+        // contract storage is needed for an unpaid payment instruction.
+        require!(msg.len() <= 96 && amount.0 > 0);
+        let mut parts = msg.split(':');
+        require!(parts.next() == Some("v5"));
+        let symbol = parts.next().unwrap();
+        require!(token("near", symbol) == format!("nep141:{}", env::predecessor_account_id()));
+        require!(parts.next().unwrap() == amount.0.to_string());
         require!(
-            reg.buy
-                && token("near", &reg.symbol)
-                    == format!("nep141:{}", env::predecessor_account_id())
+            near_sdk::bs58::decode(parts.next().unwrap())
+                .into_vec()
+                .unwrap()
+                .len()
+                == 32
+                && parts.next().is_none()
         );
-        require!(amount.0 == reg.budget.0 + fee(reg.net.0) + self.execution.0);
-        require!(self.credits.insert(id.clone()), "duplicate funding");
+        require!(self.credits.insert(msg), "duplicate funding");
         U128(0)
     }
 
@@ -294,24 +332,41 @@ impl Vault {
         quote: Option<Value>,
     ) {
         match op.as_str() {
+            "refuel" => self.refuel(id, payee.unwrap(), quote.unwrap()),
+            "fuel_step" | "recover_fuel" => self.fuel_step(&id, op == "recover_fuel"),
             "register" => {
-                let r = registration.unwrap();
+                let mut r = registration.unwrap();
                 r.validate();
-                require!(r.id == id && self.messages.insert(r.order.clone(), id.clone()).is_none());
-                require!(self.registrations.insert(id, r).is_none());
-            }
-            "bind" => {
-                let r = self.registrations.get_mut(&id).unwrap();
-                let dest = payee.unwrap();
-                require!(address(if r.buy { "everscale" } else { &r.network }, &dest));
-                let message = format!("pay3flow/otc/v3\n{}\n{}\n{}", r.order, id, dest);
-                require!(env::ed25519_verify(
-                    &signature.unwrap().0.try_into().unwrap(),
-                    message.as_bytes(),
-                    &r.key.as_ref().unwrap().0.clone().try_into().unwrap()
-                ));
-                require!(r.payee.is_empty() || r.payee == dest);
-                r.payee = dest;
+                require!(r.id == id);
+                if r.buy {
+                    require!(
+                        self.credits
+                            .contains(&r.message(self.execution.0, self.fee_bps)),
+                        "missing credit"
+                    );
+                }
+                if let Some(dest) = payee {
+                    require!(
+                        r.payee.is_empty()
+                            && address(if r.buy { "everscale" } else { &r.network }, &dest)
+                    );
+                    let message = format!("pay3flow/otc/v3\n{}\n{}\n{}", r.order, id, dest);
+                    require!(env::ed25519_verify(
+                        &signature.unwrap().0.try_into().unwrap(),
+                        message.as_bytes(),
+                        &r.key.as_ref().unwrap().0.clone().try_into().unwrap()
+                    ));
+                    r.payee = dest;
+                }
+                if let Some(saved) = self.registrations.get(&id) {
+                    require!(saved == &r);
+                    return;
+                }
+                require!(self.registered.insert(r.order.clone()));
+                require!(
+                    !self.orders.contains_key(&id) && !self.used.contains(&format!("seller:{id}"))
+                );
+                self.registrations.insert(id, r);
             }
             "lock" => self.lock(id, terms.unwrap()),
             "release" => {
@@ -407,10 +462,11 @@ impl Vault {
 
 impl Vault {
     fn lock(&mut self, id: String, t: Terms) {
-        let b = self.registrations.get(&id).unwrap();
+        // Once the terms are locked, retain only the immutable order and
+        // replay markers. A failed lock rolls both removals back.
+        let b = self.registrations.remove(&id).unwrap();
         require!(
-            self.credits.contains(&id)
-                && b.buy
+            b.buy
                 && b.network == t.network
                 && b.symbol == t.symbol
                 && b.net == t.net
@@ -420,10 +476,10 @@ impl Vault {
         require!(b.payer == t.payer && b.payee == t.ever_payee && reference(&t.deposit));
         let refund = t.mirror.is_none();
         if let Some(m) = &t.mirror {
-            let s = self.registrations.get(&m.wallet).unwrap();
+            let s = self.registrations.remove(&m.wallet).unwrap();
             require!(
-                s.matches(b)
-                    && b.matches(s)
+                s.matches(&b)
+                    && b.matches(&s)
                     && s.network == m.network
                     && s.payee == m.payee
                     && !m.payee.is_empty()
@@ -441,6 +497,8 @@ impl Vault {
             );
         }
         let mut o = Order {
+            service_fee: U128(fee(t.net.0, self.fee_bps)),
+            profit: None,
             terms: t,
             phase: Phase::Pricing,
             refund,
@@ -471,8 +529,17 @@ impl Vault {
                 (route.account.clone(), route.input.0)
             }
             Phase::FeeDue => {
+                // Freeze the split once, even if the profit transfer fails
+                // and a refill spends some of the reserve between retries.
+                let profit = *o
+                    .profit
+                    .get_or_insert_with(|| self.fuel.accrue(&o.terms.symbol, o.service_fee.0));
+                if profit.0 == 0 {
+                    o.phase = Phase::CostsDue;
+                    return;
+                }
                 o.phase = Phase::PayingFee;
-                (self.fee_recipient.clone(), fee(o.terms.net.0))
+                (self.fee_recipient.clone(), profit.0)
             }
             Phase::CostsDue => {
                 let costs = self.execution.0 + o.terms.budget.0 - route.input.0;
@@ -485,27 +552,31 @@ impl Vault {
             }
             _ => env::panic_str("no transfer due"),
         };
-        let token = token("near", &o.terms.symbol)
-            .strip_prefix("nep141:")
-            .unwrap()
-            .parse()
-            .unwrap();
-        call(
-            token,
-            "storage_deposit",
-            json!({"account_id":receiver,"registration_only":true}),
-            NearToken::from_millinear(10).as_yoctonear(),
-            25,
-        )
-        .function_call(
-            "ft_transfer",
-            serde_json::to_vec(&json!({"receiver_id":receiver,"amount":U128(amount)})).unwrap(),
-            NearToken::from_yoctonear(1),
-            Gas::from_tgas(35),
-        )
-        .then(callback("transferred", id))
-        .detach();
+        transfer(&o.terms.symbol, receiver, amount)
+            .then(callback("transferred", id))
+            .detach();
     }
+}
+
+fn transfer(symbol: &str, receiver: AccountId, amount: u128) -> Promise {
+    let token = token("near", symbol)
+        .strip_prefix("nep141:")
+        .unwrap()
+        .parse()
+        .unwrap();
+    call(
+        token,
+        "storage_deposit",
+        json!({"account_id":receiver,"registration_only":true}),
+        NearToken::from_millinear(10).as_yoctonear(),
+        25,
+    )
+    .function_call(
+        "ft_transfer",
+        serde_json::to_vec(&json!({"receiver_id":receiver,"amount":U128(amount)})).unwrap(),
+        NearToken::from_yoctonear(1),
+        Gas::from_tgas(35),
+    )
 }
 
 #[cfg(test)]
@@ -513,7 +584,7 @@ mod tests {
     #[test]
     fn fee_rounds_up_in_base_units() {
         for (net, expected) in [(1, 1), (5_000_000, 150_000), (11_889_000, 356_670)] {
-            assert_eq!(super::fee(net), expected);
+            assert_eq!(super::fee(net, 300), expected);
         }
     }
 }
