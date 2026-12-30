@@ -6,7 +6,11 @@ process.chdir(fileURLToPath(new URL("../pay3flow-svelte-frontend/", import.meta.
 const server = await createServer({
   optimizeDeps: {
     noDiscovery: true,
-    include: ["buffer", "klinecharts", "@wagmi/core", "viem", "viem/chains", "@reown/appkit/networks", "jsqr"],
+    include: [
+      "buffer", "klinecharts", "@wagmi/core", "viem", "viem/chains", "@reown/appkit/networks", "jsqr",
+      "@near-wallet-selector/core", "@near-wallet-selector/my-near-wallet", "@near-wallet-selector/here-wallet",
+      "@near-wallet-selector/meteor-wallet", "@near-wallet-selector/modal-ui",
+    ],
   },
   plugins: [{
     name: "disable-location-in-otc-tests",

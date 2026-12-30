@@ -373,7 +373,8 @@ for (const remembered of [false, true]) test(`publication reconnects the ${remem
   await page.getByTestId("otc-offer-ever").fill("1000");
   await page.getByTestId("otc-offer-usdt").fill("10");
   await page.getByRole("button", { name: /Connect Ethereum.* wallet/ }).click();
-  await expect(page.getByRole("button", { name: "Wallets (1)" })).toBeVisible();
+  // The fixture restores the EVER session before connecting Ethereum.
+  await expect(page.getByRole("button", { name: "Wallets (2)" })).toBeVisible();
   await expect(page.getByRole("dialog", { name: "Connector selection" })).toHaveCount(0);
   await page.locator(".walletMenu .walletToggle").click();
   await expect(page.locator('[data-family="evm"] .optionMeta')).toHaveAttribute("title", new RegExp(`^${remembered ? trustEth : eth}$`, "i"));
@@ -1558,6 +1559,7 @@ test("QR wallet shows only a code and requests wallet permission on the phone be
   await setConnectedWallet(page, "evm", "");
   await qrAmounts(page);
   await page.getByTestId("otc-publish-offer").click();
+  await confirmRefundAddress(page);
   const modal = page.getByTestId("otc-qr");
   await modal.getByText("I’ve sent the transfer").click();
   await expect(modal.getByRole("textbox")).toHaveValue(ever);
