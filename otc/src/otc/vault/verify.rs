@@ -34,6 +34,22 @@ pub async fn verify_intents() -> anyhow::Result<()> {
     let vault = service.verify_vault(expected["swap"] == true).await?;
     let id = field(&expected, "id")?;
     let order = service.vault_view(vault, "order", json!({"id":id})).await?;
+    let mirror = &terms["mirror"];
+    if !mirror.is_null() {
+        let network = field(mirror, "network")?;
+        let asset = pay3flow_wallets::intents_asset::token(network, field(terms, "symbol")?)
+            .ok_or(Error::RouteUnavailable)?;
+        let cost = service
+            .bridge_cost(network, asset, field(mirror, "payee")?)
+            .await?;
+        let net = units(terms, "net")?;
+        anyhow::ensure!(
+            units(mirror, "output")?
+                .checked_sub(cost)
+                .is_some_and(|v| v >= net),
+            "bridge cost exceeds the approved reserve"
+        );
+    }
     let (method, args) = if order.is_null() {
         service
             .verify_deposits(vault, id, terms, units(&expected, "gross")?)

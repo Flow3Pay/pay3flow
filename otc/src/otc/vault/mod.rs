@@ -112,6 +112,45 @@ impl Service {
         Ok(quote.clone())
     }
 
+    // PoA burns the entire withdrawal and takes the relayer fee from it.
+    // A 1Click swap preview alone cannot price this direct contract call.
+    async fn bridge_cost(&self, network: &str, asset: &str, recipient: &str) -> Result<u128> {
+        let chain = match network {
+            "near" => return Ok(0),
+            "ethereum" => "eth:1",
+            "solana" => "sol:mainnet",
+            _ => return Err(Error::RouteUnavailable),
+        };
+        let token = asset
+            .strip_prefix("nep141:")
+            .ok_or(Error::RouteUnavailable)?;
+        #[cfg(not(test))]
+        let url = "https://bridge.chaindefuser.com/rpc?method=withdrawal_estimate";
+        #[cfg(test)]
+        let url = self
+            .near_intents
+            .as_ref()
+            .ok_or(Error::Disabled)?
+            .endpoint("bridge");
+        let response: Value = self
+            .http
+            .post(url)
+            .json(&json!({
+                "jsonrpc":"2.0","id":"otc","method":"withdrawal_estimate",
+                "params":[{"chain":chain,"token":token,"address":recipient}]
+            }))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let estimate = &response["result"];
+        if estimate["token"]["defuseAssetId"] != asset || estimate["withdrawalFeeDecimals"] != 6 {
+            return Err(Error::RouteUnavailable);
+        }
+        units(estimate, "withdrawalFee")
+    }
+
     pub(super) async fn vault_deposit(
         &self,
         terms: &mut Value,
@@ -132,14 +171,10 @@ impl Service {
                 _ => "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
             },
         };
-        let output = if dest["stablecoin_network"] == "near" {
-            net
-        } else {
-            let preview = self
-                .vault_quote(vault, asset, asset, recipient, net, false)
-                .await?;
-            net.max(units(&preview, "amountIn")?)
-        };
+        let cost = self
+            .bridge_cost(field(dest, "stablecoin_network")?, asset, recipient)
+            .await?;
+        let output = net.checked_add(cost).ok_or(Error::RouteUnavailable)?;
         let budget = if swap {
             let preview = self
                 .vault_quote(vault, source, asset, recipient, net, false)

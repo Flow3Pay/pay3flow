@@ -33,6 +33,17 @@ struct Fixture {
 
 pub(super) fn routes(pool: crate::db::DbPool) -> Router {
     Router::new()
+        .route("/v0/bridge",post(|Json(req):Json<Value>| async move {
+            assert_eq!(req["method"],"withdrawal_estimate");
+            let args=&req["params"][0];
+            let fee=match args["chain"].as_str().unwrap() {
+                "eth:1"=>"0",
+                "sol:mainnet"=>"25000",
+                _=>unreachable!()
+            };
+            let asset=format!("nep141:{}",args["token"].as_str().unwrap());
+            Json(json!({"result":{"token":{"defuseAssetId":asset},"withdrawalFeeDecimals":6,"withdrawalFee":fee}}))
+        }))
         .route("/v0/quote", post(quote))
         .route("/v0/status", get(status))
         .route("/rpc/:reader", post(read))
@@ -58,6 +69,9 @@ async fn quote(Json(request): Json<Value>) -> Json<Value> {
             request["recipient"].as_str(),
             Some("swap.near" | "escrow.near")
         ));
+        if request["recipient"] == "escrow.near" && request["originAsset"] == SOL {
+            amount += 1000;
+        }
         quote["depositAddress"] = json!(match request["originAsset"].as_str().unwrap() {
             SOL => bs58::encode([2; 32]).into_string(),
             NEAR => format!("{}.near", Uuid::new_v4().simple()),
@@ -84,11 +98,21 @@ async fn status(
         .get(0);
     let asset = &body["payer_asset_id"];
     let gross = &body["fee_policy"]["gross_units"];
+    let locked = body["vault_budget"]
+        .as_str()
+        .unwrap()
+        .parse::<u128>()
+        .unwrap()
+        + body["fee_policy"]["fee_units"]
+            .as_str()
+            .unwrap()
+            .parse::<u128>()
+            .unwrap();
     Json(
         json!({"status":"SUCCESS","quoteResponse":{"quote":{"depositAddress":id},
         "quoteRequest":{"originAsset":asset,"destinationAsset":asset,"depositType":"ORIGIN_CHAIN",
         "recipientType":"INTENTS","recipient":body["vault_contract"]}},
-        "swapDetails":{"amountIn":gross,"amountOut":gross,"originChainTxHashes":[
+        "swapDetails":{"amountIn":gross,"amountOut":locked.to_string(),"originChainTxHashes":[
             {"hash":id},{"hash":format!("0x{}","a".repeat(64))},{"hash":format!("0x{}","9".repeat(64))}
         ]}}),
     )
@@ -166,19 +190,7 @@ async fn cross_network(cancel: bool) {
     use crate::otc::repo::temp_wallets as wallets;
     let (mut service, task, owner, taker) = p2p_fixture().await;
     enable(&mut service);
-    let provider = service.near_intents.as_ref().unwrap();
-    let mut tokens = provider.supported_tokens().await;
-    tokens.push(crate::route_engine::NearToken {
-        asset_id: SOL.into(),
-        blockchain: "sol".into(),
-        symbol: "USDT".into(),
-        decimals: Some(6),
-        contract_address: Some(MINT.into()),
-    });
-    provider.set_supported_tokens(tokens);
-    let cfg = Arc::make_mut(&mut service.cfg);
-    cfg.p2p_chain_rpcs
-        .insert("solana".into(), cfg.ethereum_rpc.clone());
+    enable_solana(&mut service).await;
     let mut ask = funding_request(false, None);
     ask.offer.stablecoin_network = "near".into();
     ask.offer.stablecoin_asset_id = Some(NEAR.into());
@@ -257,5 +269,58 @@ async fn cross_network(cancel: bool) {
         sale["attempt"]["instructions"]["leg"]["recipient"]
     );
     drop(client);
+    super::cleanup(service, task).await;
+}
+
+async fn enable_solana(service: &mut Service) {
+    let provider = service.near_intents.as_ref().unwrap();
+    let mut tokens = provider.supported_tokens().await;
+    tokens.push(crate::route_engine::NearToken {
+        asset_id: SOL.into(),
+        blockchain: "sol".into(),
+        symbol: "USDT".into(),
+        decimals: Some(6),
+        contract_address: Some(MINT.into()),
+    });
+    provider.set_supported_tokens(tokens);
+    let cfg = Arc::make_mut(&mut service.cfg);
+    cfg.p2p_chain_rpcs
+        .insert("solana".into(), cfg.ethereum_rpc.clone());
+}
+
+#[tokio::test]
+#[ignore = "requires OTC_TEST_DATABASE_URL"]
+async fn direct_solana_separates_inbound_and_bridge_costs_from_walletconnect_fee() {
+    let (mut service, task, owner, taker) = p2p_fixture().await;
+    enable(&mut service);
+    enable_solana(&mut service).await;
+    let mut selected = None;
+    for (buy, actor) in [(false, &owner), (true, &taker)] {
+        let mut request = funding_request(buy, selected);
+        request.offer.stablecoin_network = "solana".into();
+        request.offer.stablecoin_asset_id = Some(SOL.into());
+        request.offer.usdt_address = bs58::encode([if buy { 3 } else { 4 }; 32]).into_string();
+        request.offer.usdt_amount = "5".into();
+        request.offer.payment_walletconnect = buy;
+        let order = service.fund_offer(actor, "direct", request).await.unwrap();
+        if buy {
+            let fee = &order["terms"]["fee_policy"];
+            assert_eq!(fee["fee_units"], "150000");
+            assert_eq!(fee["connection_fee_units"], "0");
+            assert_eq!(fee["route_cost_units"], "26000");
+            assert_eq!(fee["gross_units"], "5176000");
+            assert_eq!(order["terms"]["vault_contract"], "escrow.near");
+        }
+        selected = Some(deposit(&service, &order).await);
+    }
+    service.vault_tick().await.unwrap();
+    let db = service.pool.get().await.unwrap();
+    let payouts = crate::otc::repo::temp_wallets::due_ever_payouts(&db)
+        .await
+        .unwrap();
+    let terms = &payouts[0].body["vault_terms"];
+    assert_eq!(terms["budget"], "5025000");
+    assert_eq!(terms["mirror"]["output"], "5025000");
+    drop(db);
     super::cleanup(service, task).await;
 }
