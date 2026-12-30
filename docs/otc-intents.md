@@ -9,10 +9,11 @@ liquidity.
 
 ## Build and verify
 
-Run from the repository root on a trusted device with Rust, Node and jq.
+Run from the repository root on a trusted device with Rust, Node, pnpm and jq.
 The build produces two Wasm files.
 
 ```sh
+pnpm --dir pay3flow-svelte-frontend install --frozen-lockfile
 rustup target add wasm32-unknown-unknown
 scripts/build-otc-intents.sh
 sha256sum contracts/otc-intents/target/otc-{direct,swap}.wasm
@@ -28,32 +29,39 @@ For a local chain test, install the frontend dependencies and put
 [`near-sandbox`](https://github.com/near/near-sandbox-rs) 2.15.3 on PATH
 or set `NEAR_SANDBOX_BIN_PATH` to the executable. Fetch the nearcore test
 token from the same release and the [NEAR Intents contract v0.4.2](https://github.com/near/intents/releases/tag/defuse%2Fv0.4.2).
-The test checks both SHA-256 digests before deployment.
+The test checks SHA-256 digests of the token, Defuse and wNEAR binaries before deployment.
 
 ```sh
-pnpm --dir pay3flow-svelte-frontend install --frozen-lockfile
 ft=$(mktemp)
+wnear=$(mktemp)
 defuse=$(mktemp)
 gh api 'repos/near/nearcore/contents/runtime/near-test-contracts/res/fungible_token.wasm?ref=2.15.3' \
   --jq .content | base64 -d > "$ft"
 gh api -H 'Accept: application/octet-stream' repos/near/intents/releases/assets/356892441 > "$defuse"
-node experiments/otc-intents-sandbox.mjs "$ft" "$defuse"
-rm "$ft" "$defuse"
+gh api 'repos/near/intents/contents/releases/wnear.wasm?ref=defuse%2Fv0.4.2' --jq .content | base64 -d > "$wnear"
+node experiments/otc-intents-sandbox.mjs "$ft" "$defuse" "$wnear"
+rm "$ft" "$defuse" "$wnear"
 ```
 
 The test starts an isolated loopback node with disposable keys. It removes
 deployment keys and attempts unauthorized calls. It deposits test tokens
-in Intents and calls `ft_withdraw` with the order UUID. It verifies the
+in Intents and calls `ft_withdraw` with the order commitment. It verifies the
 Intents balance after short and duplicate transfers and refunds an unmatched
 order to the original payer. It disables `ft_transfer` on the
 test token to verify rollback, restores the token and checks the payout,
 fee and costs after retry. For the Solana route it verifies the signed
 quote and pays the solver deposit address on the local chain. Once the
 recorded quote expires it checks rejection instead. To exercise a new
-reservation, pass a fresh signed response to the same request as a third
+reservation, pass a fresh signed response to the same request as a fourth
 file argument. The simulated host above always replays the recorded success
 path. The sandbox simulates the solver initiating the withdrawal, the EVER
-receipt and external delivery. It sends no mainnet transactions.
+receipt and external delivery. For signed, unexpired refill quotes it also
+credits wrapped NEAR to the escrow in Defuse, tests withdrawal and unwrapping
+and checks that each account gains spendable NEAR. The sandbox uses 600 bps
+to exercise the reserve cap and profit on two small trades. It sends no
+mainnet transactions. The recorded refill quotes can be replaced in
+`experiments/fixtures/signed-{gas,swap-gas}.json` using the same request
+with a fresh deadline. Always use separate, unfunded quotes.
 
 Use a throwaway PostgreSQL database for the worker tests.
 
@@ -70,6 +78,10 @@ budget NEAR for code, storage growth and execution. Keep full-access keys,
 fee and cost account keys off the server. Replace all example accounts.
 `execution` is a fixed charge in millionths of a stablecoin for storage and
 execution. Estimate it before deployment. The example charges 0.001.
+Fund both accounts at deployment so that **after** code and initial storage
+their liquid balances exceed the target. Confirm this with `fuel_status`
+on the direct contract and `liquid` on the swap contract. The thresholds
+are in yoctoNEAR. Set the price limit in millionths of USDT or USDC per NEAR.
 
 ```sh
 export OTC_INTENTS_VAULT=direct.example.near
@@ -77,6 +89,10 @@ export OTC_INTENTS_SWAP_VAULT=swap.example.near
 export OTC_FEE_RECIPIENTS='["near=fees.example.near"]'
 costs=costs.example.near
 execution=1000
+fee_bps=300
+minimum=3000000000000000000000000
+target=4000000000000000000000000
+max_price=3000000
 fee=$(printf '%s' "$OTC_FEE_RECIPIENTS" | jq -er '.[] | select(startswith("near=")) | ltrimstr("near=")')
 for mode in swap direct; do
   vault=$OTC_INTENTS_SWAP_VAULT
@@ -85,7 +101,9 @@ for mode in swap direct; do
     vault=$OTC_INTENTS_VAULT
     init=$(jq -nc --arg swap "$OTC_INTENTS_SWAP_VAULT" --arg fee "$fee" \
       --arg costs "$costs" --arg execution "$execution" \
-      '{swap:$swap,fee_recipient:$fee,costs_recipient:$costs,execution:$execution}')
+      --argjson bps "$fee_bps" --arg lo "$minimum" --arg hi "$target" --arg price "$max_price" \
+      '{swap:$swap,fee_recipient:$fee,costs_recipient:$costs,execution:$execution,fee_bps:$bps,
+        fuel:{minimum:$lo,target:$hi,max_price:$price}}')
   fi
   near contract deploy "$vault" use-file "contracts/otc-intents/target/otc-$mode.wasm" \
     with-init-call new json-args "$init" prepaid-gas '50 Tgas' attached-deposit '0 NEAR' \
@@ -94,12 +112,13 @@ for mode in swap direct; do
 done
 ```
 
-Check the deployed code hashes and version 4 configuration, including the
+Check the deployed code hashes and version 5 configuration, including the
 paired account IDs and both recipients. Register the direct escrow with
-both tokens. Check their current storage minimums first.
+both stablecoins and wrapped NEAR. Verify that `intents.near` is registered
+with each token. Check their current storage minimums first.
 
 ```sh
-for token in usdt.tether-token.near 17208628f84f5d6ad33f0da3bbbeb27ffcb398eac501a31bd6ad2011e36133a1; do
+for token in wrap.near usdt.tether-token.near 17208628f84f5d6ad33f0da3bbbeb27ffcb398eac501a31bd6ad2011e36133a1; do
   near contract call-function as-transaction "$token" storage_deposit \
     json-args "$(jq -nc --arg id "$OTC_INTENTS_VAULT" '{account_id:$id,registration_only:true}')" \
     prepaid-gas '30 Tgas' attached-deposit '0.01 NEAR' sign-as "$OTC_INTENTS_VAULT" \
@@ -163,18 +182,25 @@ require a new deployment. Drain open orders first.
 
 ## Funding and settlement
 
-1. OTC registers the order ID, deposit address, optional target, network,
-   symbol, amounts, payer and payout address or browser key before returning
-   funding instructions. A buyer prepays the maximum quoted outbound cost
+1. OTC saves the terms privately. Creating or abandoning an unpaid order
+   and entering a QR destination require no NEAR transaction. A buyer's
+   deposit quote commits to the terms before instructions are returned. A buyer prepays the maximum quoted outbound cost
    for enabled seller networks or the route to a known seller. A seller
    deposits EVER plus its forwarding reserve.
 2. 1Click routes the buyer's deposit to native NEAR USDT or USDC using
-   `EXACT_OUTPUT` and `customRecipientMsg` equal to the order UUID.
+   `EXACT_OUTPUT` and `customRecipientMsg` of the form
+   `v5:SYMBOL:locked:hash`. The hash is base58 SHA-256 of a compact UTF-8
+   JSON array of order UUID, explicit target or null, network, net units,
+   EVER units, routing budget, payer, payee and browser public key or null.
+   Amounts are decimal strings. The locked total includes service and
+   execution fees.
    The [direct contract](../contracts/otc-intents/src/escrow.rs) accepts a
    single exact `ft_on_transfer` from the pinned token with sender
    `intents.near`. Before publishing, OTC also checks the origin transfer,
    1Click status and final on-chain credit. A provider status alone cannot
-   create a credit.
+   create a credit. OTC registers each funded order after finality. The
+   escrow checks the buyer's preimage and any QR signature at registration.
+   For a seller OTC verifies the temporary wallet deposit on Everscale.
 3. The direct contract locks a compatible pair against this credit. It
    checks the registrations, quantities, explicit targets, destinations and
    uniqueness of the seller deposit. Either order may have been created first.
@@ -191,20 +217,74 @@ require a new deployment. Drain open orders first.
    If no route fits within 30 minutes before EVER release, the worker can
    cancel the unfilled match and refund both sides.
 5. After direct delivery or confirmed 1Click delivery to the seller, the
-   contract pays the fee account once. OTC checks the external destination
+   contract records the fee once, replenishes the reserve up to its cap
+   and pays any excess directly to the fixed fee recipient. OTC checks the external destination
    transaction hash, assets, recipient, input and output. The remaining
    execution charge and unused routing reserve go to the fixed costs account.
    Both transfers use the deposited stablecoin. OTC records collection after
    the final callback.
 
-The fee is `ceil(net × 3 / 100)` in six-decimal units, independent of the
-wallet connector. For 5 USDT net the fee is 0.15 USDT. The inbound quote,
+The fee is `ceil(net × fee_bps / 10000)` in six-decimal units, independent of the
+wallet connector. At 300 bps, for 5 USDT net the fee is 0.15 USDT. The inbound quote,
 outbound reserve and execution charge are separate from the fee. A resting
 buyer's delivery budget can exceed the eventual cost. Inspect the full gross
 before signing. The contract cannot debit the buyer for a later shortfall.
-Monitor both contract balances. Gas and storage consume NEAR, while cost
-recovery is in stablecoins. There is no server gas wallet or automatic
-conversion of cost receipts to NEAR. Deployment capacity is finite.
+## Automatic NEAR refills
+
+`fee_bps` accepts 1 through 10,000. The minimum must be 1 to 1,000 NEAR,
+the target at least 0.1 NEAR higher and at most 1,001 NEAR. The maximum
+price is a positive integer up to 1,000,000,000. Treat the example
+settings as a sizing exercise. They are immutable after deployment.
+
+- The [escrow](../contracts/otc-intents/src/fuel.rs) keeps independent USDT
+  and USDC reserves. Each is capped at the maximum price of two refills
+  from minimum to target. With the example settings this is 6 tokens per
+  asset. Only earned service fees enter these reserves. Open and cancelled
+  orders, cost receipts and unused delivery budgets contribute zero.
+  Further profit is paid automatically in the deposited token. A failed
+  profit transfer retries the same split.
+- The [worker](../otc/src/otc/vault/fuel.rs) reads account balance less
+  storage stake from two finalized RPCs, even with no pending trades.
+  Below minimum it prioritizes the lower balance and buys whole 0.1 NEAR
+  lots toward the target, limited by the reserve at the configured maximum
+  price. It tries USDT first, then USDC. New instructions pause below half
+  the minimum on either account. Existing settlements and refills continue.
+- The swap contract checks the signed 1Click exact-output route and
+  permanently consumes its deposit address. For a refill both the wrapped
+  NEAR delivery and any zero-fee refund must go to the escrow in Intents.
+  The contract that needs NEAR checks its own threshold. The direct
+  contract pays from one reserve, withdraws wNEAR from Defuse, unwraps it
+  and, for a swap-account refill, forwards exactly that native amount to
+  the paired account. No server wallet, proprietary liquidity or routine
+  manual top-up is used.
+- Only one refill can run. A restart resumes the on-chain phase. Before
+  payment a stale route can be discarded. After payment there is no
+  second debit. The worker waits for the Intents balance, and the callback
+  verifies the actual amount withdrawn. A reported `REFUNDED` swap only
+  restores the reserve after the exact stablecoin input has been withdrawn
+  back from Intents. Failed operations back off for five minutes. A stalled
+  solver or incomplete refund keeps that job pending. Inspect `fuel_status`
+  and `otc.intents.refill_pending` before attributing any external transfer.
+
+### Sizing and limits
+
+On 2026-12-30 two unfunded signed quotes priced 0.1 wNEAR at 0.246995
+and 0.246795 USDT. Two 5 USDT trades at 3% earn 0.30 USDT, enough for one
+lot under the example price ceiling. On near-sandbox 2.15.3 a direct
+settlement including failed-call probes consumed about 0.01684 liquid NEAR.
+After pending gas refunds, the 0.1 NEAR refills raised the direct and swap
+balances by about 0.09522 and 0.09891 NEAR respectively. The latter figure
+excludes costs paid by the direct contract. These are local measurements,
+not mainnet fee guarantees. See NEAR's [gas](https://docs.near.org/protocol/transactions/gas)
+and [storage](https://docs.near.org/protocol/storage/storage-staking) rules.
+
+Budget the minimum for peak pending work during quote, finality and solver
+delays, including storage growth, cancellations and failed receipts.
+Check that projected earned fees cover this usage and the refill transactions
+at the configured price ceiling. Insufficient trades, a price above the
+ceiling, a prolonged provider failure or a leaked command key can exhaust
+a finite gas endowment. The system cannot fund itself without enough
+earned fees. It cannot use customer principal to cover a deficit.
 
 ## QR and refunds
 

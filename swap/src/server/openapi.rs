@@ -412,9 +412,9 @@ fn components() -> Value {
                 },
                 "p2p_fee": {
                     "type": "object",
-                    "description": "Vault orders charge 3% of net in the deposited token for all connectors. Route costs are separate. The optional WalletConnect supplement applies only to legacy routes. Accepted amounts are frozen.",
+                    "description": "The vault deployment sets the rate for all connectors (example 3% of net in the deposited token). The rate is null if the vault cannot accept deposits. Route costs are separate. The optional WalletConnect supplement applies only to legacy routes. Accepted amounts are frozen.",
                     "properties": {
-                        "rate": { "type": "string", "example": "0.03" },
+                        "rate": { "type": "string", "nullable": true, "example": "0.03" },
                         "payer": { "type": "string", "example": "stablecoin_sender" },
                         "currency": { "type": "string", "example": "USDT" },
                         "connection_fee_units": { "type": "string", "description": "WalletConnect payer supplement in six-decimal USDT; \"0\" disables it." },
@@ -1421,7 +1421,7 @@ const OPERATIONS: &[Operation] = &[
         "/api/otc/offers/funding",
         "post",
         "Prepare a background order",
-        "Return one 1Click deposit address for the NEAR Intents escrow or one temporary EverWallet. Send the exact gross amount including the 3% stablecoin fee and separate quoted infrastructure costs, or the EVER amount plus reserve. target_id selects a mirror. Final deposits match or enter the book. Loss of a selected target triggers a refund. terms.vault_contract identifies the NEP-141 escrow. Buyers must supply the sending wallet in offer.usdt_address before obtaining a QR. 1Click returns incomplete stablecoin deposits there subject to network fees and minimums. An independent bid reserves the highest quoted delivery cost. The swap contract checks signed 1Click routes before OTC delivers EVER. OTC checks final EVER and external delivery receipts. Register destination_key when the payout address will be supplied later. The contract pays the fixed seller and transfers the fee after confirmed delivery.",
+        "Return one 1Click deposit address for the NEAR Intents escrow or one temporary EverWallet. Send the exact gross amount including the fee at terms.fee_policy.rate and separate quoted infrastructure costs, or the EVER amount plus reserve. target_id selects a mirror. Final deposits match or enter the book. Loss of a selected target triggers a refund. terms.vault_contract identifies the NEP-141 escrow. Buyers must supply the sending wallet in offer.usdt_address before obtaining a QR. 1Click returns incomplete stablecoin deposits there subject to network fees and minimums. An independent bid reserves the highest quoted delivery cost. The swap contract checks signed 1Click routes before OTC delivers EVER. OTC checks final EVER and external delivery receipts. Register destination_key when the payout address will be supplied later. Unpaid orders require no NEAR transaction. New instructions pause at the emergency gas threshold. After seller delivery the escrow reserves earned fees for automatic Intents refills of both contracts and pays the excess to Pay3Flow.",
         "OTC",
         true,
         true,

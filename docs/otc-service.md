@@ -12,7 +12,7 @@ The separate desk and Safe workflows are described below.
 
 Follow the [contract build, deployment and migration guide](otc-intents.md).
 The supported stablecoin networks are Ethereum, Solana and NEAR. Keep the
-EVER and NEAR workers running. Monitor both contract balances for storage and gas. Deployment
+EVER and NEAR workers running. [Automatic refills](otc-intents.md#automatic-near-refills) use earned service fees. Deployment
 devices can remain offline throughout settlement and refunds.
 
 The terminal reads `background_offers`, `funding_available` and
@@ -132,7 +132,7 @@ and [Tonkeeper](https://cdn.prod.website-files.com/614c99cf4f23700c8aa3752a/6789
    including the deployment's `min_usdt` (default 30) and live route limits.
 2. Review the returned `attempt.instructions.leg` and wallet call. A sale
    requires one ordinary non-bouncing EVER transfer including the forwarding
-   reserve. A purchase requires the seller's net plus 3% and the separate
+   reserve. A purchase requires the seller's net plus the deployment fee (example 3%) and separate
    infrastructure costs. The vault charges the same rate on every connector.
    Send `transfer_amount` in atomic units once. Each request reserves a fresh
    address. Repeating the key and request returns the saved instructions.
@@ -533,10 +533,9 @@ payouts. Same-network deals use the exact booked token.
 
 Each P2P deal accrues a service fee exactly once from the net stablecoin
 leg (`otc_p2p_fees`; startup also applies `core/migrations/otc_p2p_fees.sql`).
-For [vault orders](otc-intents.md), the stablecoin payer pays 3% of the net
+For [vault orders](otc-intents.md), the stablecoin payer pays the configured fraction of net (example 3%)
 rounded up to six decimals in the input asset. WalletConnect adds nothing.
-The contract transfers the fee to the configured NEAR account in the same
-NEP-141 token. The execution charge and any unused routing budget go to the
+The contract reserves earned fees for gas on both contracts and transfers the excess to the configured NEAR account in the same NEP-141 token. Unpaid instructions consume no on-chain gas. Below the emergency threshold new instructions pause while the workers continue settlement and refills. The execution charge and any unused routing budget go to the
 separate costs account fixed at deployment.
 
 ### Legacy fee collection
