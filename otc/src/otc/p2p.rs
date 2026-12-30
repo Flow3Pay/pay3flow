@@ -257,6 +257,20 @@ impl Service {
                 "create a funded mirror for this offer".into(),
             ));
         }
+        self.create_legacy_trade(tx, actor, offer_id, key, destination)
+            .await
+    }
+
+    // Kept separate from admission so the recovery tests can seed a historic
+    // trade without allowing the drain worker to accept new orders.
+    pub(super) async fn create_legacy_trade(
+        &self,
+        tx: deadpool_postgres::Transaction<'_>,
+        actor: &str,
+        offer_id: Uuid,
+        key: &str,
+        destination: AcceptOfferRequest,
+    ) -> Result<Value> {
         let offer = repo::p2p::lock_public_offer(&tx, &offer_id)
             .await?
             .ok_or(Error::NotFound)?;

@@ -3202,8 +3202,21 @@ async fn solana_usdt_to_ton_checks_delivery_before_accept_and_retries_before_sig
         payment_source_asset_id: Some(SOL.into()),
         ..acceptance()
     };
+    // A drain host can only resume an old order. Recreate the historic
+    // database state through the pre-migration booking code below.
+    assert!(matches!(
+        service.accept_offer(&taker, id, "accept", source()).await,
+        Err(super::Error::Conflict(_))
+    ));
+    let mut db = service.pool.get().await.unwrap();
     let error = service
-        .accept_offer(&taker, id, "accept", source())
+        .create_legacy_trade(
+            db.transaction().await.unwrap(),
+            &taker,
+            id,
+            "accept",
+            source(),
+        )
         .await
         .unwrap_err();
     assert!(
@@ -3215,7 +3228,13 @@ async fn solana_usdt_to_ton_checks_delivery_before_accept_and_retries_before_sig
 
     available.store(true, Ordering::SeqCst);
     let deal = service
-        .accept_offer(&taker, id, "accept", source())
+        .create_legacy_trade(
+            db.transaction().await.unwrap(),
+            &taker,
+            id,
+            "accept",
+            source(),
+        )
         .await
         .unwrap();
     let trade = deal_id(&deal).await;
@@ -3418,50 +3437,17 @@ async fn solana_usdt_to_ton_checks_delivery_before_accept_and_retries_before_sig
     assert_eq!(trade_state(&service, trade).await, "completed");
     assert!(quotes.try_recv().is_err());
 
-    // A mirror pays the exact same quote up front, before either public row
-    // can be taken. The matching worker must not ask the seller to accept.
-    let cfg = Arc::make_mut(&mut service.cfg);
-    cfg.p2p_chain_rpcs
-        .insert("ton".into(), cfg.p2p_chain_rpcs["solana"].clone());
-    cfg.fee_recipients
-        .insert("solana".into(), bs58::encode([4; 32]).into_string());
+    // TON is only served during recovery. Neither drain mode nor a new
+    // Intents installation may accept a fresh TON deposit.
     let mut ask = funding_request(false, None);
     ask.offer.stablecoin_network = "ton".into();
     ask.offer.stablecoin_asset_id = Some(TON.into());
     ask.offer.usdt_address = PAYEE.into();
-    ask.offer.usdt_amount = "1".into();
-    let sale = service.fund_offer(&owner, "fund-sale", ask).await.unwrap();
-    let selected = deposit(&service, &sale).await;
-    let mut bid = funding_request(true, Some(selected));
-    bid.offer.stablecoin_network = "solana".into();
-    bid.offer.stablecoin_asset_id = Some(SOL.into());
-    bid.offer.usdt_address = bs58::encode([3; 32]).into_string();
-    bid.offer.usdt_amount = "1".into();
-    let mirror = service
-        .fund_offer(&taker, "fund-mirror", bid)
-        .await
-        .unwrap();
-    let dry = quotes.try_recv().unwrap();
-    assert_eq!(dry["swapType"], "EXACT_OUTPUT");
-    assert_eq!(dry["recipient"], PAYEE);
-    assert_eq!(dry["amount"], "1000000");
-    assert_eq!(
-        dry["refundTo"],
-        mirror["attempt"]["instructions"]["leg"]["recipient"]
-    );
-    assert_eq!(
-        mirror["attempt"]["instructions"]["call"]["amount"],
-        "1146123"
-    );
-    deposit(&service, &mirror).await;
-    let payouts = wallets::due_ever_payouts(&client).await.unwrap();
-    assert_eq!(payouts.len(), 1);
-    let matched = &payouts[0].body;
-    assert_eq!(matched["fee_policy"]["net_units"], "1000000");
-    assert_eq!(matched["fee_policy"]["route_cost_units"], "116123");
-    assert_eq!(matched["temp_wallet"]["asset_id"], SOL);
-    assert_eq!(matched["stablecoin_asset_id"], TON);
-    assert_eq!(matched["usdt_payee"], PAYEE);
+    assert!(matches!(
+        service.fund_offer(&owner, "fund-sale", ask).await,
+        Err(super::Error::Disabled)
+    ));
+    drop(db);
     drop(client);
     rpc.abort();
     cleanup(service, task).await;
@@ -3475,8 +3461,7 @@ async fn ever_forwarding_recovers_without_paying_twice_or_releasing_usd_early() 
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     let (mut service, task, owner, taker) = p2p_fixture().await;
-    Arc::make_mut(&mut service.cfg).temp_wallets = true;
-    Arc::make_mut(&mut service.cfg).temp_gas_reserve = "0.000000000000000001".into();
+    vault::enable(&mut service);
     let sale = service
         .fund_offer(&owner, "ask", funding_request(false, None))
         .await
@@ -3531,7 +3516,8 @@ async fn ever_forwarding_recovers_without_paying_twice_or_releasing_usd_early() 
         vec![format!("{base}/a"), format!("{base}/b")];
     let advance =
         "UPDATE otc_temp_settlements SET updated_at=now()-interval '3 minutes' WHERE trade_id=$1";
-    service.temp_settlement_tick().await.unwrap();
+    service.vault_tick().await.unwrap();
+    service.ever_settlement_tick().await.unwrap();
     assert_eq!(
         workers::stalled_settlements(&client).await.unwrap(),
         vec![(trade, "ever_underfunded".into())]
@@ -3548,7 +3534,7 @@ async fn ever_forwarding_recovers_without_paying_twice_or_releasing_usd_early() 
     assert!(wallets::due_ever_payouts(&client).await.unwrap().is_empty());
     stage.store(1, Ordering::SeqCst);
     client.execute(advance, &[&trade]).await.unwrap();
-    service.temp_settlement_tick().await.unwrap();
+    service.ever_settlement_tick().await.unwrap();
     assert_eq!(
         service.p2p_deal(&owner, trade).await.unwrap()["deal"]["settlement_phase"],
         "ever_submitted"
@@ -3556,7 +3542,7 @@ async fn ever_forwarding_recovers_without_paying_twice_or_releasing_usd_early() 
     let original = messages.try_recv().unwrap();
     assert_eq!(original, messages.try_recv().unwrap());
     client.execute(advance, &[&trade]).await.unwrap();
-    service.temp_settlement_tick().await.unwrap();
+    service.ever_settlement_tick().await.unwrap();
     for _ in 0..2 {
         let retry = messages.try_recv().unwrap();
         assert_eq!(retry["body"], original["body"]);
@@ -3566,7 +3552,7 @@ async fn ever_forwarding_recovers_without_paying_twice_or_releasing_usd_early() 
     let previous: String = client.query_one(expire, &[&trade]).await.unwrap().get(0);
     // Expired on an undeployed, funded wallet. The replacement is stored
     // before failover and a stale worker cannot overwrite it.
-    service.temp_settlement_tick().await.unwrap();
+    service.ever_settlement_tick().await.unwrap();
     let fresh = messages.try_recv().unwrap();
     assert_ne!(fresh["id"], original["id"]);
     assert_eq!(messages.try_recv().unwrap(), fresh);
@@ -3587,10 +3573,15 @@ async fn ever_forwarding_recovers_without_paying_twice_or_releasing_usd_early() 
         stage.store(phase, Ordering::SeqCst);
         client.execute(advance, &[&trade]).await.unwrap();
         assert!(wallets::due_settlements(&client).await.unwrap().is_empty());
-        service.temp_settlement_tick().await.unwrap();
+        service.ever_settlement_tick().await.unwrap();
         assert!(messages.try_recv().is_err());
     }
-    assert_eq!(wallets::due_settlements(&client).await.unwrap().len(), 1);
+    assert!(wallets::due_settlements(&client).await.unwrap().is_empty());
+    for expected in ["delivery_pending", "completed", "completed"] {
+        service.vault_tick().await.unwrap();
+        assert_eq!(trade_state(&service, trade).await, expected);
+        assert!(messages.try_recv().is_err());
+    }
     drop(client);
     rpc.abort();
     cleanup(service, task).await;
