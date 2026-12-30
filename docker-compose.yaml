@@ -38,7 +38,7 @@ x-backend: &backend
     P2P_SEARCH_TIMEOUT_MS: "4000"
     P2P_SEARCH_CACHE_TTL_MS: "5000"
 
-# Do not pass the bot or treasury credentials from .env to unrelated roles.
+# No application role may inherit the observer or treasury keys from .env.
 x-no-bot: &no-bot
   TG_BOT_TOKEN: ""
   TG_CHAT_ID: ""
@@ -48,6 +48,11 @@ x-no-treasury: &no-treasury
   OTC_OBSERVER_FUNCTION_KEY: ""
   OTC_LEGACY_DRAIN: "0"
   OTC_TREASURY_KEY_ETHEREUM: ""
+  OTC_TREASURY_KEY_POLYGON_POS: ""
+  OTC_TREASURY_KEY_AVALANCHE_C: ""
+  OTC_TREASURY_KEY_TRON: ""
+  OTC_TREASURY_KEY_APTOS: ""
+  OTC_TREASURY_KEY_EVERSCALE: ""
   OTC_TREASURY_KEY_SOLANA: ""
   OTC_TREASURY_KEY_NEAR: ""
   OTC_TREASURY_KEY_TON: ""

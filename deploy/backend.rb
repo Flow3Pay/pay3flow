@@ -31,6 +31,14 @@ module Pay3flow
         container.delete("command")
         container.delete("args")
         container.fetch("env").select! { |entry| needs?(role, entry.fetch("name")) }
+        # A deployment being split may predate the vault settings.
+        if %w[otc users].include?(role)
+          %w[OTC_FEE_RECIPIENTS OTC_INTENTS_VAULT OTC_INTENTS_SPONSOR_URL].each do |key|
+            next if container["env"].any? { |entry| entry["name"] == key }
+            ref = { "name" => "pay3flow-secrets", "key" => key, "optional" => true }
+            container["env"] << { "name" => key, "valueFrom" => { "secretKeyRef" => ref } }
+          end
+        end
         unless role == "swap"
           # SWAP owns the schema. Never run workers against a brand-new database.
           (pod["initContainers"] ||= []) << {
@@ -58,7 +66,7 @@ module Pay3flow
     def needs?(role, key)
       case key
       when /^OTC_TREASURY_KEY_/, "OTC_OBSERVER_FUNCTION_KEY", "OTC_LEGACY_DRAIN" then false
-      when /^OTC_INTENTS_/ then %w[otc users].include?(role)
+      when /^OTC_INTENTS_/, "OTC_FEE_RECIPIENTS" then %w[otc users].include?(role)
       when /^TG_/ then role == "users"
       when "NEAR_INTENTS_JWT" then role != "users"
       when "ADMIN_TOKEN", "REDIS_URL", "BESTCHANGE_API_KEY", "SYMBIOSIS_PARTNER_ID",

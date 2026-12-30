@@ -113,7 +113,8 @@ def check_deployments(objects):
         assert ("TG_BOT_TOKEN" in env) == (role == "users")
         assert not any(name.startswith("OTC_TREASURY_KEY_") for name in env)
         assert "OTC_OBSERVER_FUNCTION_KEY" not in env
-        for key in ("OTC_INTENTS_VAULT", "OTC_INTENTS_SPONSOR_URL"):
+        assert "OTC_LEGACY_DRAIN" not in env
+        for key in ("OTC_INTENTS_VAULT", "OTC_INTENTS_SPONSOR_URL", "OTC_FEE_RECIPIENTS"):
             assert (key in env) == (role in ("users", "otc"))
     assert len(images) == len(ROLES) and len(databases) == 1
 
@@ -158,6 +159,10 @@ def deployments(paths):
         for path, _, _ in paths:
             assert any(path == prefix or path.startswith(prefix + "/") for prefix in prefixes), path
     original = yaml.safe_load(Path("deploy/backend.yaml.in").read_text())
+    old = original["spec"]["template"]["spec"]["containers"][0]
+    old["env"] = [item for item in old["env"] if not item["name"].startswith("OTC_INTENTS_")]
+    old["env"].extend({"name": name, "value": "legacy"} for name in
+                      ("OTC_TREASURY_KEY_SOLANA", "OTC_OBSERVER_FUNCTION_KEY", "OTC_LEGACY_DRAIN"))
     original["status"] = {"readyReplicas": 1}
     migrated = resources(subprocess.check_output(
         ["ruby", "deploy/render.rb", "--split-backend", "localhost/pay3flow/backend:test"],
