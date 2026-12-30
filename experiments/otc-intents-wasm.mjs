@@ -10,6 +10,7 @@ const vault = 'vault.near'
 const observer = 'observer.near'
 const fee_recipient = 'fee.near'
 let storage = new Map()
+let blockTime = 100n
 
 function call(method, args, caller = observer, success = true) {
   const store = new Map(storage)
@@ -32,6 +33,7 @@ function call(method, args, caller = observer, success = true) {
     })
   }
   const env = {
+    block_timestamp: () => blockTime * 1_000_000_000n,
     input: r => reg.set(r, Buffer.from(JSON.stringify(args))),
     attached_deposit: p => write(p, Buffer.alloc(16)),
     current_account_id: r => reg.set(r, Buffer.from(vault)),
@@ -90,8 +92,11 @@ for (const [key, order] of [
   call('open', { id: key, terms: order })
   call('credit', { id: key, payer: order.payer, payee: order.payee, received: order.gross })
   assert.equal(call('order', { id: key }).phase, 'Funded')
+  assert.equal(call('order', { id: key }).opened_at, 100)
 }
+blockTime = 200n
 call('pair', { id, seller })
+for (const key of [id, seller]) assert.equal(call('order', { id: key }).matched_at, 200)
 const dispatch = (receiver = 'quote.near') => call('dispatch', { id, refund: false, receiver })
 checkTransfer(dispatch(), 'quote.near', terms.net)
 assert.throws(() => call('resolved', { id }), WebAssembly.RuntimeError)

@@ -50,9 +50,9 @@ use crate::{db::DbPool, route_engine::NearIntentsProvider};
 use error::Result;
 use std::sync::Arc;
 
-/// Durable OTC application service. It never stores customer or desk login
-/// signing keys; platform temp wallets are a separate, not-yet-enabled custody
-/// boundary documented in `docs/OTC_TEMP_MULTICHAIN_WALLETS.md`.
+/// Durable OTC application service. New funded orders retain local EVER
+/// keys only. Stablecoin custody and observer trust are described in
+/// `docs/otc-intents.md`.
 #[derive(Clone)]
 pub struct Service {
     pub(crate) wallets: pay3flow_wallets::Service,

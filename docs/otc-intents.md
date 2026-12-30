@@ -26,12 +26,14 @@ seller on its own network.
    must send exactly `leg.transfer_amount` before expiry.
 2. The observer checks the chain transfer and the successful 1Click credit,
    including the source hash, deposit address, ledger token, recipient and
-   amount. It checks EVER through independent Everscale readers. Only funded
+   amount. It checks EVER through independent Everscale readers and rejects
+   deposits from before the contract opened the order. Only funded
    orders with both payout addresses can match. The contract locks each side
    to one mirror with the same quantities. PostgreSQL records the match and
    waits for that lock before allowing the EVER worker to sign.
 3. After final EVER delivery to the buyer, the observer checks the outgoing
-   message and receiving credit again. It requests a withdrawal to the seller
+   message and receiving credit again. The payment must be at least as recent
+   as the on-chain match. It requests a withdrawal to the seller
    with the reserved budget and checks that the minimum output covers the net.
    The contract calls [NEP-245 `mt_transfer`](https://github.com/near/intents/blob/main/contracts/defuse/src/contract/tokens/nep245/core.rs)
    on `intents.near` to fund that route. 1Click executes any conversion and
@@ -72,6 +74,7 @@ privileges. Set `OTC_TEST_DATABASE_URL` and run
 cargo test -p pay3flow-otc --lib background_ -- --include-ignored --test-threads=1
 cargo test -p pay3flow-otc --lib qr_ -- --include-ignored --test-threads=1
 cargo test -p pay3flow-otc --lib vault::
+cargo test -p pay3flow-otc --lib solana_bid_pays -- --ignored
 ```
 
 ## Deployment and trust boundaries

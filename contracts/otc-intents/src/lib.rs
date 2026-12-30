@@ -76,6 +76,9 @@ enum Phase {
 pub struct Order {
     terms: Terms,
     phase: Phase,
+    // Unix seconds, matching the resolution of Everscale transactions.
+    opened_at: u64,
+    matched_at: Option<u64>,
     mirror: Option<String>,
     withdrawal: Option<AccountId>,
 }
@@ -187,6 +190,8 @@ impl Vault {
             Order {
                 terms,
                 phase: Phase::Open,
+                opened_at: env::block_timestamp() / 1_000_000_000,
+                matched_at: None,
                 mirror: None,
                 withdrawal: None,
             },
@@ -205,10 +210,10 @@ impl Vault {
         self.authorize();
         require!(id != seller);
         let mut other = self.orders.get(&seller).unwrap().clone();
-        self.orders
-            .get_mut(&id)
-            .unwrap()
-            .pair(&id, &mut other, &seller);
+        let bid = self.orders.get_mut(&id).unwrap();
+        bid.pair(&id, &mut other, &seller);
+        bid.matched_at = Some(env::block_timestamp() / 1_000_000_000);
+        other.matched_at = bid.matched_at;
         self.orders.insert(seller, other);
     }
 
@@ -313,6 +318,8 @@ mod tests {
                 target: None,
             },
             phase: Phase::Open,
+            opened_at: 1,
+            matched_at: None,
             mirror: None,
             withdrawal: None,
         }

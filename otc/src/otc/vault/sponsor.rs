@@ -205,7 +205,7 @@ async fn handle(
             let order = s.order(&id).await?;
             let terms = &order["terms"];
             if order["phase"] == "Open" {
-                s.credit(&id, terms, &payer, &payee, &reference).await?;
+                s.credit(&id, &order, &payer, &payee, &reference).await?;
             } else if terms["payer"] != payer || terms["payee"] != payee {
                 return Err(invalid("credit changed"));
             }
@@ -361,11 +361,12 @@ impl Sponsor {
     async fn credit(
         &self,
         id: &str,
-        t: &Value,
+        order: &Value,
         payer: &str,
         payee: &str,
         reference: &str,
     ) -> Result<()> {
+        let t = &order["terms"];
         let buy = t["buy"] == true;
         let network = field(t, "network")?;
         let chain = if buy { network } else { "everscale" };
@@ -454,6 +455,13 @@ impl Sponsor {
             )?;
             locked
         } else {
+            // The application supplies the EVER wallet. Reject a historical
+            // transfer even if the address and amount happen to match.
+            if evidence.included_at.timestamp()
+                < order["opened_at"].as_i64().ok_or(Error::Unavailable)?
+            {
+                return Err(invalid("EVER deposit predates the order"));
+            }
             units(t, "gross")?
         };
         self.call(
@@ -480,10 +488,12 @@ impl Sponsor {
             }
             if phase == "Matched" {
                 let data=self.service.ever_agree(
-                    "query($id:String!){transactions(filter:{in_msg:{eq:$id}},limit:1){id status aborted compute{success} action{success} out_messages{id src dst value bounced}}}",
+                    "query($id:String!){transactions(filter:{in_msg:{eq:$id}},limit:1){id now status aborted compute{success} action{success} out_messages{id src dst value bounced}}}",
                     json!({"id":reference})).await?;
                 let tx = &data["transactions"][0];
                 if tx["status"] != 3
+                    || tx["now"].as_u64().ok_or(Error::Unavailable)?
+                        < order["matched_at"].as_u64().ok_or(Error::Unavailable)?
                     || tx["aborted"] != false
                     || tx["compute"]["success"] != true
                     || tx["action"]["success"] != true
@@ -660,3 +670,6 @@ mod tests {
         assert!(check(&status).is_err());
     }
 }
+
+#[cfg(test)]
+mod settlement_tests;
