@@ -14,3 +14,6 @@ diagnostics
 **/otc-wallet.json
 deploy/powershell/ssh
 *.privetkey
+
+# Disposable NEAR testnet signing keys
+otc/contracts/near/test/.state/
