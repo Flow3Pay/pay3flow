@@ -8,6 +8,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { promisify } from 'node:util'
+import { verifyDefuse } from '../otc/contracts/near/test/defuse.mjs'
+
+test('reject a substitute for the pinned NEAR Intents Verifier', () => {
+  assert.throws(() => verifyDefuse(Buffer.from('0061736d01000000', 'hex')), /near\/intents defuse/)
+})
 
 test('reject other networks and retry helper funding with the same public key', {timeout: 30000}, async t => {
   const home = mkdtempSync(join(tmpdir(), 'otc-testnet-'))

@@ -3,9 +3,10 @@
 // It funds throwaway wallets on testnet through the NEAR helper and requests
 // a top-up at https://near-faucet.io/ with Playwright. It deploys the upstream
 // Intents Verifier, test USDT and the pinned direct/swap contracts, then checks:
-//   1. native testnet NEAR for test USDT (two payouts, reserve, profit, costs),
-//   2. an unmatched buy order refund,
-//   3. a signed 1Click quote route through the swap contract (when fresh).
+//   1. signed NEAR/USDT orders matched and paid by near/intents,
+//   2. direct escrow payouts, reserve, profit, costs,
+//   3. an unmatched buy order refund,
+//   4. a signed 1Click quote route through the swap contract (when fresh).
 //
 // Run from the repository root:
 //   (cd otc/contracts/near/test && npm install --no-package-lock)
@@ -40,6 +41,7 @@ const FIXTURE_FILE = join(REPO_ROOT, "experiments", "fixtures", "signed-sol.json
 const EMPTY_CODE_HASH = "11111111111111111111111111111111";
 const TGAS = 10n ** 12n;
 const NEAR = 10n ** 24n;
+const WRAP = "wrap.testnet";
 
 // The harness builds the `testnet` wasm variants with the deployer-derived token and
 // Intents account IDs passed through OTC_TESTNET_USDT / OTC_TESTNET_INTENTS,
@@ -299,17 +301,6 @@ async function ensureDeployer(state) {
   return key;
 }
 
-async function fundedAccount(state, id) {
-  if (!state.accounts[id]) {
-    if (await viewAccount(id)) throw new Error(`${id} already exists, use fresh OTC_TESTNET_STATE`);
-    state.accounts[id] = { secret: KeyPair.fromRandom("ed25519").toString() };
-    saveState(state);
-  }
-  const key = KeyPair.fromString(state.accounts[id].secret);
-  await createViaHelper(id, key);
-  return key;
-}
-
 async function ensureWallet(state, deployerKey, accountId, balance) {
   const existing = await viewAccount(accountId);
   if (!state.accounts[accountId]) {
@@ -318,7 +309,9 @@ async function ensureWallet(state, deployerKey, accountId, balance) {
     saveState(state);
   }
   const key = KeyPair.fromString(state.accounts[accountId].secret);
-  if (!existing) {
+  if (!existing && !accountId.endsWith(`.${state.deployer.accountId}`)) {
+    await createViaHelper(accountId, key);
+  } else if (!existing) {
     log(`creating ${accountId} with ${balance} yoctoNEAR`);
     await send(state.deployer.accountId, accountId, [
       action.createAccount(),
@@ -357,20 +350,19 @@ async function ensureContract(state, deployerKey, id, code, initArgs, commandKey
 async function ensureContracts(state, deployerKey, wasm) {
   // The 1.46 MB upstream Wasm alone needs >14 NEAR for storage. Share the
   // cost between the funded Verifier and seller accounts, once per deployment.
-  const sellerKey = await fundedAccount(state, SELLER);
+  const sellerKey = await ensureWallet(state, deployerKey, SELLER, NEAR / 5n);
   if (((await viewAccount(INTENTS))?.code_hash ?? EMPTY_CODE_HASH) === EMPTY_CODE_HASH) {
-    await fundedAccount(state, INTENTS);
+    await ensureWallet(state, deployerKey, INTENTS, 0n);
     const missing = 16n * NEAR - await nearBalance(INTENTS);
     if (missing > 0n) await send(SELLER, INTENTS, [action.transfer(missing)], sellerKey);
   }
   await ensureContract(state, deployerKey, INTENTS, wasm.intents, {
-    config: { wnear_id: "wrap.testnet", fees: { fee: 0, fee_collector: FEES } },
+    config: { wnear_id: WRAP, fees: { fee: 0, fee_collector: FEES } },
   });
   assert.deepEqual(await accessKeys(INTENTS), []);
   await ensureWallet(state, deployerKey, FEES, NEAR / 20n);
   await ensureWallet(state, deployerKey, COSTS, NEAR / 20n);
   await ensureWallet(state, deployerKey, BUYER, NEAR / 5n);
-  await ensureWallet(state, deployerKey, SELLER, NEAR / 5n);
   await ensureContract(state, deployerKey, TOKEN, wasm.token, { owner_id: state.deployer.accountId });
   const metadata = await view(TOKEN, "ft_metadata");
   assert.equal(metadata.symbol, "USDT");
@@ -434,9 +426,9 @@ async function tokenBalance(accountId) {
   return BigInt(await view(TOKEN, "ft_balance_of", { account_id: accountId }));
 }
 
-async function intentsBalance(accountId) {
+async function intentsBalance(accountId, token = TOKEN) {
   return BigInt(
-    await view(INTENTS, "mt_balance_of", { account_id: accountId, token_id: `nep141:${TOKEN}` }),
+    await view(INTENTS, "mt_balance_of", { account_id: accountId, token_id: `nep141:${token}` }),
   );
 }
 
@@ -474,6 +466,79 @@ async function topUpBuyer(state) {
     buyerKey,
   );
   await waitFor(async () => (await intentsBalance(BUYER)) === target, 60000, "buyer Intents balance after deposit");
+}
+
+async function signOrder(account_id, key, intents) {
+  const public_key = key.getPublicKey().toString();
+  if (!await view(INTENTS, "has_public_key", { account_id, public_key })) {
+    await send(account_id, INTENTS, [call("add_public_key", { public_key }, 1n, 30)], key);
+  }
+  const payload = JSON.stringify({
+    signer_id: account_id,
+    verifying_contract: INTENTS,
+    deadline: new Date(Date.now() + 10 * 60_000).toISOString(),
+    nonce: randomBytes(32).toString("base64"),
+    intents,
+  });
+  const signature = baseEncode(key.sign(Buffer.from(payload)).signature);
+  return { standard: "raw_ed25519", payload, public_key, signature: `ed25519:${signature}` };
+}
+
+async function runIntentsDeal(state, deployerKey) {
+  log("--- signed OTC orders on near/intents ---");
+  const relayer = state.deployer.accountId;
+  const sellerKey = KeyPair.fromString(state.accounts[SELLER].secret);
+  const buyerKey = KeyPair.fromString(state.accounts[BUYER].secret);
+  for (const account_id of [INTENTS, SELLER]) {
+    if (!await view(WRAP, "storage_balance_of", { account_id })) {
+      await send(relayer, WRAP, [
+        call("storage_deposit", { account_id, registration_only: true }, NEAR / 100n, 30),
+      ], deployerKey);
+    }
+  }
+  const before = await intentsBalance(SELLER, WRAP);
+  const deposit = await send(SELLER, WRAP, [
+    call("near_deposit", {}, SALE, 30),
+    call("ft_transfer_call", { receiver_id: INTENTS, amount: String(SALE), msg: "" }, 1n, 100),
+  ], sellerKey);
+  assert.equal(await intentsBalance(SELLER, WRAP), before + SALE);
+
+  // Publish signed orders in separate testnet transactions. simulate_intents
+  // validates signatures and reports unmatched deltas without consuming nonces.
+  const publish = async (account, key, signed, matched) => {
+    const hash = await send(account, INTENTS, [call("simulate_intents", { signed }, 0n, 80)], key);
+    const tx = await rpc("tx", { tx_hash: hash, sender_account_id: account, wait_until: "FINAL" });
+    const result = JSON.parse(Buffer.from(tx.status.SuccessValue, "base64"));
+    assert.equal(result.intents_executed.length, signed.length);
+    assert.equal(!result.invariant_violated, matched);
+    return hash;
+  };
+  const order = randomUUID();
+  const diff = (near, usdt) => ({ [`nep141:${WRAP}`]: String(near), [`nep141:${TOKEN}`]: String(usdt) });
+  const ask = await signOrder(SELLER, sellerKey, [
+    { intent: "token_diff", diff: diff(-SALE, NET), memo: order },
+    { intent: "ft_withdraw", token: TOKEN, receiver_id: SELLER, amount: String(NET) },
+  ]);
+  const sale = await publish(SELLER, sellerKey, [ask], false);
+  await topUpBuyer(state);
+  const bid = await signOrder(BUYER, buyerKey, [
+    { intent: "token_diff", diff: diff(SALE, -NET), memo: `mirror:${order}` },
+    { intent: "native_withdraw", receiver_id: BUYER, amount: String(SALE) },
+  ]);
+  const signed = [ask, bid];
+  const mirror = await publish(BUYER, buyerKey, signed, true);
+  const sellerBefore = await tokenBalance(SELLER);
+  const buyerBefore = await nearBalance(BUYER);
+  const funds = await intentsBalance(BUYER);
+  const execute = () => send(relayer, INTENTS, [call("execute_intents", { signed }, 0n, 250)], deployerKey);
+  const execution = await execute();
+  assert.equal(await intentsBalance(SELLER, WRAP), before);
+  assert.equal(await intentsBalance(BUYER), funds - NET);
+  assert.equal(await tokenBalance(SELLER) - sellerBefore, NET);
+  assert.equal(await nearBalance(BUYER) - buyerBefore, SALE);
+  await assert.rejects(execute(), /FunctionCallError/);
+  log(`near/intents exchanged ${SALE} yoctoNEAR for ${NET} micro-USDT and rejected replay`);
+  return { verifier: INTENTS, relayer, deposit, sale, mirror, execution };
 }
 
 function makeBuyerRegistration(orderId, id, payer) {
@@ -559,7 +624,7 @@ async function registerSeller(command, registration, qr, payee) {
   await command("register", payload.id, { registration: payload, payee, signature });
 }
 
-async function runDirectDeal(state) {
+async function runDirectDeal(state, intents) {
   log("--- sell native NEAR for test USDT ---");
   const sellerKey = KeyPair.fromString(state.accounts[SELLER].secret);
   const sellerOrder = randomUUID();
@@ -655,6 +720,7 @@ async function runDirectDeal(state) {
       `costs +${Number(costs) / 1e6}, reserve +${Number(reserveDelta) / 1e6}`,
   );
   log(JSON.stringify({
+    intents,
     escrow: DIRECT, seller: SELLER, buyer: BUYER, sellerOrder, buyerOrder: bid.order,
     paymentId, sellTx, deposit, publication, match, nearPayout, usdtPayout, settlement,
     phase: "Settled", buyerReceivedYoctoNEAR: String(SALE), sellerReceivedMicroUSDT: String(NET),
@@ -821,9 +887,9 @@ async function main() {
   const deployerKey = await ensureDeployer(state);
   const wasm = await buildTestnetWasm();
   await ensureContracts(state, deployerKey, wasm);
-  await topUpBuyer(state);
   await runAccessChecks(state);
-  await runDirectDeal(state);
+  const intents = await runIntentsDeal(state, deployerKey);
+  await runDirectDeal(state, intents);
   await runRefundDeal(state);
   await runSignedRouteDeal(state);
   log("ALL NEAR TESTNET OTC CHECKS PASSED");
