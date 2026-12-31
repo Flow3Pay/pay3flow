@@ -321,6 +321,10 @@ async function ensureWallet(state, deployerKey, accountId, balance) {
       action.transfer(balance),
       action.addKey(key.getPublicKey(), action.fullAccessKey()),
     ], deployerKey);
+  } else if (BigInt(existing.amount) < balance) {
+    const difference = balance - BigInt(existing.amount);
+    log(`restoring ${accountId} balance with ${difference} yoctoNEAR`);
+    await send(state.deployer.accountId, accountId, [action.transfer(difference)], deployerKey);
   }
   return key;
 }
@@ -545,7 +549,9 @@ async function runDirectDeal(state) {
   const sellerKey = KeyPair.fromString(state.accounts[SELLER].secret);
   const sellerOrder = randomUUID();
   const offer = { order: sellerOrder, net: String(NET) };
-  const sale = (amount) => send(SELLER, DIRECT, [call("sell_near", offer, amount)], sellerKey);
+  // Registration has no outgoing calls. Reserving the full 160 Tgas plus
+  // 0.05 NEAR can exceed the funded seller wallet's 0.2 NEAR balance.
+  const sale = (amount) => send(SELLER, DIRECT, [call("sell_near", offer, amount, 30)], sellerKey);
   const registration = (id) => view(DIRECT, "registration", { id });
   await assert.rejects(sale(0n), /FunctionCallError/);
   assert.equal(await registration(sellerOrder), null);
