@@ -92,7 +92,10 @@ impl TestFt {
     #[payable]
     pub fn ft_transfer(&mut self, receiver_id: AccountId, amount: U128, memo: Option<String>) {
         let _ = memo;
-        require!(env::attached_deposit() == one_yocto(), "requires 1 yoctoNEAR");
+        require!(
+            env::attached_deposit() == one_yocto(),
+            "requires 1 yoctoNEAR"
+        );
         let sender = env::predecessor_account_id();
         require!(sender != receiver_id, "self transfer");
         self.debit(&sender, amount.0);
@@ -107,12 +110,8 @@ impl TestFt {
         memo: Option<String>,
         msg: String,
     ) -> Promise {
-        let _ = memo;
-        require!(env::attached_deposit() == one_yocto(), "requires 1 yoctoNEAR");
+        self.ft_transfer(receiver_id.clone(), amount, memo);
         let sender = env::predecessor_account_id();
-        require!(sender != receiver_id, "self transfer");
-        self.debit(&sender, amount.0);
-        self.credit(&receiver_id, amount.0);
         let on_transfer = serde_json::to_vec(&json!({
             "sender_id": sender,
             "amount": amount,

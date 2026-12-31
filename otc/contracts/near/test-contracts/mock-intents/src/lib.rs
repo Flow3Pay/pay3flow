@@ -2,8 +2,8 @@
 //!
 //! It holds NEP-141 tokens on its own account (like `intents.near`), tracks
 //! per-owner balances and exposes `ft_withdraw`. The withdrawal calls the
-//! token with `ft_transfer_call`, so the token reports `intents.near` as
-//! `sender_id` to the OTC escrow's `ft_on_transfer`.
+//! token with `ft_transfer_call`, so the token reports this mock's account
+//! as `sender_id` to the OTC escrow's `ft_on_transfer`.
 use near_sdk::{
     env,
     json_types::U128,
@@ -90,23 +90,24 @@ impl MockIntents {
             "amount": amount,
         }))
         .unwrap();
-        Promise::new(token).function_call(
-            "ft_transfer_call".to_owned(),
-            serde_json::to_vec(&json!({
-                "receiver_id": receiver_id,
-                "amount": amount,
-                "msg": msg.unwrap_or_default(),
-            }))
-            .unwrap(),
-            NearToken::from_yoctonear(1),
-            Gas::from_tgas(80),
-        )
-        .then(Promise::new(env::current_account_id()).function_call(
-            "withdraw_callback".to_owned(),
-            callback_args,
-            NearToken::from_yoctonear(0),
-            Gas::from_tgas(25),
-        ))
+        Promise::new(token)
+            .function_call(
+                "ft_transfer_call".to_owned(),
+                serde_json::to_vec(&json!({
+                    "receiver_id": receiver_id,
+                    "amount": amount,
+                    "msg": msg.unwrap_or_default(),
+                }))
+                .unwrap(),
+                NearToken::from_yoctonear(1),
+                Gas::from_tgas(80),
+            )
+            .then(Promise::new(env::current_account_id()).function_call(
+                "withdraw_callback".to_owned(),
+                callback_args,
+                NearToken::from_yoctonear(0),
+                Gas::from_tgas(25),
+            ))
     }
 
     #[private]
