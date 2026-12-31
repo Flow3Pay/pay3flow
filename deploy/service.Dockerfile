@@ -7,6 +7,7 @@ COPY core/wallets/Cargo.toml core/wallets/
 COPY swap/Cargo.toml swap/
 COPY otc/Cargo.toml otc/
 COPY otc/crates/evernode-multisig/Cargo.toml otc/crates/evernode-multisig/
+COPY otc/contracts/evm/tool/Cargo.toml otc/contracts/evm/tool/
 COPY users/Cargo.toml users/
 COPY b2b/Cargo.toml b2b/
 
@@ -14,7 +15,7 @@ COPY b2b/Cargo.toml b2b/
 # for just the requested executable, without loading sibling application sources.
 ARG SERVICE
 RUN set -eu; \
-    for package in swap otc users b2b otc/crates/evernode-multisig; do \
+    for package in swap otc users b2b otc/crates/evernode-multisig otc/contracts/evm/tool; do \
         mkdir -p "$package/src"; echo "fn main(){}" > "$package/src/main.rs"; \
     done; \
     mkdir -p core/runtime/src core/wallets/src; \

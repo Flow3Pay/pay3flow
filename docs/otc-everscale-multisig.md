@@ -152,7 +152,7 @@ pnpm run test:e2e -- tests/everscale-multisig.spec.ts tests/production-safe.spec
 
 The ignored native service test additionally needs Python 3 and OpenSSL for its
 temporary local TLS fixtures. The separate Ethereum `local_chain_roundtrip` test
-requires the environment provisioned by `contracts/otc/scripts/integration.mjs`.
+requires the environment provisioned by `cargo run -p pay3flow-otc-evm -- test-integration`.
 
 Browser tests use injected provider/API fixtures. Rust runtime tests use a fake
 chain and real offline codec checks; PostgreSQL tests check persisted handoffs,

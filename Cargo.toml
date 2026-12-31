@@ -1,7 +1,7 @@
 [workspace]
 exclude = ["flowaml"]
-members = ["swap", "otc", "b2b", "users", "core/runtime", "core/wallets", "otc/crates/evernode-multisig"]
-default-members = ["swap", "otc", "b2b", "users", "core/runtime", "core/wallets"]
+members = ["swap", "otc", "b2b", "users", "core/runtime", "core/wallets", "otc/crates/evernode-multisig", "otc/contracts/evm/tool"]
+default-members = ["swap", "otc", "b2b", "users", "core/runtime", "core/wallets", "otc/contracts/evm/tool"]
 resolver = "2"
 
 [workspace.dependencies]

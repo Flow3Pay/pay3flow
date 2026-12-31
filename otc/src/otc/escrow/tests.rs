@@ -371,7 +371,7 @@ async fn local_send(service: &Service, instructions: &Value) -> String {
 }
 
 #[tokio::test]
-#[ignore = "run contracts/otc/scripts/integration.mjs with a disposable PostgreSQL database"]
+#[ignore = "run cargo run -p pay3flow-otc-evm -- test-integration with a disposable PostgreSQL database"]
 async fn local_chain_roundtrip() {
     let p = EscrowPolicy {
         factory: std::env::var("ESCROW_TEST_FACTORY").unwrap(),

@@ -3990,6 +3990,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "pay3flow-otc-evm"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "k256",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha3 0.10.9",
+]
+
+[[package]]
 name = "pay3flow-runtime"
 version = "0.1.0"
 dependencies = [

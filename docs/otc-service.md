@@ -810,18 +810,16 @@ All routes remain under OTC bearer authentication; mutations require `Idempotenc
 
 ### Build and verification
 
-Contracts and locked dependencies are in `contracts/otc`; exported ABIs are tracked in `contracts/otc/abi`.
+Solidity contracts, vendored OpenZeppelin 5.4.0/Safe 1.4.1 sources, the Rust tooling crate and exported ABIs are in `otc/contracts/evm`. The workflow uses no Node.js or npm. Install Foundry (`forge`, `anvil`, `cast`) separately, for example with `foundryup` or a pinned Foundry release; the tool resolves it from `FORGE_BIN`/`ANVIL_BIN`/`CAST_BIN`, `~/.foundry/bin`, then `PATH`.
 
 ```sh
-cd contracts/otc
-npm ci
-npm run build
-npm test
-npm run export
-ETHEREUM_FORK_RPC=https://YOUR_READ_ONLY_MAINNET_RPC npm run test:fork
-OTC_TEST_DATABASE_URL=postgres://USER@localhost/DISPOSABLE_DB npm run test:integration
+cargo run -p pay3flow-otc-evm -- build
+cargo run -p pay3flow-otc-evm -- test
+cargo run -p pay3flow-otc-evm -- export
+ETHEREUM_FORK_RPC=https://YOUR_READ_ONLY_MAINNET_RPC cargo run -p pay3flow-otc-evm -- test-fork
+OTC_TEST_DATABASE_URL=postgres://USER@localhost/DISPOSABLE_DB cargo run -p pay3flow-otc-evm -- test-integration
 ```
 
-The fork test uses real Ethereum USDT runtime and local storage only. The integration harness starts local Anvil, deploys actual Safe/vault/guard contracts with mock USDT, and drives the Rust service against a disposable PostgreSQL database; EVER evidence is simulated. These do not sign or send mainnet transactions.
+The fork test uses real Ethereum USDT runtime and local storage only. The Rust integration harness starts local Anvil, deploys actual Safe/vault/guard contracts with mock USDT, and drives the Rust service against a disposable PostgreSQL database; EVER evidence is simulated. These do not sign or send mainnet transactions.
 
-`script/Deploy.s.sol` supports a separately reviewed mainnet deployment using `OTC_ARBITRATOR`, `SAFE_SINGLETON`, an Ethereum RPC and a local Foundry keystore. It checks chain 1 and Safe version 1.4.1 and emits the factory/singleton runtime hashes. First run `node scripts/foundry.mjs forge script script/Deploy.s.sol:Deploy --rpc-url "$ETHEREUM_RPC_URL" --account YOUR_LOCAL_KEYSTORE` without broadcasting. Live enablement still requires the existing operating gate, independent contract review, approved/pinned deployments, two independent RPCs, and real native EVER delivery/recovery evidence. No escrow live gate is claimed by the local tests.
+`script/Deploy.s.sol` supports a separately reviewed mainnet deployment using `OTC_ARBITRATOR`, `SAFE_SINGLETON`, an Ethereum RPC and a local Foundry keystore. It checks chain 1 and Safe version 1.4.1 and emits the factory/singleton runtime hashes. First run `cargo run -p pay3flow-otc-evm -- forge script script/Deploy.s.sol:Deploy --rpc-url "$ETHEREUM_RPC_URL" --account YOUR_LOCAL_KEYSTORE` without broadcasting. Live enablement still requires the existing operating gate, independent contract review, approved/pinned deployments, two independent RPCs, and real native EVER delivery/recovery evidence. No escrow live gate is claimed by the local tests.
