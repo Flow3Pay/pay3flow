@@ -90,7 +90,8 @@ function log(message) {
 
 function buildTestnetWasm() {
   if (process.env.OTC_TESTNET_SKIP_BUILD !== "1") {
-    execFileSync(join(REPO_ROOT, "scripts", "build-otc-intents.sh"), ["testnet"], {
+    execFileSync("sh", ["scripts/build-otc-intents.sh", "testnet"], {
+      cwd: REPO_ROOT,
       env: { ...process.env, OTC_TESTNET_USDT: TOKEN, OTC_TESTNET_INTENTS: INTENTS },
       stdio: "inherit",
     });
@@ -244,11 +245,20 @@ async function createViaHelper(accountId, key) {
   log(`creating ${accountId} via the testnet helper with Playwright`);
   const api = await request.newContext();
   try {
-    const response = await api.post(HELPER_URL, {
-      data: { newAccountId: accountId, newAccountPublicKey: key.getPublicKey().toString() },
-    });
-    if (!response.ok()) {
-      throw new Error(`helper create ${accountId} failed: HTTP ${response.status()} ${(await response.text()).slice(0, 500)}`);
+    const data = { newAccountId: accountId, newAccountPublicKey: key.getPublicKey().toString() };
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const response = await api.post(HELPER_URL, { data });
+        if (!response.ok()) {
+          throw new Error(`helper create ${accountId} failed: HTTP ${response.status()} ${(await response.text()).slice(0, 500)}`);
+        }
+        break;
+      } catch (error) {
+        if (attempt === 2) throw error;
+        await delay(5000 * 2 ** attempt);
+        // The account may have been created despite a lost response.
+        if (await viewAccount(accountId)) return;
+      }
     }
   } finally {
     await api.dispose();

@@ -48,7 +48,7 @@ public endpoint is rate-limited or lacks historical data.
 
 #### Run a new trade
 
-Use a disposable testnet environment with Rust, Node and Chromium.
+Use a disposable testnet environment with Rust, Node, a POSIX shell and Chromium.
 Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE` for an existing browser or install
 Chromium with `npx playwright-core install chromium` in the test directory
 after installing the dependencies.
@@ -93,6 +93,7 @@ after installing the test dependencies.
 scripts/build-otc-intents.sh mainnet
 scripts/build-otc-intents.sh testnet
 node experiments/otc-intents-wasm.mjs --testnet
+node --test experiments/otc-testnet-bootstrap.mjs
 ```
 
 #### Local sandbox
