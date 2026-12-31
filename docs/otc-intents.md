@@ -27,36 +27,75 @@ The Node test executes both Wasm modules in a simulated host with recorded
 
 ### NEAR testnet harness
 
-The testnet harness deploys the real direct and swap contracts together with
-test-only NEP-141 and mock Intents contracts on NEAR testnet and settles
-trades with on-chain transactions. Build the test-contracts fixtures once,
-then run the harness with Node and a local Chrome or Chromium executable.
-The harness creates one throwaway deployer account through
-`helper.testnet.near.org`, tops it up through <https://near-faucet.io/> using
-Playwright, and creates every contract and wallet account as a subaccount of
-the deployer. It builds the `testnet` wasm variants itself with
-`OTC_TESTNET_USDT` and `OTC_TESTNET_INTENTS` set to the derived token and
-Intents accounts; Intents asset IDs stay at mainnet values so signed 1Click
-quote verification still works. Set `OTC_TESTNET_SKIP_BUILD=1` to reuse the
-existing testnet wasm artifacts. If the public helper is rate-limited, keep
-the existing `.state/testnet.json` (it holds the deployer key) and continue
-from there; delete that file to deploy a fresh set of accounts. Override the
-RPC with `NEAR_TESTNET_RPC_URL` if the default endpoint is unavailable.
+The testnet harness trades native test NEAR for a six-decimal test USDT
+token on NEAR testnet. Only the `testnet` build of the direct OTC escrow
+accepts a NEAR sale. The mainnet contract and the OTC service continue to
+use EVER. The token and the Intents withdrawal contract are test doubles.
+Both wallets sign transactions and both payouts execute on chain.
 
-The harness verifies access control and sealed account keys, settles a
-direct NEAR USDT trade with fee/cost splits and reserve, and refunds an
-unmatched buy order. For the signed 1Click route it checks that a tampered
-quote is rejected; it settles the recorded fixture only while it is fresh
-and bound to the current escrow account. Because the checked-in fixture is
-bound to `example.near` (and its request deadline passes), on testnet the
-harness verifies rejection instead of settlement; the local sandbox below
-covers the signed-route payout happy path.
+To verify the [recorded trade](../experiments/fixtures/near-testnet-order.json)
+with Node alone, run the following from the repository root.
 
 ```sh
-cargo build --locked --release --target wasm32-unknown-unknown \
-  --manifest-path otc/contracts/near/test-contracts/Cargo.toml
-(cd otc/contracts/near/test && npm install --no-package-lock && node testnet.mjs)
+node examples/otc-near-testnet.mjs
 ```
+
+The verifier checks final receipts and reads both registrations at the block
+where the buyer published the mirror order. It compares the buyer's NEAR and
+seller's USDT balances before and after the payouts and checks the final
+`Settled` order. Set `NEAR_TESTNET_RPC_URL` to an archival testnet RPC if the
+public endpoint is rate-limited or lacks historical data.
+
+#### Run a new trade
+
+Use a disposable testnet environment with Rust, Node and Chromium.
+Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE` for an existing browser or install
+Chromium with `npx playwright-core install chromium` in the test directory
+after installing the dependencies.
+
+```sh
+rustup target add wasm32-unknown-unknown
+(cd otc/contracts/near/test && npm install --no-package-lock && npm run testnet)
+```
+
+Playwright creates the deployer through the testnet helper and requests a
+top-up at <https://near-faucet.io/>. If that fails, Playwright requests a
+funded seller account through the helper. The deployer funds the buyer and
+deploys the token, mock Intents, direct and swap contracts. The build pins
+`OTC_TESTNET_USDT` and `OTC_TESTNET_INTENTS` to those accounts. Use
+`OTC_TESTNET_SKIP_BUILD=1` only with matching artifacts.
+
+The harness saves private keys in `otc/contracts/near/test/.state/testnet.json`.
+Keep this file private. Reruns reuse the wallets and check the deployed code
+hashes. For a fresh deployment after changing the contracts, set
+`OTC_TESTNET_STATE` to a new file in the same ignored directory.
+
+1. The seller calls `sell_near` with 0.05 test NEAR attached. The escrow
+   publishes the sale under its order UUID. For this pair the v5 `ever`
+   field holds yoctoNEAR and `ever_payee` is the buyer's testnet account.
+2. The buyer withdraws 5.81 test USDT from mock Intents. The withdrawal
+   commits to the seller's UUID and matching terms. The restricted command
+   key registers the funded bid. Both sides are visible through
+   `registration({id})` until `lock` consumes them.
+3. The escrow transfers NEAR to the buyer. A failed transfer returns the order
+   to `Matched` for retry. Only a successful callback allows payment of 5.15
+   test USDT to the seller. The harness checks the fee, reserve and cost split
+   and prints a JSON record. Save that JSON object and pass its path to
+   `node examples/otc-near-testnet.mjs` to verify the new trade independently.
+
+The harness also checks access restrictions, refunds an unmatched buy order
+and rejects tampered 1Click quotes. The recorded quote is bound to
+`example.near`, so the live swap test checks rejection. The local Wasm test
+covers signed-route success, a failed NEAR transfer and a retry. Run it
+after installing the test dependencies.
+
+```sh
+scripts/build-otc-intents.sh mainnet
+scripts/build-otc-intents.sh testnet
+node experiments/otc-intents-wasm.mjs --testnet
+```
+
+#### Local sandbox
 
 For a local chain test, install the frontend dependencies and put
 [`near-sandbox`](https://github.com/near/near-sandbox-rs) 2.15.3 on PATH
