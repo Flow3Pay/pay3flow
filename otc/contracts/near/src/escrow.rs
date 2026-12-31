@@ -1,6 +1,9 @@
 use super::*;
 #[path = "fuel.rs"]
 mod fuel;
+#[cfg(feature = "testnet")]
+#[path = "native.rs"]
+mod native;
 use fuel::Fuel;
 use near_sdk::{
     json_types::Base64VecU8,
@@ -125,6 +128,11 @@ impl Registration {
         require!(address(source, &self.payer) || (!self.buy && self.payer.is_empty()));
         require!(
             address(dest, &self.payee)
+                || (cfg!(feature = "testnet")
+                    && self.buy
+                    && self.network == "near"
+                    && self.payee == self.payer
+                    && self.payee.ends_with(".testnet"))
                 || (self.payee.is_empty() && self.key.as_ref().is_some_and(|k| k.0.len() == 32))
         );
         if self.buy {
@@ -159,6 +167,8 @@ enum Phase {
     PayingCosts,
     Settled,
     Refunded,
+    #[cfg(feature = "testnet")]
+    PayingNear,
 }
 
 #[near(serializers=[json,borsh])]
@@ -371,6 +381,11 @@ impl Vault {
             "lock" => self.lock(id, terms.unwrap()),
             "release" => {
                 let o = self.orders.get_mut(&id).unwrap();
+                #[cfg(feature = "testnet")]
+                if o.terms.ever_payee.ends_with(".testnet") {
+                    o.pay_near(&id);
+                    return;
+                }
                 let hash = receipt.unwrap();
                 require!(
                     o.phase == Phase::Matched
@@ -485,7 +500,11 @@ impl Vault {
                     && !m.payee.is_empty()
             );
             require!(m.net == s.net && m.ever == s.ever && m.output == t.budget);
-            require!(!b.payee.is_empty() && b.payee != m.payer && address("everscale", &m.payer));
+            require!(!b.payee.is_empty() && b.payee != m.payer);
+            #[cfg(feature = "testnet")]
+            native::check_pair(&b, &s, m);
+            #[cfg(not(feature = "testnet"))]
+            require!(address("everscale", &m.payer));
             require!(
                 (s.payer.is_empty() || s.payer == m.payer)
                     && (s.network != b.network || b.payer != s.payee)
