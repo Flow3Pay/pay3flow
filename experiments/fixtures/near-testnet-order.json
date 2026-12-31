@@ -1,0 +1,18 @@
+{
+  "escrow": "direct.otc-wallet-97191ea6aeee.testnet",
+  "seller": "otc-seller-855f0ae6ad67.testnet",
+  "buyer": "buyer.otc-wallet-97191ea6aeee.testnet",
+  "sellerOrder": "589d7889-f7ac-4142-83a2-0ebcde3f5de5",
+  "buyerOrder": "83d0008a-52a5-4703-a46e-0dc4756d4a20",
+  "paymentId": "buyer-1bbd642f3d16",
+  "sellTx": "3WSWsx9wLy1rR7WhUfT1TMX5GfSuZd6ECbkFyjPPnAfT",
+  "deposit": "6vJS21vuuy9cVWruCjVBuwCUQyFC2Yvf268JkCKjqN2n",
+  "publication": "CncMktLP4VAPcjHj9T9PzbVpBbAiPgLJbt5BgHyauDYJ",
+  "match": "BPgQYP1Pv29GAjtXXxgP8M45BFhjA8BTQjYzvNyuKhSL",
+  "nearPayout": "EPVzjiDLXzuJSLTpZNWxLpbe6UKWek7XXX73Bf9ic3Bv",
+  "usdtPayout": "Eahu2Mz9RRHpBchJZoeJkAB4K5E4VKrMp8317Nnp5gqV",
+  "settlement": "5CweBk3MwGVjC6PC41ty34wCXo87bhuf9NkEdk5LyCMS",
+  "phase": "Settled",
+  "buyerReceivedYoctoNEAR": "50000000000000000000000",
+  "sellerReceivedMicroUSDT": "5150000"
+}

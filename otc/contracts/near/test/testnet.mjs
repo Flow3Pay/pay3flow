@@ -13,6 +13,7 @@
 // The harness builds the testnet wasm variants itself (set
 // OTC_TESTNET_SKIP_BUILD=1 to reuse existing artifacts).
 import assert from "node:assert/strict";
+import { rpc, view } from "./rpc.mjs";
 import { message as fundingMessage } from "../../../../experiments/otc-intents-message.mjs";
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -32,7 +33,6 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, "../../../..");
 const CONTRACT_ROOT = resolve(__dirname, "..");
 const STATE_FILE = process.env.OTC_TESTNET_STATE || join(__dirname, ".state", "testnet.json");
-const RPC_URL = process.env.NEAR_TESTNET_RPC_URL || "https://test.rpc.fastnear.com";
 const FAUCET_URL = process.env.NEAR_FAUCET_URL || "https://near-faucet.io/";
 const HELPER_URL = process.env.NEAR_TESTNET_HELPER_URL || "https://helper.testnet.near.org/account";
 const FIXTURE_FILE = join(REPO_ROOT, "experiments", "fixtures", "signed-sol.json");
@@ -115,36 +115,6 @@ function saveState(state) {
   writeFileSync(STATE_FILE, JSON.stringify(state, null, 2), { mode: 0o600 });
 }
 
-async function rpc(method, params) {
-  for (let attempt = 0; attempt < 6; ++attempt) {
-    let response;
-    try {
-      response = await fetch(RPC_URL, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
-      });
-    } catch (error) {
-      if (attempt === 5) throw error;
-      await delay(1000 * (attempt + 1));
-      continue;
-    }
-    if (response.status === 429 || response.status >= 500) {
-      if (attempt === 5) throw new Error(`RPC ${method} HTTP ${response.status}`);
-      await delay(1500 * (attempt + 1));
-      continue;
-    }
-    const body = await response.json();
-    if (body.error) {
-      const error = new Error(`${method}: ${JSON.stringify(body.error)}`);
-      error.rpcError = body.error;
-      throw error;
-    }
-    return body.result;
-  }
-  throw new Error(`RPC ${method} failed`);
-}
-
 async function viewAccount(accountId) {
   try {
     return await rpc("query", { request_type: "view_account", finality: "final", account_id: accountId });
@@ -153,20 +123,6 @@ async function viewAccount(accountId) {
     if (serialized.includes("UNKNOWN_ACCOUNT") || serialized.includes("does not exist while viewing")) return null;
     throw error;
   }
-}
-
-async function view(accountId, methodName, args = {}) {
-  const result = await rpc("query", {
-    request_type: "call_function",
-    finality: "final",
-    account_id: accountId,
-    method_name: methodName,
-    args_base64: Buffer.from(JSON.stringify(args)).toString("base64"),
-  });
-  const bytes = Array.isArray(result.result)
-    ? Buffer.from(result.result)
-    : Buffer.from(result.result || "", "base64");
-  return bytes.length ? JSON.parse(bytes.toString("utf8")) : null;
 }
 
 async function accessKeys(accountId) {
