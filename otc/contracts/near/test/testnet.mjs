@@ -1,8 +1,8 @@
 // NEAR testnet end-to-end harness for the two OTC Intents contracts.
 //
 // It funds throwaway wallets on testnet through the NEAR helper and requests
-// a top-up at https://near-faucet.io/ with Playwright. It deploys a mock
-// Intents vault, test USDT and the pinned direct/swap contracts, then checks:
+// a top-up at https://near-faucet.io/ with Playwright. It deploys the upstream
+// Intents Verifier, test USDT and the pinned direct/swap contracts, then checks:
 //   1. native testnet NEAR for test USDT (two payouts, reserve, profit, costs),
 //   2. an unmatched buy order refund,
 //   3. a signed 1Click quote route through the swap contract (when fresh).
@@ -14,6 +14,7 @@
 // OTC_TESTNET_SKIP_BUILD=1 to reuse existing artifacts).
 import assert from "node:assert/strict";
 import { rpc, view } from "./rpc.mjs";
+import { loadDefuse } from "./defuse.mjs";
 import { message as fundingMessage } from "../../../../experiments/otc-intents-message.mjs";
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -40,8 +41,7 @@ const EMPTY_CODE_HASH = "11111111111111111111111111111111";
 const TGAS = 10n ** 12n;
 const NEAR = 10n ** 24n;
 
-// Contracts are subaccounts of the deployer. The harness
-// builds the `testnet` wasm variants with the deployer-derived token and
+// The harness builds the `testnet` wasm variants with the deployer-derived token and
 // Intents account IDs passed through OTC_TESTNET_USDT / OTC_TESTNET_INTENTS,
 // while Intents asset IDs (and signed 1Click quote verification) stay
 // identical to mainnet.
@@ -57,13 +57,13 @@ let SELLER = "";
 function setAccounts(deployerId) {
   const sub = (name) => `${name}.${deployerId}`;
   TOKEN = sub("usdt");
-  INTENTS = sub("intents");
+  INTENTS = `intents-${deployerId}`;
   DIRECT = sub("direct");
   SWAP = sub("swap");
   FEES = sub("fees");
   COSTS = sub("costs");
   BUYER = sub("buyer");
-  SELLER = sub("seller");
+  SELLER = `seller-${deployerId}`;
 }
 
 const BPS = 600n;
@@ -88,7 +88,7 @@ function log(message) {
   console.log(`[testnet] ${message}`);
 }
 
-function buildTestnetWasm() {
+async function buildTestnetWasm() {
   if (process.env.OTC_TESTNET_SKIP_BUILD !== "1") {
     execFileSync("sh", ["scripts/build-otc-intents.sh", "testnet"], {
       cwd: REPO_ROOT,
@@ -102,7 +102,7 @@ function buildTestnetWasm() {
     direct: readFileSync(join(target, "otc-direct-testnet.wasm")),
     swap: readFileSync(join(target, "otc-swap-testnet.wasm")),
     token: readFileSync(join(fixtures, "test_ft.wasm")),
-    intents: readFileSync(join(fixtures, "mock_intents.wasm")),
+    intents: await loadDefuse(),
   };
 }
 
@@ -284,7 +284,7 @@ async function ensureDeployer(state) {
   await createViaHelper(accountId, key);
   const before = await nearBalance(accountId);
   log(`deployer ${accountId} balance ${before} yoctoNEAR`);
-  if (!state.faucet && !state.seller && !state.accounts[SELLER]) {
+  if (!state.faucet && !state.accounts[SELLER]) {
     log(`requesting testnet NEAR through ${FAUCET_URL} with Playwright`);
     try {
       const faucet = await requestFaucet(accountId);
@@ -292,17 +292,21 @@ async function ensureDeployer(state) {
       state.faucet = faucet;
       log(`faucet confirmed ${faucet.txUrl || ""}`.trim());
     } catch (error) {
-      log(`faucet unavailable: ${error.message}. Funding the seller directly via the testnet helper.`);
-      state.seller = `otc-seller-${tag()}.testnet`;
-      state.accounts[state.seller] = { secret: KeyPair.fromRandom("ed25519").toString() };
+      log(`faucet unavailable: ${error.message}. Using the testnet helper balances.`);
     }
     saveState(state);
   }
-  if (state.seller) {
-    SELLER = state.seller;
-    await createViaHelper(SELLER, KeyPair.fromString(state.accounts[SELLER].secret));
-    log(`seller ${SELLER} balance ${await nearBalance(SELLER)} yoctoNEAR`);
+  return key;
+}
+
+async function fundedAccount(state, id) {
+  if (!state.accounts[id]) {
+    if (await viewAccount(id)) throw new Error(`${id} already exists, use fresh OTC_TESTNET_STATE`);
+    state.accounts[id] = { secret: KeyPair.fromRandom("ed25519").toString() };
+    saveState(state);
   }
+  const key = KeyPair.fromString(state.accounts[id].secret);
+  await createViaHelper(id, key);
   return key;
 }
 
@@ -351,6 +355,18 @@ async function ensureContract(state, deployerKey, id, code, initArgs, commandKey
 }
 
 async function ensureContracts(state, deployerKey, wasm) {
+  // The 1.46 MB upstream Wasm alone needs >14 NEAR for storage. Share the
+  // cost between the funded Verifier and seller accounts, once per deployment.
+  const sellerKey = await fundedAccount(state, SELLER);
+  if (((await viewAccount(INTENTS))?.code_hash ?? EMPTY_CODE_HASH) === EMPTY_CODE_HASH) {
+    await fundedAccount(state, INTENTS);
+    const missing = 16n * NEAR - await nearBalance(INTENTS);
+    if (missing > 0n) await send(SELLER, INTENTS, [action.transfer(missing)], sellerKey);
+  }
+  await ensureContract(state, deployerKey, INTENTS, wasm.intents, {
+    config: { wnear_id: "wrap.testnet", fees: { fee: 0, fee_collector: FEES } },
+  });
+  assert.deepEqual(await accessKeys(INTENTS), []);
   await ensureWallet(state, deployerKey, FEES, NEAR / 20n);
   await ensureWallet(state, deployerKey, COSTS, NEAR / 20n);
   await ensureWallet(state, deployerKey, BUYER, NEAR / 5n);
@@ -359,7 +375,6 @@ async function ensureContracts(state, deployerKey, wasm) {
   const metadata = await view(TOKEN, "ft_metadata");
   assert.equal(metadata.symbol, "USDT");
   assert.equal(metadata.decimals, 6);
-  await ensureContract(state, deployerKey, INTENTS, wasm.intents, {});
   assert.ok((await intentsBalance(BUYER)) >= 0n);
 
   if (!state.commandKey) {
@@ -450,7 +465,7 @@ async function topUpBuyer(state) {
     return;
   }
   const amount = target - current;
-  log(`minting ${Number(amount) / 1e6} test USDT and depositing into mock Intents for ${BUYER}`);
+  log(`minting ${Number(amount) / 1e6} test USDT and depositing into Intents for ${BUYER}`);
   await send(state.deployer.accountId, TOKEN, [call("mint", { account_id: BUYER, amount: String(amount) }, 0n, 30)], deployerKey);
   await send(
     BUYER,
@@ -804,7 +819,7 @@ async function runAccessChecks(state) {
 async function main() {
   const state = loadState();
   const deployerKey = await ensureDeployer(state);
-  const wasm = buildTestnetWasm();
+  const wasm = await buildTestnetWasm();
   await ensureContracts(state, deployerKey, wasm);
   await topUpBuyer(state);
   await runAccessChecks(state);

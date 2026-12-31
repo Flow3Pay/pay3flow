@@ -153,9 +153,11 @@ impl TestFt {
             Err(_) => amount.0,
         }
         .min(amount.0);
+        // NEP-141 returns the amount used. Defuse refunds any difference.
+        let mut refund = 0;
         if unused > 0 {
             let receiver_balance = self.balances.get(&receiver_id).copied().unwrap_or(0);
-            let refund = unused.min(receiver_balance);
+            refund = unused.min(receiver_balance);
             if refund > 0 {
                 self.balances
                     .insert(receiver_id.clone(), receiver_balance - refund);
@@ -163,6 +165,6 @@ impl TestFt {
                 self.credit(&sender_id, refund);
             }
         }
-        U128(unused)
+        U128(amount.0 - refund)
     }
 }

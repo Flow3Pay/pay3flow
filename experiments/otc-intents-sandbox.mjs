@@ -1,6 +1,7 @@
 // Run after scripts/build-otc-intents.sh. See docs/otc-intents.md for the
 // pinned nearcore test token and sandbox. Uses only a fresh local chain.
 import { message } from './otc-intents-message.mjs'
+import { verifyDefuse } from '../otc/contracts/near/test/defuse.mjs'
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
@@ -26,7 +27,7 @@ const ONE = 10n ** 24n
 const hash = bytes => createHash('sha256').update(bytes).digest()
 assert.equal(hash(wnear).toString('hex'), 'b72c26d390b23f4517d091a8aab06b0369d465356ec5fb337d5fda076da38ac0')
 assert.equal(hash(ft).toString('hex'), 'b10ed11ac6d60698c6809ef7e96b578f2e5768354fe4b15d044843c2b6ab8a04')
-assert.equal(hash(defuse).toString('hex'), 'f67f9559b3b512c52dfa11723a28b9119bcf773ac01780370d6409e5f1fb20e5')
+verifyDefuse(defuse)
 const direct = 'example.near', swap = 'swap.near', token = 'usdt.tether-token.near'
 const wasm = mode => readFileSync('otc/contracts/near/target/otc-' + mode + '.wasm')
 const home = mkdtempSync(join(tmpdir(), 'otc-near-'))
