@@ -288,7 +288,7 @@ fn components() -> Value {
                 "properties": {
                     "network": { "type": "string", "description": "Canonical OTC wallet network id." },
                     "address": { "type": "string", "description": "Canonical wallet address whose ownership was proven for this OTC account." },
-                    "custodial": { "type": "boolean", "description": "Use a temporary payout wallet for cross-network Intents delivery to this network and address. The extra transfer may delay delivery. The setting defaults to false and does not change accepted deals." },
+                    "custodial": { "type": "boolean", "description": "Legacy payout preference. New funded orders always withdraw from the Intents vault to the recorded destination." },
                     "created_at": { "type": "string", "format": "date-time", "nullable": true },
                     "updated_at": { "type": "string", "format": "date-time", "nullable": true }
                 }
@@ -338,15 +338,15 @@ fn components() -> Value {
             "properties": {
                 "id": {"type":"string","format":"uuid"},
                 "state": {"type":"string"},
-                "phase": {"type":"string","description":"Current participant transfer stage. A verified temporary-wallet deposit is not final delivery."},
+                "phase": {"type":"string","description":"Current transfer stage. Final deposit, EVER delivery, stablecoin withdrawal and fee settlement are distinct stages."},
                 "fee_policy": {
                     "type":"object", "additionalProperties":true,
                     "description":"Amounts are integer strings in six-decimal units. The stablecoin payer reviews the booked gross amount before confirming.",
                     "properties":{
                         "net_units":{"type":"string","description":"Agreed stablecoin payout."},
                         "fee_units":{"type":"string","description":"Service fee plus any booked WalletConnect supplement in USDT."},
-                        "route_cost_units":{"type":"string","description":"Positive difference between the quoted source amount and net, or zero. Set on new cross-network temporary-wallet deals in the payer's token."},
-                        "gross_units":{"type":"string","description":"Single temporary-wallet deposit including net, fee and any route cost."}
+                        "route_cost_units":{"type":"string","description":"Quoted deposit and withdrawal costs in the payer's token, separate from the platform fee."},
+                        "gross_units":{"type":"string","description":"Single deposit including seller net, platform fee and quoted route costs."}
                     }
                 },
                 "ever_delivered": { "type": "boolean", "description": "Confirmed delivery from the temporary EVER wallet to the buyer." },
@@ -378,7 +378,7 @@ fn components() -> Value {
                     "state":{"type":"string"},
                     "reference":{"type":"string","nullable":true},
                     "instructions":{"type":"object","description":"Send the exact leg.transfer_amount in atomic units to leg.recipient. For a connected wallet use call and post the reference to submit_path relative to /api/otc.",
-                        "properties":{"qr_deposit":{"type":"boolean","description":"External transfer. Encode only leg.recipient. TON and NEAR require the sender address and transaction reference. For TON, send the 64-digit hexadecimal sender wallet transaction hash or incoming message hash."},
+                        "properties":{"qr_deposit":{"type":"boolean","description":"External transfer. Encode only leg.recipient. NEAR also requires the sender address and transaction hash."},
                         "leg":{"type":"object","properties":{"chain":{"type":"string"},"sender":{"type":"string"},"recipient":{"type":"string"},"transfer_amount":{"type":"string"}}}}
                     }
                 }}
@@ -391,10 +391,10 @@ fn components() -> Value {
             "type": "object",
             "additionalProperties": true,
             "properties": {
-                "background_offers": {"type":"boolean","description":"Public P2P orders require a finalized deposit."},
+                "background_offers": {"type":"boolean","description":"Public P2P orders require a finalized Intents credit or EVER deposit."},
                 "qr_funding": {"type":"boolean","description":"Single-use order deposits and address entry are available without a wallet login."},
-                "funding_available": {"type":"boolean","description":"The P2P service and temporary wallets are enabled."},
-                "funding_networks": {"type":"array","items":{"type":"string"}},
+                "funding_available": {"type":"boolean","description":"P2P funding has distinct direct and swap contracts, a NEAR fee recipient, a command-only relay and chain readers. Stablecoin deposits still need a quote."},
+                "funding_networks": {"type":"array","items":{"type":"string","enum":["ethereum","solana","near"]}},
                 "wallet_login_available": {"type":"boolean"},
                 "wallet_login_chains": {
                     "type":"array","items":{"type":"string"},
@@ -412,9 +412,9 @@ fn components() -> Value {
                 },
                 "p2p_fee": {
                     "type": "object",
-                    "description": "The stablecoin payer pays 3% plus the configured supplement only when booking payment through WalletConnect. The default WalletConnect supplement is 0.50 USDT. Direct and unspecified connections pay only 3%. Accepted amounts are frozen.",
+                    "description": "The vault deployment sets the rate for all connectors (example 3% of net in the deposited token). The rate is null if the vault cannot accept deposits. Route costs are separate. The optional WalletConnect supplement applies only to legacy routes. Accepted amounts are frozen.",
                     "properties": {
-                        "rate": { "type": "string", "example": "0.03" },
+                        "rate": { "type": "string", "nullable": true, "example": "0.03" },
                         "payer": { "type": "string", "example": "stablecoin_sender" },
                         "currency": { "type": "string", "example": "USDT" },
                         "connection_fee_units": { "type": "string", "description": "WalletConnect payer supplement in six-decimal USDT; \"0\" disables it." },
@@ -1412,7 +1412,7 @@ const OPERATIONS: &[Operation] = &[
         "/api/otc/p2p/assets",
         "get",
         "List candidate OTC stablecoin routes",
-        "Return USDT/USDC routes available from the current token catalog and NEAR Intents provider; excludes TRON. Each paying asset lists its compatible destination_asset_ids. min_stablecoin_amount is the operator-configured min_usdt product floor; each asset includes effective_minimum and swap_minimums reports route technical floors. custody.readiness reports native balance thresholds and treasury readiness for configured EVM, NEAR, Solana, and TON networks. The worker funds only a deal wallet's native gas shortfall and persists the signed transfer before broadcast. On EVM the funding target covers the signed transfer's maximum gas cost. On TON the worker confirms the recipient's native credit through both indexers. A Solana replacement requires two finalized height and history checks against the stored expiry. A catalog match does not guarantee a current quote. The worker checks the deal wallet's token balance before payout and uses a fresh quote for an Intents deposit. If 1Click declines the pair before signing, the worker retries after two minutes.",
+        "For funded orders, list USDT and USDC candidates on Ethereum, Solana and NEAR. destination_asset_ids lists compatible representations of the same token. min_stablecoin_amount and effective_minimum reflect the operator minimum. The legacy swap_minimums map is empty for vault orders. The live quote checks route limits during funding. custody.contract identifies the direct NEAR contract and custody.swap_contract identifies the exact-fill contract. custody.readiness describes reader configuration.",
         "Catalogs",
         false,
         false,
@@ -1421,7 +1421,7 @@ const OPERATIONS: &[Operation] = &[
         "/api/otc/offers/funding",
         "post",
         "Prepare a background order",
-        "Reserve a single-use wallet and return the exact deposit including fees. Select a specific opposite offer with target_id. After finality and payout address validation, orders match automatically or enter the order book. If the selected offer disappears, the worker refunds the deposit.",
+        "Return one 1Click deposit address for the NEAR Intents escrow or one temporary EverWallet. Send the exact gross amount including the fee at terms.fee_policy.rate and separate quoted infrastructure costs, or the EVER amount plus reserve. target_id selects a mirror. Final deposits match or enter the book. Loss of a selected target triggers a refund. terms.vault_contract identifies the NEP-141 escrow. Buyers must supply the sending wallet in offer.usdt_address before obtaining a QR. 1Click returns incomplete stablecoin deposits there subject to network fees and minimums. An independent bid reserves the highest quoted delivery cost. The swap contract checks signed 1Click routes before OTC delivers EVER. OTC checks final EVER and external delivery receipts. Register destination_key when the payout address will be supplied later. Unpaid orders require no NEAR transaction. New instructions pause at the emergency gas threshold. After seller delivery the escrow reserves earned fees for automatic Intents refills of both contracts and pays the excess to Pay3Flow.",
         "OTC",
         true,
         true,
@@ -1439,7 +1439,7 @@ const OPERATIONS: &[Operation] = &[
         "/api/otc/offers/funding/{id}/address",
         "post",
         "Set a missing order address",
-        "The funding owner may bind a payout address or a TON or NEAR external sender once. Repeating the same address is safe. The address goes to FlowAML and does not prove wallet ownership.",
+        "Bind a missing payout address once. Specify stablecoin senders at creation. Sign a payout address with the pre-registered browser key. Repeating the same address is safe. The address goes to FlowAML and does not prove wallet ownership.",
         "OTC",
         true,
         true,
@@ -2366,14 +2366,16 @@ fn request_schema(path: &str, method: &str) -> Value {
     if path == "/api/otc/offers/funding/{id}/address" && method == "post" {
         return json!({"type":"object","additionalProperties":false,"required":["network","address"],"properties":{
             "network":{"type":"string","description":"everscale or the order's stablecoin network."},
-            "address":{"type":"string","description":"A single raw wallet address."}
+            "address":{"type":"string","description":"A single raw wallet address."},
+            "signature":{"type":"string","format":"byte","description":"Required for a pending payout. Base64 Ed25519 signature over four UTF-8 lines joined by LF without a final LF. In order, pay3flow/otc/v3, funding UUID, deposit leg recipient and canonical payout address (preserve Solana case, lowercase otherwise)."}
         }});
     }
     if path == "/api/otc/offers/funding" && method == "post" {
         return json!({"type":"object","required":["offer"],"properties":{
             "target_id":{"type":"string","format":"uuid","nullable":true,"description":"Match only this order, without substitution."},
+            "destination_key":{"type":"string","format":"byte","description":"Base64 raw Ed25519 public key, required when the payout address is empty. Retain the private key in the originating browser."},
             "qr":{"type":"object","required":["deposit"],"additionalProperties":false,
-                "description":"Order-only addresses. Use empty ever_address or offer.usdt_address for a pending payout or an external sender. Omit qr to require the existing verified wallet flow.",
+                "description":"Order-only addresses. Buyers must set offer.usdt_address to the paying wallet for refunds. The EVER sender can be discovered on chain. A missing payout needs destination_key. Omit qr to require the existing verified wallet flow.",
                 "properties":{"deposit":{"type":"boolean","description":"External deposit without WalletConnect. False means the connected wallet pays."},"ever_address":{"type":"string"}}},
             "offer":request_schema("/api/otc/offers", method)
         }});
@@ -2463,7 +2465,7 @@ fn request_schema(path: &str, method: &str) -> Value {
         return json!({"type":"object", "additionalProperties":false, "required":["network","address","custodial"], "properties":{
             "network":{"type":"string","minLength":1,"maxLength":64,"description":"Supported OTC network id; aliases are canonicalized."},
             "address":{"type":"string","minLength":1,"maxLength":256,"description":"Wallet address already proven and attached to the authenticated OTC account."},
-            "custodial":{"type":"boolean","description":"When true, use an output temporary wallet for cross-network Intents settlement."}
+            "custodial":{"type":"boolean","description":"Legacy temporary payout preference. Funded Intents orders pay the booked recipient directly."}
         }});
     }
     if path == "/api/otc/avatar" && method == "post" {
@@ -3023,6 +3025,7 @@ mod tests {
         let post = &doc["paths"]["/api/otc/offers/funding"]["post"];
         let props = &post["requestBody"]["content"]["application/json"]["schema"]["properties"];
         assert_eq!(props["target_id"]["format"], "uuid");
+        assert_eq!(props["destination_key"]["format"], "byte");
         assert!(props["offer"]["properties"]["ever_amount"].is_object());
         assert!(post["parameters"]
             .as_array()
@@ -3032,6 +3035,11 @@ mod tests {
         let get = &doc["paths"]["/api/otc/offers/funding/{id}"]["get"];
         assert_eq!(props["qr"]["properties"]["deposit"]["type"], "boolean");
         let address = &doc["paths"]["/api/otc/offers/funding/{id}/address"]["post"];
+        assert_eq!(
+            address["requestBody"]["content"]["application/json"]["schema"]["properties"]
+                ["signature"]["format"],
+            "byte"
+        );
         assert!(doc["paths"]["/api/otc/session/guest"]["post"]["security"].is_null());
         assert!(get["requestBody"].is_null());
         for op in [post, get, address] {

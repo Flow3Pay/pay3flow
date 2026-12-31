@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { authorizeDestination } from "$lib/otc/destination-key";
   import { onMount } from "svelte";
   import AddressQr from "../AddressQr.svelte";
   import QrAddressInput from "../QrAddressInput.svelte";
@@ -34,7 +35,7 @@
   let address = "", valid = false, sender = "", senderValid = false;
   $: instructions = order?.attempt.instructions;
   $: external = !!instructions?.qr_deposit;
-  $: needsProof = external && ["near", "ton"].includes(instructions?.leg.chain || "");
+  $: needsProof = external && (instructions?.leg.chain === "ton" || (instructions?.leg.chain === "near" && !instructions.leg.sender));
   $: deposit = external && order?.state === "prepared" && !sent;
   $: payout = !deposit && order?.destination_pending && ["prepared", "submitted", "confirming"].includes(order.state);
   $: destination = order?.terms.direction === "sell" ? order.terms.stablecoin_network || "ethereum" : "everscale";
@@ -47,7 +48,12 @@
     catch { error = say("Copy the full address manually.", "Скопируйте полный адрес вручную.") + " " + value; }
   }
   async function bindAddress(network: string, value: string) {
-    order = await request<OfferFunding>(`/offers/funding/${id}/address`, session.token, { network, address: value.trim() });
+    if (!instructions) throw new Error("Missing deposit instructions");
+    const { leg } = instructions;
+    const address = value.trim();
+    const canonical = network === "solana" ? address : address.toLowerCase();
+    const signature = network === leg.chain ? undefined : await authorizeDestination(id, leg.recipient, canonical);
+    order = await request<OfferFunding>(`/offers/funding/${id}/address`, session.token, { network, address, signature });
   }
   async function proceed() {
     if (busy || !order || !instructions) return;
@@ -151,7 +157,7 @@
           <span>{say("Network reserve", "Резерв сети")}</span><b>{p2pFormatUnits((BigInt(leg.transfer_amount) - BigInt(leg.amount)).toString(), 9)} EVER</b>
         {/if}
       </div>
-      <span>{say("Temporary wallet", "Временный кошелёк")}</span>
+      <span>{selling ? say("Temporary wallet", "Временный кошелёк") : say("Deposit address", "Адрес депозита")}</span>
       <code>{leg.recipient}</code>
     </details>
     {#if deposit || payout}
@@ -163,7 +169,7 @@
             <button class="close" aria-label={say("Close", "Закрыть")} on:click={() => dismissed = true}>×</button>
             {#if deposit}
               {@const asset = selling ? "EVER" : token}
-              <span class="network">{networkLabel(leg.chain)} · {say("Temporary wallet", "Временный кошелёк")}</span>
+              <span class="network">{networkLabel(leg.chain)} · {selling ? say("Temporary wallet", "Временный кошелёк") : say("Deposit address", "Адрес депозита")}</span>
               <h2 id="qr-title">{say("Send", "Отправьте")} {p2pFormatUnits(leg.transfer_amount, selling ? 9 : 6)} {asset}</h2>
               <AddressQr address={leg.recipient} network={leg.chain} token={asset} />
               <div class="address">
@@ -193,7 +199,7 @@
         </dialog>
       {/if}
     {:else if pending && external}
-      <p>{say("Watching the temporary wallet. Do not send a second transfer.", "Проверяем временный кошелёк. Не отправляйте повторно.")}</p>
+      <p>{say("Watching for the deposit. Do not send a second transfer.", "Проверяем поступление средств. Не отправляйте повторно.")}</p>
     {:else if pending}
       <p>{say("Do not send twice. If the wallet closed, enter the transaction hash to resume tracking.", "Не отправляйте повторно. Если кошелёк закрылся, укажите хеш транзакции для проверки.")}</p>
       <input bind:value={reference} placeholder={say("Transaction hash", "Хеш транзакции")} />

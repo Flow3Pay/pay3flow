@@ -66,29 +66,23 @@ spec:
                   name: pay3flow-secrets
                   key: OTC_FEE_RECIPIENTS
                   optional: true
-            - name: OTC_TREASURY_KEY_ETHEREUM
+            - name: OTC_INTENTS_VAULT
               valueFrom:
                 secretKeyRef:
                   name: pay3flow-secrets
-                  key: OTC_TREASURY_KEY_ETHEREUM
+                  key: OTC_INTENTS_VAULT
                   optional: true
-            - name: OTC_TREASURY_KEY_SOLANA
+            - name: OTC_INTENTS_SWAP_VAULT
               valueFrom:
                 secretKeyRef:
                   name: pay3flow-secrets
-                  key: OTC_TREASURY_KEY_SOLANA
+                  key: OTC_INTENTS_SWAP_VAULT
                   optional: true
-            - name: OTC_TREASURY_KEY_NEAR
+            - name: OTC_COMMAND_KEY
               valueFrom:
                 secretKeyRef:
                   name: pay3flow-secrets
-                  key: OTC_TREASURY_KEY_NEAR
-                  optional: true
-            - name: OTC_TREASURY_KEY_TON
-              valueFrom:
-                secretKeyRef:
-                  name: pay3flow-secrets
-                  key: OTC_TREASURY_KEY_TON
+                  key: OTC_COMMAND_KEY
                   optional: true
             - name: OTC_TON_API_KEY
               valueFrom:

@@ -27,6 +27,12 @@ const FEE_SWEEP_THRESHOLD_UNITS: u128 = 1_000_000;
 /// never holds the reserve in full and must not be asked for it again.
 const EVER_PAYOUT_FEE_ALLOWANCE_UNITS: u128 = 2_000_000;
 
+pub(super) fn ever_refundable(credit: u128) -> Result<u128> {
+    credit
+        .checked_sub(EVER_PAYOUT_FEE_ALLOWANCE_UNITS)
+        .filter(|v| *v > 0)
+        .ok_or_else(|| invalid("EVER credit cannot cover the refund network fee"))
+}
 fn ever_required_balance(units: u128) -> Result<u128> {
     units
         .checked_add(EVER_PAYOUT_FEE_ALLOWANCE_UNITS)
@@ -2860,8 +2866,51 @@ impl Service {
         Ok((units, payee))
     }
 
-    async fn ever_settlement_tick(&self) -> Result<()> {
-        if !self.cfg.temp_wallets {
+    pub(super) async fn verify_ever_receipt(
+        &self,
+        transaction: &Value,
+        source: &str,
+        payee: &str,
+        units: u128,
+    ) -> Result<()> {
+        // EverWallet uses IGNORE_ERRORS. Successful computation alone
+        // does not prove that the booked internal message was emitted.
+        let outgoing = transaction["out_messages"]
+            .as_array()
+            .and_then(|messages| match messages.as_slice() {
+                [message] => Some(message),
+                _ => None,
+            })
+            .ok_or_else(|| invalid("EVER payout message is missing or ambiguous"))?;
+        if outgoing["src"] != source
+            || outgoing["dst"] != payee
+            || outgoing["bounced"] != false
+            || super::chain::number(&outgoing["value"])? != units
+        {
+            return Err(invalid(
+                "EVER outgoing payment differs from the booked payout",
+            ));
+        }
+        let message = outgoing["id"]
+            .as_str()
+            .ok_or_else(|| invalid("EVER payment has no message id"))?;
+        let receipt = self.ever_agree(
+                "query($id:String!){transactions(filter:{in_msg:{eq:$id}},limit:1){status account_addr balance_delta bounce{bounce_type}}}",
+                json!({"id":message}),
+            ).await?;
+        let received = &receipt["transactions"][0];
+        if received["status"] != 3
+            || received["account_addr"] != payee
+            || !received["bounce"].is_null()
+            || super::chain::number(&received["balance_delta"])? == 0
+        {
+            return Err(invalid("EVER receiving credit is not finalized"));
+        }
+        Ok(())
+    }
+
+    pub(super) async fn ever_settlement_tick(&self) -> Result<()> {
+        if !self.cfg.temp_wallets && self.cfg.intents_vault.is_none() {
             return Ok(());
         }
         let client = self.pool.get().await?;
@@ -2963,39 +3012,8 @@ impl Service {
                 .await?;
                 return Ok(());
             }
-            // EverWallet uses IGNORE_ERRORS. Successful computation alone
-            // does not prove that the booked internal message was emitted.
-            let outgoing = transaction["out_messages"]
-                .as_array()
-                .and_then(|messages| match messages.as_slice() {
-                    [message] => Some(message),
-                    _ => None,
-                })
-                .ok_or_else(|| invalid("EVER payout message is missing or ambiguous"))?;
-            if outgoing["src"] != row.address
-                || outgoing["dst"] != payee
-                || outgoing["bounced"] != false
-                || super::chain::number(&outgoing["value"])? != units
-            {
-                return Err(invalid(
-                    "EVER outgoing payment differs from the booked payout",
-                ));
-            }
-            let message = outgoing["id"]
-                .as_str()
-                .ok_or_else(|| invalid("EVER payment has no message id"))?;
-            let receipt = self.ever_agree(
-                "query($id:String!){transactions(filter:{in_msg:{eq:$id}},limit:1){status account_addr balance_delta bounce{bounce_type}}}",
-                json!({"id":message}),
-            ).await?;
-            let received = &receipt["transactions"][0];
-            if received["status"] != 3
-                || received["account_addr"] != payee
-                || !received["bounce"].is_null()
-                || super::chain::number(&received["balance_delta"])? == 0
-            {
-                return Err(invalid("EVER receiving credit is not finalized"));
-            }
+            self.verify_ever_receipt(transaction, &row.address, &payee, units)
+                .await?;
             // The buyer receives EVER first. The USD worker only releases the
             // withheld seller stablecoin once this row is marked paid, so a
             // seller can never be paid before the buyer has the asset.

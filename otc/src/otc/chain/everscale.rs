@@ -162,6 +162,44 @@ impl Service {
             Ok(None)
         }
     }
+    /// A fresh, expired QR wallet may contain a smaller transfer. Only a
+    /// single unambiguous finalized receipt can establish its return address.
+    pub(crate) async fn short_ever_deposit(&self, leg: &Leg) -> Result<Option<Evidence>> {
+        let query=format!("query($address:String!){{transactions(filter:{{account_addr:{{eq:$address}}}},limit:2){{{FIELDS}}}}}");
+        let data = self
+            .ever_agree(&query, json!({"address":leg.recipient}))
+            .await?;
+        let rows = data["transactions"]
+            .as_array()
+            .ok_or_else(|| invalid("missing EVER transactions"))?;
+        let [tx] = rows.as_slice() else {
+            return Ok(None);
+        };
+        let message = &tx["in_message"];
+        let sender = message["src"]
+            .as_str()
+            .ok_or_else(|| invalid("missing QR sender"))?;
+        let value = number(&message["value"])?;
+        if (!leg.sender.is_empty() && leg.sender != sender)
+            || value >= super::super::amount::integer(&leg.transfer_amount)?
+        {
+            return Ok(None);
+        }
+        let credit = number(&tx["balance_delta"])?.min(value);
+        let amount = super::super::temp_settle::ever_refundable(credit)?;
+        let actual = Leg {
+            sender: sender.into(),
+            amount: amount.to_string(),
+            transfer_amount: value.to_string(),
+            ..leg.clone()
+        };
+        let proof = deal_receipt(tx, &actual)?;
+        if !proof.finalized || !proof.successful {
+            return Err(invalid("short EVER deposit pending finality"));
+        }
+        Ok(Some(proof))
+    }
+
     pub(crate) async fn everscale_scan(
         &self,
     ) -> Result<(Value, String, chrono::DateTime<Utc>, u64)> {

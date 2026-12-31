@@ -111,7 +111,12 @@ def check_deployments(objects):
         env = {item["name"]: item for item in container["env"]}
         databases.add(json.dumps(env["DATABASE_URL"]))
         assert ("TG_BOT_TOKEN" in env) == (role == "users")
-        assert ("OTC_TREASURY_KEY_TON" in env) == (role == "otc")
+        assert not any(name.startswith("OTC_TREASURY_KEY_") for name in env)
+        assert "OTC_OBSERVER_FUNCTION_KEY" not in env
+        assert "OTC_LEGACY_DRAIN" not in env
+        assert ("OTC_COMMAND_KEY" in env) == (role == "otc")
+        for key in ("OTC_INTENTS_VAULT", "OTC_INTENTS_SWAP_VAULT", "OTC_FEE_RECIPIENTS"):
+            assert (key in env) == (role in ("users", "otc"))
     assert len(images) == len(ROLES) and len(databases) == 1
 
 
@@ -127,6 +132,8 @@ def deployments(paths):
         assert service["build"]["args"]["SERVICE"] == role
         assert service["build"]["dockerfile"] == "deploy/service.Dockerfile"
         assert not service.get("command")
+        assert not service["environment"]["OTC_OBSERVER_FUNCTION_KEY"]
+        assert not any(v for k, v in service["environment"].items() if k.startswith("OTC_TREASURY_KEY_"))
     assert len({item["environment"]["DATABASE_URL"] for item in roles}) == 1
     assert all("ports" not in item for item in roles)
     assert services["backend"]["ports"][0]["published"] == "8080"
@@ -153,6 +160,10 @@ def deployments(paths):
         for path, _, _ in paths:
             assert any(path == prefix or path.startswith(prefix + "/") for prefix in prefixes), path
     original = yaml.safe_load(Path("deploy/backend.yaml.in").read_text())
+    old = original["spec"]["template"]["spec"]["containers"][0]
+    old["env"] = [item for item in old["env"] if not item["name"].startswith("OTC_INTENTS_")]
+    old["env"].extend({"name": name, "value": "legacy"} for name in
+                      ("OTC_TREASURY_KEY_SOLANA", "OTC_OBSERVER_FUNCTION_KEY", "OTC_LEGACY_DRAIN"))
     original["status"] = {"readyReplicas": 1}
     migrated = resources(subprocess.check_output(
         ["ruby", "deploy/render.rb", "--split-backend", "localhost/pay3flow/backend:test"],

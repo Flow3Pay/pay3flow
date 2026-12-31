@@ -11,12 +11,13 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 mod qr_observers;
+mod vault;
 
 fn config() -> Config {
     Config { enabled:true, demo:true, origin:"https://app.example".into(), relay_origin:"https://relay.example".into(),matcher_actor:"https://relay.example/actors/matcher".into(),desk_actor:"https://relay.example/actors/desk".into(),desk_name:"Fixture desk".into(),ever_resource:"https://assets.example/native-ever-everscale-42".into(),usdt_resource:"https://assets.example/usdt-ethereum-1-dac17f958d2ee523a2206206994597c13d831ec7".into(),ever_wallet:format!("0:{}","a".repeat(64)),usdt_wallet:format!("0x{}","a".repeat(40)),ever_gas_reserve:"1".into(),eth_gas_reserve:"0.01".into(),min_usdt:"1".into(),max_usdt:"100000".into(),quote_seconds:120,payment_seconds:300,payout_seconds:600,staffed_utc_start:0,staffed_utc_end:24,support_owner:"support".into(),incident_owner:"engineer".into(),incident_backup:"backup".into(),refund_policy:"Return verified payment to the booked proved customer wallet after original payout is resolved.".into(),net_delivery_policy:"Verify exact balance increase; quoted receiving allowance covers recipient transaction cost.".into(),..Config::default() }
 }
 
-fn rpc_test_service() -> Service {
+pub(super) fn rpc_test_service() -> Service {
     Service {
         secrets_key: Arc::from("fixture-key"),
         wallets: pay3flow_wallets::Service {
@@ -1565,6 +1566,12 @@ async fn short_payment_can_only_refund_the_verified_actual_amount() {
 /// Isolated service for direct peer-to-peer settlement. The Ethereum RPC answers
 /// twice as two independent readers, so quorum reads behave as they do in production.
 async fn p2p_fixture() -> (Service, tokio::task::JoinHandle<()>, String, String) {
+    fixture_with_vault(Default::default()).await
+}
+
+async fn fixture_with_vault(
+    scenario: vault::Scenario,
+) -> (Service, tokio::task::JoinHandle<()>, String, String) {
     let url = std::env::var("OTC_TEST_DATABASE_URL")
         .expect("set OTC_TEST_DATABASE_URL to an isolated PostgreSQL database");
     let root = crate::db::build_pool(&url).await.unwrap();
@@ -1593,7 +1600,7 @@ async fn p2p_fixture() -> (Service, tokio::task::JoinHandle<()>, String, String)
     cfg.everwallet_code_hashes = vec![super::everwallet::CODE_HASH.to_string()];
     cfg.fee_recipients
         .insert("ethereum".into(), format!("0x{}", "f".repeat(40)));
-    let app = axum::Router::new().route(
+    let app = vault::routes(pool.clone(), scenario).route(
         "/",
         axum::routing::post(|axum::Json(body): axum::Json<Value>| async move {
             axum::Json(json!({
@@ -3201,8 +3208,21 @@ async fn solana_usdt_to_ton_checks_delivery_before_accept_and_retries_before_sig
         payment_source_asset_id: Some(SOL.into()),
         ..acceptance()
     };
+    // A drain host can only resume an old order. Recreate the historic
+    // database state through the pre-migration booking code below.
+    assert!(matches!(
+        service.accept_offer(&taker, id, "accept", source()).await,
+        Err(super::Error::Conflict(_))
+    ));
+    let mut db = service.pool.get().await.unwrap();
     let error = service
-        .accept_offer(&taker, id, "accept", source())
+        .create_legacy_trade(
+            db.transaction().await.unwrap(),
+            &taker,
+            id,
+            "accept",
+            source(),
+        )
         .await
         .unwrap_err();
     assert!(
@@ -3214,7 +3234,13 @@ async fn solana_usdt_to_ton_checks_delivery_before_accept_and_retries_before_sig
 
     available.store(true, Ordering::SeqCst);
     let deal = service
-        .accept_offer(&taker, id, "accept", source())
+        .create_legacy_trade(
+            db.transaction().await.unwrap(),
+            &taker,
+            id,
+            "accept",
+            source(),
+        )
         .await
         .unwrap();
     let trade = deal_id(&deal).await;
@@ -3417,50 +3443,17 @@ async fn solana_usdt_to_ton_checks_delivery_before_accept_and_retries_before_sig
     assert_eq!(trade_state(&service, trade).await, "completed");
     assert!(quotes.try_recv().is_err());
 
-    // A mirror pays the exact same quote up front, before either public row
-    // can be taken. The matching worker must not ask the seller to accept.
-    let cfg = Arc::make_mut(&mut service.cfg);
-    cfg.p2p_chain_rpcs
-        .insert("ton".into(), cfg.p2p_chain_rpcs["solana"].clone());
-    cfg.fee_recipients
-        .insert("solana".into(), bs58::encode([4; 32]).into_string());
+    // TON is only served during recovery. Neither drain mode nor a new
+    // Intents installation may accept a fresh TON deposit.
     let mut ask = funding_request(false, None);
     ask.offer.stablecoin_network = "ton".into();
     ask.offer.stablecoin_asset_id = Some(TON.into());
     ask.offer.usdt_address = PAYEE.into();
-    ask.offer.usdt_amount = "1".into();
-    let sale = service.fund_offer(&owner, "fund-sale", ask).await.unwrap();
-    let selected = deposit(&service, &sale).await;
-    let mut bid = funding_request(true, Some(selected));
-    bid.offer.stablecoin_network = "solana".into();
-    bid.offer.stablecoin_asset_id = Some(SOL.into());
-    bid.offer.usdt_address = bs58::encode([3; 32]).into_string();
-    bid.offer.usdt_amount = "1".into();
-    let mirror = service
-        .fund_offer(&taker, "fund-mirror", bid)
-        .await
-        .unwrap();
-    let dry = quotes.try_recv().unwrap();
-    assert_eq!(dry["swapType"], "EXACT_OUTPUT");
-    assert_eq!(dry["recipient"], PAYEE);
-    assert_eq!(dry["amount"], "1000000");
-    assert_eq!(
-        dry["refundTo"],
-        mirror["attempt"]["instructions"]["leg"]["recipient"]
-    );
-    assert_eq!(
-        mirror["attempt"]["instructions"]["call"]["amount"],
-        "1146123"
-    );
-    deposit(&service, &mirror).await;
-    let payouts = wallets::due_ever_payouts(&client).await.unwrap();
-    assert_eq!(payouts.len(), 1);
-    let matched = &payouts[0].body;
-    assert_eq!(matched["fee_policy"]["net_units"], "1000000");
-    assert_eq!(matched["fee_policy"]["route_cost_units"], "116123");
-    assert_eq!(matched["temp_wallet"]["asset_id"], SOL);
-    assert_eq!(matched["stablecoin_asset_id"], TON);
-    assert_eq!(matched["usdt_payee"], PAYEE);
+    assert!(matches!(
+        service.fund_offer(&owner, "fund-sale", ask).await,
+        Err(super::Error::Disabled)
+    ));
+    drop(db);
     drop(client);
     rpc.abort();
     cleanup(service, task).await;
@@ -3474,8 +3467,7 @@ async fn ever_forwarding_recovers_without_paying_twice_or_releasing_usd_early() 
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     let (mut service, task, owner, taker) = p2p_fixture().await;
-    Arc::make_mut(&mut service.cfg).temp_wallets = true;
-    Arc::make_mut(&mut service.cfg).temp_gas_reserve = "0.000000000000000001".into();
+    vault::enable(&mut service);
     let sale = service
         .fund_offer(&owner, "ask", funding_request(false, None))
         .await
@@ -3530,7 +3522,8 @@ async fn ever_forwarding_recovers_without_paying_twice_or_releasing_usd_early() 
         vec![format!("{base}/a"), format!("{base}/b")];
     let advance =
         "UPDATE otc_temp_settlements SET updated_at=now()-interval '3 minutes' WHERE trade_id=$1";
-    service.temp_settlement_tick().await.unwrap();
+    service.vault_tick().await.unwrap();
+    service.ever_settlement_tick().await.unwrap();
     assert_eq!(
         workers::stalled_settlements(&client).await.unwrap(),
         vec![(trade, "ever_underfunded".into())]
@@ -3547,7 +3540,7 @@ async fn ever_forwarding_recovers_without_paying_twice_or_releasing_usd_early() 
     assert!(wallets::due_ever_payouts(&client).await.unwrap().is_empty());
     stage.store(1, Ordering::SeqCst);
     client.execute(advance, &[&trade]).await.unwrap();
-    service.temp_settlement_tick().await.unwrap();
+    service.ever_settlement_tick().await.unwrap();
     assert_eq!(
         service.p2p_deal(&owner, trade).await.unwrap()["deal"]["settlement_phase"],
         "ever_submitted"
@@ -3555,7 +3548,7 @@ async fn ever_forwarding_recovers_without_paying_twice_or_releasing_usd_early() 
     let original = messages.try_recv().unwrap();
     assert_eq!(original, messages.try_recv().unwrap());
     client.execute(advance, &[&trade]).await.unwrap();
-    service.temp_settlement_tick().await.unwrap();
+    service.ever_settlement_tick().await.unwrap();
     for _ in 0..2 {
         let retry = messages.try_recv().unwrap();
         assert_eq!(retry["body"], original["body"]);
@@ -3565,7 +3558,7 @@ async fn ever_forwarding_recovers_without_paying_twice_or_releasing_usd_early() 
     let previous: String = client.query_one(expire, &[&trade]).await.unwrap().get(0);
     // Expired on an undeployed, funded wallet. The replacement is stored
     // before failover and a stale worker cannot overwrite it.
-    service.temp_settlement_tick().await.unwrap();
+    service.ever_settlement_tick().await.unwrap();
     let fresh = messages.try_recv().unwrap();
     assert_ne!(fresh["id"], original["id"]);
     assert_eq!(messages.try_recv().unwrap(), fresh);
@@ -3586,10 +3579,15 @@ async fn ever_forwarding_recovers_without_paying_twice_or_releasing_usd_early() 
         stage.store(phase, Ordering::SeqCst);
         client.execute(advance, &[&trade]).await.unwrap();
         assert!(wallets::due_settlements(&client).await.unwrap().is_empty());
-        service.temp_settlement_tick().await.unwrap();
+        service.ever_settlement_tick().await.unwrap();
         assert!(messages.try_recv().is_err());
     }
-    assert_eq!(wallets::due_settlements(&client).await.unwrap().len(), 1);
+    assert!(wallets::due_settlements(&client).await.unwrap().is_empty());
+    for expected in ["delivery_pending", "completed", "completed"] {
+        service.vault_tick().await.unwrap();
+        assert_eq!(trade_state(&service, trade).await, expected);
+        assert!(messages.try_recv().is_err());
+    }
     drop(client);
     rpc.abort();
     cleanup(service, task).await;
@@ -3835,7 +3833,7 @@ async fn p2p_recovers_a_lost_wallet_reply_despite_an_rpc_outage_at_expiry() {
 #[ignore = "requires OTC_TEST_DATABASE_URL"]
 async fn guest_order_sessions_are_isolated_revocable_and_never_verify_wallets() {
     let (mut service, task, _, _) = p2p_fixture().await;
-    Arc::make_mut(&mut service.cfg).temp_wallets = true;
+    vault::enable(&mut service);
     let guest = service.guest_session().await.unwrap();
     let token = guest["token"].as_str().unwrap();
     assert_eq!(guest["wallets"], json!([]));
@@ -3860,6 +3858,7 @@ fn funding_request(buy: bool, target_id: Option<Uuid>) -> super::funding::Fundin
         (Direction::Sell, "b")
     };
     super::funding::FundingRequest {
+        destination_key: None,
         qr: None,
         target_id,
         offer: draft(direction, &format!("0x{}", address.repeat(40))),
@@ -3874,7 +3873,7 @@ fn deposit_proof(order: &Value) -> (Uuid, Uuid, Evidence) {
         serde_json::from_value(order["id"].clone()).unwrap(),
         Evidence {
             chain: leg.chain.clone(),
-            identity: Uuid::new_v4().to_string(),
+            identity: leg.recipient.replace(':', ""),
             leg,
             included_at: Utc::now(),
             canonical: true,
@@ -3894,8 +3893,31 @@ async fn deposit(service: &Service, order: &Value) -> Uuid {
     id
 }
 
+fn qr_signature(order: &Value, address: &str) -> String {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use ed25519_dalek::Signer;
+    let id = order["id"].as_str().unwrap();
+    let deposit = order["attempt"]["instructions"]["leg"]["recipient"]
+        .as_str()
+        .unwrap();
+    let message = format!("pay3flow/otc/v3\n{id}\n{deposit}\n{address}");
+    STANDARD.encode(
+        ed25519_dalek::SigningKey::from_bytes(&[7; 32])
+            .sign(message.as_bytes())
+            .to_bytes(),
+    )
+}
+
 fn qr_request(buy: bool) -> super::funding::FundingRequest {
     let mut request = funding_request(buy, None);
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    request.destination_key = Some(
+        STANDARD.encode(
+            ed25519_dalek::SigningKey::from_bytes(&[7; 32])
+                .verifying_key()
+                .to_bytes(),
+        ),
+    );
     request.qr = Some(super::funding::QrFunding {
         deposit: true,
         ever_address: String::new(),
@@ -3908,7 +3930,7 @@ fn qr_request(buy: bool) -> super::funding::FundingRequest {
 #[ignore = "requires OTC_TEST_DATABASE_URL"]
 async fn only_the_proven_deposit_sender_recovers_a_guests_published_order() {
     let (mut service, task, sender, receiver) = p2p_fixture().await;
-    Arc::make_mut(&mut service.cfg).temp_wallets = true;
+    vault::enable(&mut service);
     let db = service.pool.get().await.unwrap();
     let ever = format!("0:{}", "b".repeat(64));
     let stable = format!("0x{}", "d".repeat(40));
@@ -3968,9 +3990,7 @@ async fn only_the_proven_deposit_sender_recovers_a_guests_published_order() {
 async fn qr_deposit_requires_finality_an_immutable_destination_and_both_aml_scores() {
     use super::funding::FundingAddress;
     let (mut service, task, owner, _) = p2p_fixture().await;
-    let cfg = Arc::make_mut(&mut service.cfg);
-    cfg.temp_wallets = true;
-    cfg.temp_gas_reserve = "0.000000000000000001".into();
+    vault::enable(&mut service);
     let db = service.pool.get().await.unwrap();
     let actor = "guest:external";
     assert!(service
@@ -4011,6 +4031,7 @@ async fn qr_deposit_requires_finality_an_immutable_destination_and_both_aml_scor
         .unwrap();
     assert_eq!(service.public_offers(None).await.unwrap(), json!([]));
     let address = |network: &str, address: &str| FundingAddress {
+        signature: Some(qr_signature(&sell, address)),
         network: network.into(),
         address: address.into(),
     };
@@ -4068,13 +4089,21 @@ async fn qr_deposit_requires_finality_an_immutable_destination_and_both_aml_scor
     assert!(service.wallet(actor, "everscale").await.is_err());
 
     let mut buy = qr_request(true);
+    buy.offer.usdt_address = format!("0x{}", "9".repeat(40));
     buy.target_id = Some(id);
     let buyer = "guest:buyer";
     let order = service.fund_offer(buyer, "bid", buy).await.unwrap();
     let (attempt, id, mut payment) = deposit_proof(&order);
     let destination = format!("0:{}", "f".repeat(64));
     service
-        .funding_address(buyer, id, address("everscale", &destination))
+        .funding_address(
+            buyer,
+            id,
+            FundingAddress {
+                signature: Some(qr_signature(&order, &destination)),
+                ..address("everscale", &destination)
+            },
+        )
         .await
         .unwrap();
     payment.leg.sender = format!("0x{}", "9".repeat(40));
@@ -4110,7 +4139,7 @@ async fn qr_deposit_requires_finality_an_immutable_destination_and_both_aml_scor
 #[ignore = "requires OTC_TEST_DATABASE_URL"]
 async fn qr_expiry_without_a_destination_refunds_the_observed_sender() {
     let (mut service, task, _, _) = p2p_fixture().await;
-    Arc::make_mut(&mut service.cfg).temp_wallets = true;
+    vault::enable(&mut service);
     let db = service.pool.get().await.unwrap();
     let order = service
         .fund_offer("guest:test", "expiry", qr_request(false))
@@ -4144,9 +4173,7 @@ async fn qr_expiry_without_a_destination_refunds_the_observed_sender() {
 async fn background_publication_and_selected_mirror_are_atomic() {
     use super::repo::{funding, p2p, temp_wallets};
     let (mut service, task, owner, taker) = p2p_fixture().await;
-    let cfg = Arc::make_mut(&mut service.cfg);
-    cfg.temp_wallets = true;
-    cfg.temp_gas_reserve = "0.000000000000000001".into();
+    vault::enable(&mut service);
     let db = service.pool.get().await.unwrap();
     let sell = service
         .fund_offer(&owner, "first", funding_request(false, None))
@@ -4221,6 +4248,18 @@ async fn background_publication_and_selected_mirror_are_atomic() {
         funding::view(&db, &owner, first).await.unwrap()["state"],
         "open"
     );
+    assert!(buy["attempt"]["instructions"]["temp_wallet_id"].is_null());
+    assert_eq!(buy["attempt"]["instructions"]["leg"]["amount"], "30900000");
+    assert!(db
+        .query("SELECT id FROM otc_temp_wallets WHERE role<>'ever'", &[])
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(temp_wallets::due_ever_payouts(&db)
+        .await
+        .unwrap()
+        .is_empty());
+    service.vault_tick().await.unwrap();
     let payouts = temp_wallets::due_ever_payouts(&db).await.unwrap();
     assert_eq!(payouts.len(), 1);
     assert_eq!(
@@ -4238,7 +4277,18 @@ async fn background_publication_and_selected_mirror_are_atomic() {
             .len(),
         1
     );
-    p2p::finish_trade(&db, &payouts[0].trade_id).await.unwrap();
+    temp_wallets::set_ever_state(&db, &payouts[0].trade_id, "paid", Some("proof"), None)
+        .await
+        .unwrap();
+    for expected in ["accrued", "collected", "collected"] {
+        service.vault_tick().await.unwrap();
+        let fee: String = db
+            .query_one("SELECT state FROM otc_p2p_fees", &[])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(fee, expected);
+    }
     for (actor, id) in [(&owner, second), (&taker, bid)] {
         assert_eq!(
             funding::view(&db, actor, id).await.unwrap()["state"],
@@ -4269,13 +4319,17 @@ async fn background_publication_and_selected_mirror_are_atomic() {
     );
     let refunds = temp_wallets::due_ever_payouts(&db).await.unwrap();
     assert_eq!(refunds.len(), 1);
-    assert_eq!(
-        temp_wallets::refundable_settlements(&db)
-            .await
-            .unwrap()
-            .len(),
-        1
-    );
+    assert!(temp_wallets::refundable_settlements(&db)
+        .await
+        .unwrap()
+        .is_empty());
+    for state in ["refunding", "refunded", "refunded"] {
+        service.vault_tick().await.unwrap();
+        assert_eq!(
+            funding::view(&db, &taker, lost).await.unwrap()["state"],
+            state
+        );
+    }
     assert_eq!(
         refunds[0].body["ever_payee"],
         format!("0:{}", "b".repeat(64))
@@ -4288,9 +4342,7 @@ async fn background_publication_and_selected_mirror_are_atomic() {
 #[ignore = "requires OTC_TEST_DATABASE_URL"]
 async fn background_matching_in_either_order_and_concurrently() {
     let (mut service, task, owner, taker) = p2p_fixture().await;
-    let cfg = Arc::make_mut(&mut service.cfg);
-    cfg.temp_wallets = true;
-    cfg.temp_gas_reserve = "0.000000000000000001".into();
+    vault::enable(&mut service);
     let db = service.pool.get().await.unwrap();
     for i in 0..3 {
         let buy = service
@@ -4327,9 +4379,7 @@ async fn background_matching_in_either_order_and_concurrently() {
 async fn background_expiry_returns_both_late_and_unmatched_deposits_once() {
     use super::repo::{funding, temp_wallets};
     let (mut service, task, owner, taker) = p2p_fixture().await;
-    let cfg = Arc::make_mut(&mut service.cfg);
-    cfg.temp_wallets = true;
-    cfg.temp_gas_reserve = "0.000000000000000001".into();
+    vault::enable(&mut service);
     let mut db = service.pool.get().await.unwrap();
     let ask = service
         .fund_offer(&owner, "ask", funding_request(false, None))
@@ -4369,13 +4419,17 @@ async fn background_expiry_returns_both_late_and_unmatched_deposits_once() {
         .is_empty());
     let refunds = temp_wallets::due_ever_payouts(&db).await.unwrap();
     assert_eq!(refunds.len(), 1);
-    assert_eq!(
-        temp_wallets::refundable_settlements(&db)
-            .await
-            .unwrap()
-            .len(),
-        1
-    );
+    assert!(temp_wallets::refundable_settlements(&db)
+        .await
+        .unwrap()
+        .is_empty());
+    for state in ["refunding", "refunded", "refunded"] {
+        service.vault_tick().await.unwrap();
+        assert_eq!(
+            funding::view(&db, &taker, bid).await.unwrap()["state"],
+            state
+        );
+    }
     assert!(db
         .query("SELECT id FROM otc_p2p_fees", &[])
         .await
@@ -4399,22 +4453,28 @@ async fn background_expiry_returns_both_late_and_unmatched_deposits_once() {
 #[tokio::test]
 #[ignore = "requires OTC_TEST_DATABASE_URL"]
 async fn background_worker_finds_and_finalizes_ever_without_a_browser_reference() {
-    check_background_ever(false).await;
+    check_background_ever(false, false).await;
 }
 
 #[tokio::test]
 #[ignore = "requires OTC_TEST_DATABASE_URL"]
 async fn qr_worker_discovers_ever_sender_only_after_finality() {
-    check_background_ever(true).await;
+    check_background_ever(true, false).await;
 }
 
-async fn check_background_ever(external: bool) {
+#[tokio::test]
+#[ignore = "requires OTC_TEST_DATABASE_URL"]
+async fn short_qr_ever_refunds_only_the_final_credit_less_gas() {
+    check_background_ever(true, true).await;
+}
+
+async fn check_background_ever(external: bool, short: bool) {
     use super::repo::funding;
     use axum::{routing::post, Json, Router};
     use std::sync::atomic::{AtomicBool, Ordering};
 
     let (mut service, task, owner, _) = p2p_fixture().await;
-    Arc::make_mut(&mut service.cfg).temp_wallets = true;
+    vault::enable(&mut service);
     let mut request = funding_request(false, None);
     if external {
         request.qr = qr_request(false).qr;
@@ -4431,6 +4491,10 @@ async fn check_background_ever(external: bool) {
         assert!(leg.sender.is_empty());
         leg.sender = format!("0:{}", "7".repeat(64));
     }
+    if short {
+        leg.amount = "1000000000".into();
+        leg.transfer_amount = "1001000000".into();
+    }
     let sender = leg.sender.clone();
     let at = Utc::now().timestamp() + 2;
     let app = Router::new().route(
@@ -4440,7 +4504,8 @@ async fn check_background_ever(external: bool) {
             let hash = "3".repeat(64);
             assert!(
                 vars["id"] == hash
-                    || (vars["address"] == leg.recipient && vars["after"].as_i64().unwrap() <= at)
+                    || (vars["address"] == leg.recipient
+                        && vars["after"].as_i64().unwrap_or(0) <= at)
             );
             let reply = json!({"data":{"transactions":[{
                 "id":hash,"now":at,"status":if observed.load(Ordering::SeqCst) {3} else {1},
@@ -4458,6 +4523,28 @@ async fn check_background_ever(external: bool) {
         vec![format!("{base}/a"), format!("{base}/b")];
 
     let db = service.pool.get().await.unwrap();
+    if short {
+        db.execute(
+            "UPDATE otc_offer_funding SET expires_at=now()-interval '1 minute' WHERE id=$1",
+            &[&id],
+        )
+        .await
+        .unwrap();
+        finalized.store(true, Ordering::SeqCst);
+        service.p2p_tick().await.unwrap();
+        let body: Value = db
+            .query_one("SELECT body FROM otc_p2p_trades WHERE offer_id=$1", &[&id])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(body["offer_refund"], "ever");
+        assert_eq!(body["ever_payee"], sender);
+        assert_eq!(body["ever_units"], "998000000");
+        rpc.abort();
+        drop(db);
+        cleanup(service, task).await;
+        return;
+    }
     service.p2p_tick().await.unwrap();
     let seen = funding::view(&db, &owner, id).await.unwrap();
     if external {

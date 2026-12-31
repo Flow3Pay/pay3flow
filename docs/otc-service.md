@@ -2,21 +2,18 @@
 
 The `/#/otc` terminal trades native EVER on Everscale mainnet (global ID 42,
 9 decimals) for six-decimal USDT or USDC. Customers sign their own deposits.
-For funded public orders the backend holds the deposits and signs transfers
-from platform-owned [temporary wallets](OTC_TEMP_MULTICHAIN_WALLETS.md).
+For funded public orders a [NEAR Intents contract](otc-intents.md) holds
+the stablecoin. The backend still signs from a temporary EverWallet.
 The separate desk and Safe workflows are described below.
 
 ## Setup
 
 ### Background P2P orders
 
-Enable `public_offers_enabled`, `p2p_enabled` and `OTC_TEMP_WALLETS=1` on
-the same deployment. Configure mainnet readers, wallet login, a persistent
-`SECRETS_KEY`, the token catalogue, fee recipients and funded gas treasuries
-as described in the [temporary wallet runbook](otc-temp-wallet-runbook.md).
-Keep the worker, keys and readers available through final settlement or refund.
-The service never needs a customer's private key. The temporary wallet switch
-defaults to off. With P2P enabled, disabling custody blocks new orders.
+Follow the [contract build, deployment and migration guide](otc-intents.md).
+The supported stablecoin networks are Ethereum, Solana and NEAR. Keep the
+EVER and NEAR workers running. [Automatic refills](otc-intents.md#automatic-near-refills) use earned service fees. Deployment
+devices can remain offline throughout settlement and refunds.
 
 The terminal reads `background_offers`, `funding_available` and
 `funding_networks` from `GET /api/otc/config`. The chart spans the page above
@@ -37,14 +34,15 @@ When `qr_funding` is true, **Create order** also works without a wallet login.
 The browser sends from a connected paying wallet as usual. Otherwise it shows
 the exact amount including fees or reserve, the network and a QR code containing
 only the single-use address. **Copy** copies the whole address. Use your own
-wallet for a single transfer. Refunds return to the observed sender, which can
-be a pooled address for withdrawals from custodial exchanges. Send EVER with
+wallet for a single transfer. Buyers enter the sending wallet before receiving a deposit QR.
+1Click fixes this refund address when quoting. EVER refunds go to the
+observed sender. Avoid withdrawals from custodial exchanges with pooled addresses. Send EVER with
 bounce disabled. External payments have no WalletConnect supplement.
 
 | Connected wallets | Sell EVER | Buy EVER |
 | --- | --- | --- |
-| Neither | Deposit QR, then stablecoin address | Deposit QR, then EVER address |
-| EVER | Wallet transfer, then stablecoin address | Stablecoin deposit QR |
+| Neither | Deposit QR, then stablecoin address | Sender address, deposit QR, then EVER address |
+| EVER | Wallet transfer, then stablecoin address | Sender address, then stablecoin deposit QR |
 | Stablecoin | EVER deposit QR | Wallet transfer, then EVER address |
 | Both | Wallet transfer | Wallet transfer |
 
@@ -105,21 +103,18 @@ and [Tonkeeper](https://cdn.prod.website-files.com/614c99cf4f23700c8aa3752a/6789
    browser identifier, or wallet connection without proof cannot recover orders.
 2. Include `qr` alongside `offer` and `target_id` in the funding request.
    Use `qr.deposit=true` for an external deposit and `false` for a wallet
-   payment with a missing destination. Set `qr.ever_address` and
-   `offer.usdt_address` to the corresponding known addresses or empty strings
-   for missing legs. A connected payer must be specified. An external transfer
+   payment with a missing destination. A buyer must set `offer.usdt_address`
+   to the sending wallet for 1Click refunds. A seller can leave
+   `qr.ever_address` empty for external payments. An external transfer
    always uses `payment_walletconnect=false`.
-3. For TON and NEAR, save the sender via
-   `POST /api/otc/offers/funding/{id}/address` with `network` and `address`
-   and submit the transaction reference to the attempt's `submit_path`.
-   For TON, copy the sending wallet’s 64-digit hexadecimal transaction hash
-   or incoming message hash. The observer checks the sender and transfer on
-   both readers. For NEAR, use the base58 transaction hash.
-   On Everscale, EVM and Solana, observers locate the transfer at the reserved
-   address and bind the sender only after validating chain evidence.
-4. If `destination_pending` is true, post the payout address to the same
-   address endpoint. Only the owner can fill a missing address. Retrying
-   the same value while pending is safe. Replacements are rejected.
+3. A missing payout requires a browser-generated `destination_key` at
+   creation. The [signing format](otc-intents.md#qr-and-refunds) binds a
+   later confirmation to this order. Save the key in the originating browser.
+   Observers verify the deposit on chain. The worker can recover a missing
+   NEAR transaction hash from 1Click.
+4. If `destination_pending` is true, post `network`, `address` and the
+   base64 `signature` to `POST /api/otc/offers/funding/{id}/address`.
+   Retrying the same value while pending is safe. Replacements are rejected.
    Both addresses enter the existing advisory FlowAML checks. The public
    order and its AML scores have the usual format.
 5. Confirming a transfer in the UI only advances the form. Chain finality
@@ -134,11 +129,11 @@ and [Tonkeeper](https://cdn.prod.website-files.com/614c99cf4f23700c8aa3752a/6789
    supply `target_id` only for an explicitly selected order. A verified EVER
    address sends or receives EVER. For EVM payments the paying address must
    also match the verified Ethereum account. Existing amount limits apply,
-   including the deployment's `min_usdt` (default 30) and network floors.
+   including the deployment's `min_usdt` (default 30) and live route limits.
 2. Review the returned `attempt.instructions.leg` and wallet call. A sale
    requires one ordinary non-bouncing EVER transfer including the forwarding
-   reserve. A purchase requires the seller's net plus the service fee, any
-   WalletConnect supplement and the cost of the booked exact-output route.
+   reserve. A purchase requires the seller's net plus the deployment fee (example 3%) and separate
+   infrastructure costs. The vault charges the same rate on every connector.
    Send `transfer_amount` in atomic units once. Each request reserves a fresh
    address. Repeating the key and request returns the saved instructions.
 3. Post the transaction hash in `reference` to
@@ -154,8 +149,11 @@ and [Tonkeeper](https://cdn.prod.website-files.com/614c99cf4f23700c8aa3752a/6789
    precedence. If it disappears, the worker refunds the deposit and never
    substitutes another order. Unmatched independent orders remain open.
 5. The same transaction marks both orders taken, assigns both deposits to
-   one trade and accrues the fee once. The worker verifies EVER delivery
-   before releasing the seller's stablecoin. Both offers settle together.
+   one trade and accrues the fee once. The EVER worker waits for a
+   finalized contract match and any required signed solver route. OTC
+   verifies the final EVER receipt and reports it to the contract. The
+   contract pays the seller, then collects the fee after confirmed delivery.
+   Both offers settle together.
    Neither trader needs to be online after depositing. My orders shows
    progress without requesting another signature. After recovery, the order
    links to the deposit status. Chat and unrelated guest trades stay private.
@@ -167,13 +165,13 @@ On mobile the sections stack in that order. History shows closed orders
 newest first, ten at a time. The private list includes records beyond the most
 recent 100, even when publication is paused.
 
-A cross-network purchase requires a matching seller before the buyer signs.
-The service binds the exact-output NEAR Intents quote to that seller and
-books the source cost on the buyer's deposit. A resting bid has already
-paid, so a later seller receives on the bid's network. Different networks
-without a booked route do not match. Custody settings determine whether the
-route pays the seller directly or through `usd_out`. A payout that cannot
-deliver the agreed net stays pending for retry or operator recovery.
+Either party can create the first order. An independent buyer prepays a
+delivery budget for the most expensive quoted network. A buyer selecting an
+existing seller prepays that route. The direct escrow holds native NEAR
+USDT or USDC. A NEAR seller receives the token directly. For Ethereum or
+Solana, the swap contract checks a signed 1Click quote for the full net
+amount. If no route fits the budget within 30 minutes of the contract lock,
+the worker starts refunds before releasing EVER.
 
 The private deposit window and the subsequent public listing each last 24
 hours. The owner can cancel an open listing via
@@ -327,6 +325,9 @@ selection remains local to the browser, and the studio says so instead of
 claiming that counterparties can see it.
 
 ### Wallet custody preference
+
+This setting applies to legacy routes only. The Intents contract pays the
+seller directly through the booked withdrawal route.
 
 The OTC API stores a separate custody preference for each canonical
 `(network,address)` pair. `GET /api/otc/wallet/custody?network=...&address=...`
@@ -522,14 +523,24 @@ selected route. The OTC asset catalog excludes TRON, and new TRON offers or
 acceptance of older TRON offers are rejected. The generator still supports TRON
 addresses for wallet tooling.
 `GET /api/otc/p2p/assets` returns the product floor as `min_stablecoin_amount`
-and per-network technical limits in `swap_minimums`. The buy-offer receiving
+and per-network technical limits in `swap_minimums` for legacy desk routes.
+For the vault, `swap_minimums` is empty and `effective_minimum` reflects the
+configured minimum. The exact quote checks the provider's current limits.
+The buy-offer receiving
 picker matches the published paying asset to its `destination_asset_ids` in
 the route catalog. Acceptance checks the booked source for cross-network
 payouts. Same-network deals use the exact booked token.
 
-Each P2P deal accrues a service fee exactly once from the gross USDT
+Each P2P deal accrues a service fee exactly once from the net stablecoin
 leg (`otc_p2p_fees`; startup also applies `core/migrations/otc_p2p_fees.sql`).
-The stablecoin payer pays 3%, rounded up to six decimals. Only a payer
+For [vault orders](otc-intents.md), the stablecoin payer pays the configured fraction of net (example 3%)
+rounded up to six decimals in the input asset. WalletConnect adds nothing.
+The contract reserves earned fees for gas on both contracts and transfers the excess to the configured NEAR account in the same NEP-141 token. Unpaid instructions consume no on-chain gas. Below the emergency threshold new instructions pause while the workers continue settlement and refills. The execution charge and any unused routing budget go to the
+separate costs account fixed at deployment.
+
+### Legacy fee collection
+
+For legacy routes the stablecoin payer pays 3%, rounded up to six decimals. Only a payer
 booking WalletConnect adds the operator's `OTC_CONNECTION_FEE_USDT`
 supplement (default `0.50`, set `0` to disable). For a permitted 1 USDT order
 the gross is 1.03 USDT with a direct wallet and 1.53 USDT with WalletConnect
@@ -667,15 +678,13 @@ that may already be on chain.
 1. Run the normal backend database setup. Startup applies the additive `core/migrations/otc.sql` and `core/migrations/otc_escrow.sql` migrations. Use separate databases for demo and live: the first enabled worker binds the database mode, and demo quotes remain unsignable after a configuration switch. OTC records use separate tables from the legacy acquiring/exchange simulation ledger. Preserve the database, JWT secret and encryption key across restarts.
 2. Copy `otc/otc.example.json` outside version control. Set `OTC_CONFIG_FILE` to that absolute path in the backend environment. Without it the route is disabled. The example intentionally cannot enable live quotes.
 3. Record the onboarded desk identity, canonical lowercase desk wallets, inventory and gas, two independently operated HTTPS RPC endpoints per chain, approved deployed single-key EverWallet code hashes, limits, UTC staffed hours, three deadline durations, refund/net-delivery policies, support owner, incident lead and backup, tested alert webhook, independent external heartbeat receiver, and operating/live-gate evidence. Configure stable asset-definition IRIs that identify the precise chain and deployment. The issuer address is fixed in the adapter and its precision is checked on chain.
-4. Set the normal backend `SECRETS_KEY` and `JWT_SECRET` to strong persistent values (at least 32 characters for live OTC), and configure the externally served ActivityPub origin. Check the repository's normal configuration mapping for these values. Actor credentials are encrypted with the application encryption key; customer and desk login wallet signing keys are never uploaded or stored. Platform-owned temporary intermediary wallets are the only custody exception. With `OTC_TEMP_WALLETS=1` (default off), configured EVM, NEAR, Solana and TON routes can accept stablecoins into a temporary wallet. That wallet pays a same-network recipient directly. For cross-network deals it funds the exact-output NEAR Intents quote. Intents pays the booked recipient directly when the receiving wallet has custody turned off (the default), or delivers to `usd_out` when custody is enabled and the destination has a configured signer. `usd_out` then pays the booked net. The treasury funds the gas shortfall on each temporary wallet. Solana includes live ATA rent, and NEAR can register the recipient as part of the transfer at the token contract's current NEP-145 minimum. The worker persists each signed transfer before broadcasting and records final customer delivery before settling the fee. The booked refund path can return a deposit to its payer when the deal expires or is cancelled before a payout was signed. `/api/otc/p2p/assets` shows readiness for each configured custody network.
-
-The permanent treasury is the platform's main wallet. It pays native gas to deal wallets and receives the service fee (`OTC_FEE_RECIPIENTS`), and every custody flow assumes that one wallet does both. Point it at the main wallet with `scripts/setup-treasury "<mnemonic>"`: the script derives the address, seals the seed under `SECRETS_KEY` and rewrites that chain's treasury row, so the backend signs gas transfers with the main wallet instead of a generated one nobody funds. Without that step the backend provisions a fresh treasury per chain on first use (`ensure_treasury`), which holds no funds. For an operator who wants their own mnemonic to be the treasury (so the same wallet pays gas and receives the fee), use `scripts/setup-treasury-key <chain>` (or the per-chain wrappers `scripts/setup-treasury-key-ethereum|solana|near|ton`): it accepts a mnemonic or a 32-byte hex key (a mnemonic is derived with the wallet app's own path for that chain: Ethereum `m/44'/60'/0'/0/0`, Solana `m/44'/501'/0'/0'`, NEAR `m/44'/397'/0'`, TON `m/44'/607'/0'`, so the treasury is the operator's existing wallet rather than a new one; TON is published as the V4R2 address of that key), seals it as `OTC_TREASURY_KEY_<CHAIN>`, restarts the backend and wires the resulting treasury address as that chain's fee recipient so `gas_source_matches_fee_recipient` becomes true. `/api/otc/p2p/assets` reports `treasury_address`, `fee_recipient` and `gas_source_matches_fee_recipient` for every custody chain, so a treasury that is not the fee-receiving main wallet is visible before a deal needs gas.
+4. Set the normal backend `SECRETS_KEY` and `JWT_SECRET` to strong persistent values (at least 32 characters for live OTC), and configure the externally served ActivityPub origin. Check the repository's normal configuration mapping for these values. Actor credentials are encrypted with the application encryption key; customer and desk login wallet signing keys are never uploaded or stored. For funded public orders, follow the [Intents deployment guide](otc-intents.md). Only the EVER leg uses a temporary wallet.
 5. Run the coordinated fmatch changes in `/home/lion/workspaces/fmatch-pay3flow-routing` against its persistent database. Keep HTTP signatures required. The configured relay must expose its existing `/api/auth/api-key/generate` signup transport and link generated keys to its control plane. No relay credential environment variable is required: wallet sign-in creates a local account and does not contact the relay. The first federation operation generates an account-scoped delegation and encrypts it in the database. A relay outage or signup restriction cannot block wallet sign-in. First-time wallet users receive an opaque hosted actor automatically; retries reuse its persisted handle. Existing accounts keep their actor identity and trade history. New account identities reserve a stable relay handle locally; they are hosted on the relay only when federation is needed. The customer interface never asks for an actor URL or LF key. One application instance manages the onboarded desk and customer participants, with their hosted LF actors on the configured relay. Arbitrary remote desks are outside this one-desk MVP.
 6. Sign in with any one supported wallet. An RFQ or booking still requires fresh Ethereum and Everscale proofs. Each login or linking challenge lasts five minutes, a wallet session lasts eight hours and transfer proofs expire after seven days. OTC JWTs are isolated from the demo email login. Onboard the existing desk actor through the LF session API, prove the desk's exact inventory wallets, test observers, then use **Resume healthy route** in the restricted console. Initial database state is paused.
 
 The service validates configuration before enabled startup. Setting `enabled: true` is an operator release action, not proof of readiness: the independently reviewed live gate below must also pass. A route pause blocks new quotes/bookings. P0 additionally blocks new application signing handoffs. Read-only monitoring and reconciliation of existing obligations continue; external desk wallets are not frozen. Disabling new trading while retaining configuration also preserves reconciliation of outstanding trades.
 
-For a Sell order paid from NEAR, Solana, or TON, the taker connects the wallet on the booked source network before preparing the payment. The handoff binds that source address to the deal and subsequent deposit evidence must match it. On NEAR, the payer signs the token deposit and any required NEP-145 registration for a fresh custody address in one transaction. If the wallet redirects back to the app, the saved handoff recovers its transaction hash and retries submitting that same reference if necessary.
+For a legacy Sell order paid from NEAR, Solana, or TON, the taker connects the wallet on the booked source network before preparing the payment. The handoff binds that source address to the deal and subsequent deposit evidence must match it. On NEAR, the payer signs the token deposit and any required NEP-145 registration for a fresh custody address in one transaction. If the wallet redirects back to the app, the saved handoff recovers its transaction hash and retries submitting that same reference if necessary.
 
 ## Marketplace and negotiation
 

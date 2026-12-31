@@ -250,7 +250,7 @@ impl Service {
     }
 
     pub async fn guest_session(&self) -> Result<Value> {
-        if !self.cfg.temp_wallets || !self.p2p_available() {
+        if self.cfg.configured_routes().is_empty() || !self.p2p_available() {
             return Err(Error::Disabled);
         }
         let id = Uuid::new_v4();

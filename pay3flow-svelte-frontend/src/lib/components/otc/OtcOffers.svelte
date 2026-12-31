@@ -1,4 +1,6 @@
 <script lang="ts">
+  import QrAddressInput from "../QrAddressInput.svelte";
+  import { destinationKey } from "$lib/otc/destination-key";
   import { networkLabel } from "$lib/otc/network";
   import { onMount } from "svelte";
   import { locale } from "$lib/i18n";
@@ -30,6 +32,9 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
   let priceInput = "", priceMode = false, loadedDirection: Direction = "sell";
   let marketRate = "", marketUsdRate = "", marketPrice = true;
   let savedQr: { deposit: boolean; ever_address: string } | undefined;
+  let refundDialog: HTMLDialogElement;
+  let requestingSender = false;
+  let refundAddress = "", refundValid = false;
   let savedWalletConnect = false;
   let everAmount = "", usdtAmount = "", savedAddress = "", key = "";
   let stablecoinNetwork = "ethereum";
@@ -224,9 +229,14 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
     void refresh();
     void refreshBalances();
   }
+  function showDialog(dialog: HTMLDialogElement) { dialog.showModal(); }
   function requestOffer() {
     if (posting || busy || fundingId) return;
-    if (qrFunding) void createOrder();
+    if (qrFunding && direction === "buy" && qr?.deposit && !receivingAddress && ["near", "ethereum", "solana"].includes(stablecoinNetwork)) {
+      refundAddress = "";
+      requestingSender = true;
+    }
+    else if (qrFunding) void createOrder();
     else if (!seller) onConnect();
     else if (!walletReady) requestWalletConnection(stablecoinNetwork);
     else if (verifyPayer) onVerifyPayer();
@@ -267,7 +277,7 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
       console.warn("Wallet balances unavailable", error);
     }
   }
-  async function createOrder() {
+  async function createOrder(payer = "") {
     if (!enabled || !valid) return;
     if (!session) {
       posting = true;
@@ -275,16 +285,16 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
       catch (reason) { error = reason instanceof Error ? reason.message : "Request failed"; return; }
       finally { posting = false; }
     }
-    if (mounted && !fundingId) await publish();
+    if (mounted && !fundingId) await publish(payer);
   }
-  async function publish() {
+  async function publish(payer = "") {
     if (!enabled || !session || posting || busy || !valid || (!qrFunding && (!seller || !walletReady))) return;
     const selectedAsset = stablecoinAssets.find(item => item.symbol === stablecoin && item.network === stablecoinNetwork);
     if (stablecoinNetwork !== "ethereum" && !selectedAsset) {
       error = say("That network is no longer available. Select it again.", "Эта сеть больше недоступна. Выберите её снова.");
       return;
     }
-    const body = { direction, stablecoin, ever_amount: offerDecimal(everAmount,9)!, usdt_amount: offerDecimal(usdtAmount,6)!, usdt_address: receivingAddress.trim(), stablecoin_network: stablecoinNetwork, stablecoin_asset_id: selectedAsset?.asset_id,
+    const body = { direction, stablecoin, ever_amount: offerDecimal(everAmount,9)!, usdt_amount: offerDecimal(usdtAmount,6)!, usdt_address: (payer || receivingAddress).trim(), stablecoin_network: stablecoinNetwork, stablecoin_asset_id: selectedAsset?.asset_id,
       ...(paymentWalletConnect ? { payment_walletconnect: true } : {}),
     };
     const publicationKey = key || crypto.randomUUID();
@@ -299,8 +309,11 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
     const owner = session;
     try {
       if (background || mirrorId) {
+        const pendingAddress = qr && !(body.direction === "buy" ? qr.ever_address : body.usdt_address);
+        const destination_key = pendingAddress ? await destinationKey(publicationKey) : undefined;
         const order = await request<OfferFunding>("/offers/funding", owner.token,
-          { offer: body, qr, target_id: mirrorId || null }, publicationKey);
+          { offer: body, qr, destination_key, target_id: mirrorId || null }, publicationKey);
+        if (destination_key) localStorage.setItem(`pay3flow.otc.destination.${order.id}`, publicationKey);
         if (!mounted || session?.token !== owner.token) return;
         const pending = `pay3flow.otc.sending.${order.id}`;
         const reference = `pay3flow.otc.reference.${order.attempt.id}`;
@@ -432,8 +445,31 @@ import { otcNetworkAllowed } from "$lib/otc/p2p";
 </script>
 
 
+{#if requestingSender}
+<dialog bind:this={refundDialog} use:showDialog on:close={() => requestingSender = false} aria-labelledby="refund-title" data-testid="otc-qr-refund">
+  <form on:submit|preventDefault={() => {
+    if (!refundValid) return;
+    refundDialog.close();
+    void createOrder(refundAddress);
+  }}>
+    <h2 id="refund-title">{networkLabel(stablecoinNetwork)} · {stablecoin}</h2>
+    <p>{say("Enter the wallet you’ll send from. If you send less than requested, 1Click returns the payment here after network costs.", "Укажите кошелёк, с которого будете платить. При неполной оплате 1Click вернёт средства на этот адрес за вычетом сетевых расходов.")}</p>
+    <QrAddressInput network={stablecoinNetwork} label={say("Sender address", "Адрес отправителя")} bind:value={refundAddress} bind:valid={refundValid} />
+    <button type="submit" disabled={!refundValid}>{say("Show deposit QR", "Показать QR депозита")}</button>
+    <button type="button" on:click={() => refundDialog.close()}>{say("Back", "Назад")}</button>
+  </form>
+</dialog>
+{/if}
+
 <slot {mirror} {fundingId} {closeFunding} {showFunding} {fundingUpdated} {depositPending} {ticket} {offers} {mine} {history} offerError={error || refreshError} onCancel={cancel} />
 
 <style>
-  
+  dialog { position: fixed; width: min(400px, 94vw); max-height: 94dvh; margin: auto; padding: 0; box-sizing: border-box; border: 1px solid var(--color-border-strong); border-radius: 22px; background: var(--exchange-card-bg); color: var(--color-text); }
+  dialog::backdrop { background: #060910a6; backdrop-filter: blur(4px); }
+  form { display: grid; gap: 14px; padding: 26px 22px 20px; text-align: center; }
+  h2 { margin: 0; font-size: 23px; }
+  p { margin: 0; color: var(--color-text-soft); line-height: 1.5; }
+  button { cursor: pointer; border-radius: 10px; padding: 12px; border: 1px solid var(--color-border); background: transparent; color: inherit; }
+  button[type="submit"] { background: var(--color-accent); color: #152016; border: none; font-size: 15px; font-weight: 650; }
+  button:disabled { opacity: .6; cursor: default; }
 </style>

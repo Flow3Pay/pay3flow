@@ -17,6 +17,7 @@ pub mod error;
 pub mod escrow;
 pub mod everwallet;
 pub mod http;
+pub mod intents_asset;
 pub mod login;
 pub mod repo;
 pub mod ton;

@@ -112,7 +112,15 @@ pub struct Config {
     pub public_offers_enabled: bool,
     #[serde(default)]
     pub p2p_enabled: bool,
-    /// Temporary custodial intermediaries. Off by default.
+    /// Public direct and swap contract accounts. No signing credentials.
+    #[serde(skip)]
+    pub intents_vault: Option<String>,
+    #[serde(skip)]
+    pub intents_swap_vault: Option<String>,
+    /// Zero-deposit function-call key restricted to the escrow command method.
+    #[serde(skip)]
+    pub command_key: Option<String>,
+    /// Recovery of pre-vault rows only. Never authorizes new funding.
     #[serde(default)]
     pub temp_wallets: bool,
     /// Native gas a temporary wallet must hold before a sweep is signed.
@@ -222,6 +230,9 @@ impl Default for Config {
             enabled: false,
             public_offers_enabled: false,
             p2p_enabled: false,
+            intents_vault: None,
+            intents_swap_vault: None,
+            command_key: None,
             temp_wallets: false,
             temp_gas_reserve: default_temp_gas_reserve(),
             temp_gas_low_threshold: default_temp_gas_low_threshold(),
@@ -294,11 +305,29 @@ impl Config {
             Err(std::env::VarError::NotPresent) => BTreeMap::new(),
             Err(error) => return Err(error.into()),
         };
-        cfg.temp_wallets = match std::env::var("OTC_TEMP_WALLETS") {
-            Ok(value) => parse_flag("OTC_TEMP_WALLETS", &value)?,
-            Err(std::env::VarError::NotPresent) => cfg.temp_wallets,
-            Err(error) => return Err(error.into()),
-        };
+        cfg.command_key = std::env::var("OTC_COMMAND_KEY").ok().and_then(non_empty);
+        cfg.intents_vault = std::env::var("OTC_INTENTS_VAULT").ok().and_then(non_empty);
+        cfg.intents_swap_vault = std::env::var("OTC_INTENTS_SWAP_VAULT")
+            .ok()
+            .and_then(non_empty);
+        for id in [&cfg.intents_vault, &cfg.intents_swap_vault]
+            .into_iter()
+            .flatten()
+        {
+            crate::wallet::proof_wallet("near", id)?;
+        }
+        if cfg.intents_vault.is_some() && cfg.intents_vault == cfg.intents_swap_vault {
+            anyhow::bail!("the direct and swap vaults must be separate accounts");
+        }
+        // Old images and configuration files enabled custody by default in
+        // some installations. Require an explicit, separate recovery process.
+        cfg.temp_wallets = parse_flag(
+            "OTC_LEGACY_DRAIN",
+            &std::env::var("OTC_LEGACY_DRAIN").unwrap_or_default(),
+        )?;
+        if cfg.temp_wallets && (cfg.intents_vault.is_some() || cfg.intents_swap_vault.is_some()) {
+            anyhow::bail!("legacy recovery must be isolated from the Intents service");
+        }
         cfg.temp_reserve_payout = match std::env::var("OTC_TEMP_RESERVE_PAYOUT") {
             Ok(value) => parse_flag("OTC_TEMP_RESERVE_PAYOUT", &value)?,
             Err(std::env::VarError::NotPresent) => cfg.temp_reserve_payout,
@@ -405,6 +434,39 @@ impl Config {
             .get(network)
             .filter(|endpoints| endpoints.len() >= 2)
             .map(Vec::as_slice)
+    }
+
+    pub fn funding_networks(&self) -> Vec<String> {
+        if self.command_key.is_none() {
+            return vec![];
+        }
+        self.configured_routes()
+    }
+
+    // Users may issue guest sessions without the OTC service's command key.
+    pub(crate) fn configured_routes(&self) -> Vec<String> {
+        if self.intents_vault.is_none()
+            || self.intents_swap_vault.is_none()
+            || self.p2p_chain_endpoints("near").is_none()
+            || !self.fee_recipients.contains_key("near")
+            || self.temp_wallets
+        {
+            return Vec::new();
+        }
+        ["ethereum", "solana", "near"]
+            .into_iter()
+            .filter(|network| {
+                !self
+                    .disabled_networks
+                    .iter()
+                    .any(|disabled| crate::route_engine::canonical_network_id(disabled) == *network)
+            })
+            .filter(|network| match *network {
+                "ethereum" => self.p2p_rpc().len() >= 2,
+                _ => self.p2p_chain_endpoints(network).is_some(),
+            })
+            .map(str::to_owned)
+            .collect()
     }
 
     /// EVM networks for which OTC has a complete signed temp-wallet path.
@@ -677,6 +739,31 @@ mod config_tests {
         assert!(parse_flag("OTC_TEMP_WALLETS", "1").unwrap());
         assert!(!parse_flag("OTC_TEMP_WALLETS", "0").unwrap());
         assert!(parse_flag("OTC_TEMP_WALLETS", "maybe").is_err());
+    }
+
+    #[test]
+    fn funding_requires_intents_and_only_advertises_supported_readers() {
+        let readers = vec!["https://rpc-a".into(), "https://rpc-b".into()];
+        let mut cfg = Config {
+            p2p_ethereum_rpc: readers.clone(),
+            intents_vault: Some("vault.near".into()),
+            ..Default::default()
+        };
+        for network in ["solana", "near", "ton"] {
+            cfg.p2p_chain_rpcs.insert(network.into(), readers.clone());
+        }
+        assert!(cfg.funding_networks().is_empty());
+        cfg.intents_swap_vault = Some("swap.near".into());
+        assert!(cfg.funding_networks().is_empty());
+        cfg.fee_recipients.insert("near".into(), "fees.near".into());
+        assert!(cfg.funding_networks().is_empty());
+        cfg.command_key = Some("quota".into());
+        assert_eq!(cfg.funding_networks(), ["ethereum", "solana", "near"]);
+        cfg.disabled_networks.push("eth".into());
+        cfg.p2p_chain_rpcs.get_mut("near").unwrap().pop();
+        assert!(cfg.funding_networks().is_empty());
+        cfg.temp_wallets = true;
+        assert!(cfg.funding_networks().is_empty());
     }
 
     #[test]

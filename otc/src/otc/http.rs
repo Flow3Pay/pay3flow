@@ -96,13 +96,20 @@ fn key(headers: &HeaderMap) -> Result<&str> {
 async fn config(State(state): State<OtcState>) -> Json<Value> {
     let cfg = &state.otc.cfg;
     let available = state.otc.ready().await.is_ok();
+    let vault = cfg.intents_vault.is_some() && cfg.p2p_enabled;
+    let rate = if vault {
+        state.otc.funding_rate().await.ok()
+    } else {
+        Some(super::p2p_fee::P2P_FEE_RATE.to_owned())
+    };
+    let funding = rate.is_some() && !cfg.funding_networks().is_empty() && state.otc.p2p_available();
     let connection_fee_units = cfg
         .connection_fee_units()
-        .map(|units| units.to_string())
+        .map(|units| if vault { "0".into() } else { units.to_string() })
         .unwrap_or_else(|_| "0".into());
     let wallet_login_chains = state.otc.wallet_proof_chains();
     Json(
-        json!({"enabled":cfg.enabled,"available":available,"public_offers_available":state.otc.public_offers_available(),"background_offers":cfg.p2p_enabled,"qr_funding":cfg.temp_wallets && state.otc.p2p_available(),"funding_available":cfg.temp_wallets && state.otc.p2p_available(),"funding_networks":cfg.temp_wallet_networks(),"public_offer_directions":["buy","sell"],"p2p_available":state.otc.p2p_available(),"ethereum_chain_id":cfg.ethereum_chain_id,"usdt_contract":cfg.usdt_contract,"usdc_contract":super::config::USDC,"everscale_multisig_available":state.otc.multisig_available(),"wallet_login_available":state.otc.wallet_login_available(),"wallet_login_chains":wallet_login_chains,"wallet_proof_chains":wallet_login_chains,"wallet_custody_chains":crate::route_execution::otc_wallet_networks(),"wallet_verification_days":super::repo::WALLET_VERIFICATION_DAYS,"escrow":cfg.escrow,"escrow_lifetime_seconds":14400,"escrow_max_ever":"100000","demo":cfg.demo,"desk":cfg.desk_actor,"desk_name":cfg.desk_name,"ever_resource":cfg.ever_resource,"usdt_resource":cfg.usdt_resource,"support_owner":cfg.support_owner,"ever_network":"Everscale","usdt_network":"Ethereum","p2p_ethereum_chain_id":cfg.p2p_chain(),"p2p_usdt_contract":cfg.p2p_usdt(),"p2p_usdc_contract":super::config::USDC,"p2p_usdt_network":"Ethereum","profile":super::protocol::profile(),"fee":{"payer":"desk","rate":"0.0025","floor":"5","currency":"USDT"},"p2p_fee":{"rate":super::p2p_fee::P2P_FEE_RATE,"payer":"stablecoin_sender","currency":"USDT","connection_fee_units":connection_fee_units,"connection_fee":cfg.connection_fee_usdt},"counterparty_risk":if cfg.p2p_enabled{"Fund each order before publication. Matching and settlement run in the background."}else if cfg.escrow.is_some(){"USDT funds a 2-of-3 Safe escrow before native EVER delivery. Expiry permits a USDT refund; it cannot reverse EVER delivery."}else{"Two separate transfers. The payer of each leg is responsible for it; there is no atomic swap or automatic rollback."}}),
+        json!({"enabled":cfg.enabled,"available":available,"public_offers_available":state.otc.public_offers_available(),"background_offers":cfg.p2p_enabled,"qr_funding":funding,"funding_available":funding,"funding_networks":cfg.funding_networks(),"public_offer_directions":["buy","sell"],"p2p_available":state.otc.p2p_available(),"ethereum_chain_id":cfg.ethereum_chain_id,"usdt_contract":cfg.usdt_contract,"usdc_contract":super::config::USDC,"everscale_multisig_available":state.otc.multisig_available(),"wallet_login_available":state.otc.wallet_login_available(),"wallet_login_chains":wallet_login_chains,"wallet_proof_chains":wallet_login_chains,"wallet_custody_chains":crate::route_execution::otc_wallet_networks(),"wallet_verification_days":super::repo::WALLET_VERIFICATION_DAYS,"escrow":cfg.escrow,"escrow_lifetime_seconds":14400,"escrow_max_ever":"100000","demo":cfg.demo,"desk":cfg.desk_actor,"desk_name":cfg.desk_name,"ever_resource":cfg.ever_resource,"usdt_resource":cfg.usdt_resource,"support_owner":cfg.support_owner,"ever_network":"Everscale","usdt_network":"Ethereum","p2p_ethereum_chain_id":cfg.p2p_chain(),"p2p_usdt_contract":cfg.p2p_usdt(),"p2p_usdc_contract":super::config::USDC,"p2p_usdt_network":"Ethereum","profile":super::protocol::profile(),"fee":{"payer":"desk","rate":"0.0025","floor":"5","currency":"USDT"},"p2p_fee":{"rate":rate,"payer":"stablecoin_sender","currency":"USDT","connection_fee_units":connection_fee_units,"connection_fee":if vault {"0"} else {&cfg.connection_fee_usdt}},"counterparty_risk":if cfg.p2p_enabled{"Fund each order before publication. Matching and settlement run in the background."}else if cfg.escrow.is_some(){"USDT funds a 2-of-3 Safe escrow before native EVER delivery. Expiry permits a USDT refund; it cannot reverse EVER delivery."}else{"Two separate transfers. The payer of each leg is responsible for it; there is no atomic swap or automatic rollback."}}),
     )
 }
 async fn listings(State(state): State<OtcState>) -> Result<Json<Value>> {
@@ -255,12 +262,25 @@ async fn p2p_trades(State(state): State<OtcState>, headers: HeaderMap) -> Result
 async fn p2p_assets(State(state): State<OtcState>) -> Result<Json<Value>> {
     let min_units = state.otc.cfg.min_stablecoin_units()?;
     let min_stablecoin_amount = super::amount::decimal(min_units, 6);
-    let custody_readiness = state.otc.temp_custody_readiness().await;
+    let cfg = &state.otc.cfg;
+    let networks = cfg.funding_networks();
+    let vault = cfg.p2p_enabled;
+    let custody = if vault {
+        let ready = networks
+            .iter()
+            .map(|network| (network.clone(), json!({"ready":true})))
+            .collect::<serde_json::Map<String, Value>>();
+        json!({"enabled":!networks.is_empty(),"supported_networks":networks,
+            "readiness":{"enabled":!networks.is_empty(),"networks":ready},
+            "contract":cfg.intents_vault,"swap_contract":cfg.intents_swap_vault,"note":"NEAR Intents escrow. Each deposit requires an executable quote."})
+    } else {
+        json!({"enabled":false,"supported_networks":[],"readiness":{"enabled":false}})
+    };
     let Some(provider) = state.otc.near_intents.as_ref() else {
         return Ok(Json(json!({
             "assets":[],"destination_assets":[],"buy_destination_assets":[],
             "min_stablecoin_amount":min_stablecoin_amount.clone(),
-            "custody":{"enabled":state.otc.cfg.temp_wallets,"supported_networks":state.otc.cfg.temp_wallet_networks(),"readiness":custody_readiness,"note":"Intents provider unavailable; no routes are executable."}
+            "custody":custody
         })));
     };
     let tokens = provider.supported_tokens().await;
@@ -268,20 +288,12 @@ async fn p2p_assets(State(state): State<OtcState>) -> Result<Json<Value>> {
     for token in tokens {
         let symbol = token.symbol.to_ascii_uppercase();
         let network = crate::route_engine::canonical_network_id(&token.blockchain);
-        // With custodial settlement enabled, only advertise routes for which
-        // this deployment has a complete signer and RPC path. A NEAR Intents
-        // catalog entry alone does not make a destination payable by custody.
-        if state.otc.cfg.temp_wallets
-            && !state
-                .otc
-                .cfg
-                .temp_wallet_networks()
-                .iter()
-                .any(|configured| configured == &network)
+        if vault
+            && (!networks.contains(&network)
+                || token.decimals != Some(6)
+                || pay3flow_wallets::intents_asset::token(&network, &symbol)
+                    != Some(token.asset_id.as_str()))
         {
-            continue;
-        }
-        if state.otc.cfg.temp_wallets && custody_readiness["networks"][&network]["ready"] != true {
             continue;
         }
         if !matches!(symbol.as_str(), "USDT" | "USDC")
@@ -343,20 +355,44 @@ async fn p2p_assets(State(state): State<OtcState>) -> Result<Json<Value>> {
         }
         let symbol = token.symbol.to_ascii_uppercase();
         let network = destination.location.as_deref().unwrap_or_default();
-        let fee_recipient = state.otc.cfg.fee_recipients.get(network);
-        let treasury_sink = state.otc.cfg.temp_wallets
-            && state
-                .otc
-                .cfg
-                .temp_wallet_networks()
-                .iter()
-                .any(|candidate| candidate == network);
-        if fee_recipient.is_none() && !treasury_sink {
+        let fee_recipient = cfg.fee_recipients.get(if vault { "near" } else { network });
+        if fee_recipient.is_none() {
             continue;
         }
         if fee_recipient.is_some_and(|address| {
-            crate::route_execution::validate_otc_wallet_address(network, address).is_err()
+            crate::route_execution::validate_otc_wallet_address(
+                if vault { "near" } else { network },
+                address,
+            )
+            .is_err()
         }) {
+            continue;
+        }
+        let minimum = |leg| {
+            let units = if vault {
+                min_units
+            } else {
+                super::config::required_stablecoin_units(min_units, network, leg)
+            };
+            super::amount::decimal(units, 6)
+        };
+        let output = json!({
+            "asset": destination,
+            "symbol": symbol,
+            "network": destination.location,
+            "asset_id": token.asset_id,
+            "decimals": token.decimals,
+            "contract_address": token.contract_address,
+            "effective_minimum": {
+                "incoming": minimum(super::config::StablecoinLeg::Incoming),
+                "outgoing": minimum(super::config::StablecoinLeg::Outgoing),
+            },
+        });
+        if vault {
+            // The fee stays on the Intents ledger. Funding verifies a fresh
+            // 1Click quote for the exact order before showing the deposit.
+            destination_assets.push(output.clone());
+            buy_destination_assets.push(output);
             continue;
         }
         let Ok(fee_asset) = crate::route_engine::Asset::new("USDT", Some(network)) else {
@@ -389,22 +425,6 @@ async fn p2p_assets(State(state): State<OtcState>) -> Result<Json<Value>> {
                 continue;
             }
         }
-        let output = json!({
-            "asset": destination,
-            "symbol": symbol,
-            "network": destination.location,
-            "asset_id": token.asset_id,
-            "decimals": token.decimals,
-            "contract_address": token.contract_address,
-            "effective_minimum": {
-                "incoming": super::amount::decimal(super::config::required_stablecoin_units(
-                    min_units, network, super::config::StablecoinLeg::Incoming
-                ), 6),
-                "outgoing": super::amount::decimal(super::config::required_stablecoin_units(
-                    min_units, network, super::config::StablecoinLeg::Outgoing
-                ), 6),
-            },
-        });
         let mut any_route = false;
         for (source, source_token) in &candidates {
             let payment_route = (direct_network
@@ -459,20 +479,23 @@ async fn p2p_assets(State(state): State<OtcState>) -> Result<Json<Value>> {
                 continue;
             }
             let network = destination.location.as_deref().unwrap_or_default();
-            let fee_recipient = state.otc.cfg.fee_recipients.get(network);
-            let treasury_sink = state.otc.cfg.temp_wallets
-                && state
-                    .otc
-                    .cfg
-                    .temp_wallet_networks()
-                    .iter()
-                    .any(|candidate| candidate == network);
-            if fee_recipient.is_none() && !treasury_sink {
+            let fee_recipient = cfg.fee_recipients.get(if vault { "near" } else { network });
+            if fee_recipient.is_none() {
                 continue;
             }
             if fee_recipient.is_some_and(|address| {
-                crate::route_execution::validate_otc_wallet_address(network, address).is_err()
+                crate::route_execution::validate_otc_wallet_address(
+                    if vault { "near" } else { network },
+                    address,
+                )
+                .is_err()
             }) {
+                continue;
+            }
+            if vault {
+                if token.symbol.eq_ignore_ascii_case(&destination_token.symbol) {
+                    destination_asset_ids.push(destination_token.asset_id.clone());
+                }
                 continue;
             }
             let Ok(fee_asset) = crate::route_engine::Asset::new("USDT", Some(network)) else {
@@ -529,9 +552,7 @@ async fn p2p_assets(State(state): State<OtcState>) -> Result<Json<Value>> {
     sort_assets(&mut assets);
     sort_assets(&mut destination_assets);
     sort_assets(&mut buy_destination_assets);
-    // The desk settles the other leg on Ethereum, so every cross-network offer
-    // needs a NEAR Intents swap. Ship its floor with the asset catalog instead
-    // of duplicating the measured fee table in the frontend.
+    // The desk's static Ethereum floors do not describe vault routes.
     let swap_networks = assets
         .iter()
         .chain(destination_assets.iter())
@@ -540,6 +561,7 @@ async fn p2p_assets(State(state): State<OtcState>) -> Result<Json<Value>> {
         .collect::<std::collections::BTreeSet<_>>();
     let swap_minimums = swap_networks
         .into_iter()
+        .filter(|_| !vault)
         .map(|network| {
             (
                 network.to_string(),
@@ -577,12 +599,7 @@ async fn p2p_assets(State(state): State<OtcState>) -> Result<Json<Value>> {
         "destination_assets":destination_assets,
         "buy_destination_assets":buy_destination_assets,
         "min_stablecoin_amount":min_stablecoin_amount,
-        "custody": {
-            "enabled": state.otc.cfg.temp_wallets,
-            "supported_networks": state.otc.cfg.temp_wallet_networks(),
-            "readiness": custody_readiness,
-            "note": "Readiness reports permanent treasury native-gas balances. Deal preflight independently checks the token inventory required for the selected amount."
-        },
+        "custody":custody,
         "swap_minimums":swap_minimums
     })))
 }

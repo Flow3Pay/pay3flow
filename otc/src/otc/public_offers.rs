@@ -128,8 +128,13 @@ impl PublicOfferDraft {
             Direction::Buy => super::config::StablecoinLeg::Incoming,
             Direction::Sell => super::config::StablecoinLeg::Outgoing,
         };
-        let minimum =
-            super::config::required_stablecoin_units(cfg.min_stablecoin_units()?, &network, leg);
+        // The legacy route always crosses Ethereum. Vault orders keep the
+        // original token, so only a live 1Click quote can set a route floor.
+        let minimum = if cfg.p2p_enabled && cfg.intents_vault.is_some() {
+            cfg.min_stablecoin_units()?
+        } else {
+            super::config::required_stablecoin_units(cfg.min_stablecoin_units()?, &network, leg)
+        };
         if usdt < minimum {
             return Err(invalid(&format!(
                 "stablecoin amount {} is below the {} deal minimum {}",
@@ -141,7 +146,10 @@ impl PublicOfferDraft {
         let policy = super::p2p_fee::fee_policy(
             usdt,
             self.stablecoin.symbol(),
-            if self.direction == Direction::Buy && self.payment_walletconnect {
+            if self.direction == Direction::Buy
+                && self.payment_walletconnect
+                && !(cfg.p2p_enabled && cfg.intents_vault.is_some())
+            {
                 cfg.connection_fee_units()?
             } else {
                 0
@@ -295,6 +303,21 @@ impl Service {
         terms["usdt_contract"] = json!(contract);
         terms["stablecoin_asset_id"] = json!(token.asset_id);
 
+        // The vault collects the fee in the NEP-141 representation of the
+        // deposited token. No fee swap on the seller's chain is required.
+        if self.cfg.intents_vault.is_some() && self.cfg.p2p_enabled {
+            if !self.cfg.funding_networks().contains(&receiving_network)
+                || pay3flow_wallets::intents_asset::token(
+                    &receiving_network,
+                    terms["stablecoin"].as_str().unwrap_or_default(),
+                ) != Some(token.asset_id.as_str())
+            {
+                return Err(Error::RouteUnavailable);
+            }
+            terms["fee_policy"]["asset"] = terms["stablecoin"].clone();
+            terms["fee_policy"]["conversion"]["to"] = terms["stablecoin"].clone();
+            return Ok(terms);
+        }
         let fee_recipient = self
             .cfg
             .fee_recipients
@@ -606,6 +629,37 @@ mod tests {
             ),
             1_000_000
         );
+    }
+
+    #[test]
+    fn vault_orders_apply_three_percent_to_the_net_without_an_ethereum_floor() {
+        let mut cfg = super::super::config::Config {
+            p2p_enabled: true,
+            min_usdt: "0.01".into(),
+            ..Default::default()
+        };
+        let mut item = draft();
+        item.direction = Direction::Buy;
+        item.stablecoin_network = "near".into();
+        item.stablecoin_asset_id = Some("nep141:usdt.tether-token.near".into());
+        item.usdt_address = "buyer.near".into();
+        item.usdt_amount = "0.01".into();
+        assert!(item.terms(&cfg).is_err());
+        cfg.intents_vault = Some("vault.near".into());
+        item.payment_walletconnect = true;
+        for (net, fee, gross) in [
+            ("0.01", "300", "10300"),
+            ("5", "150000", "5150000"),
+            ("11.889", "356670", "12245670"),
+            ("100.000001", "3000001", "103000002"),
+        ] {
+            item.usdt_amount = net.into();
+            let terms = item.terms(&cfg).unwrap();
+            assert_eq!(terms["fee_policy"]["service_fee_units"], fee);
+            assert_eq!(terms["fee_policy"]["gross_units"], gross);
+        }
+        item.usdt_amount = "0.009999".into();
+        assert!(item.terms(&cfg).is_err());
     }
 
     #[test]

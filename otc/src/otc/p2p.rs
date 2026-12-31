@@ -252,6 +252,25 @@ impl Service {
             tx.commit().await?;
             return Ok(result);
         }
+        if self.cfg.temp_wallets || self.cfg.intents_vault.is_some() {
+            return Err(Error::Conflict(
+                "create a funded mirror for this offer".into(),
+            ));
+        }
+        self.create_legacy_trade(tx, actor, offer_id, key, destination)
+            .await
+    }
+
+    // Kept separate from admission so the recovery tests can seed a historic
+    // trade without allowing the drain worker to accept new orders.
+    pub(super) async fn create_legacy_trade(
+        &self,
+        tx: deadpool_postgres::Transaction<'_>,
+        actor: &str,
+        offer_id: Uuid,
+        key: &str,
+        destination: AcceptOfferRequest,
+    ) -> Result<Value> {
         let offer = repo::p2p::lock_public_offer(&tx, &offer_id)
             .await?
             .ok_or(Error::NotFound)?;
@@ -790,15 +809,16 @@ impl Service {
         let text = |key: &str| body[key].as_str().unwrap_or_default().to_string();
         let (chain, amount, sender, recipient) = match kind {
             "payment" => {
-                let temp = body["temp_wallet"]["address"].as_str();
+                let temp = body["temp_wallet"]["address"]
+                    .as_str()
+                    .or_else(|| body["vault_order"].as_str());
                 (
                     body["temp_wallet"]["chain"]
                         .as_str()
                         .or_else(|| body["stablecoin_network"].as_str())
                         .unwrap_or("ethereum"),
                     if temp.is_some() {
-                        // The temporary wallet receives the gross amount; the
-                        // worker withholds the fee and pays the net onward.
+                        // Escrow receives the gross amount including fees.
                         body["fee_policy"]["gross_units"]
                             .as_str()
                             .map(str::to_string)
@@ -1366,7 +1386,7 @@ impl Service {
                 {
                     return Err(invalid("wrong EVM network"));
                 }
-                let nonce = if leg.sender.is_empty() {
+                let nonce = if leg.sender.is_empty() || body["qr_deposit"] == true {
                     None
                 } else {
                     Some(format!(
@@ -2210,11 +2230,14 @@ impl Service {
         }
         repo::p2p::mark_attempts_checked(&client, polled_at, &checked).await?;
         drop(client);
-        if self.cfg.temp_wallets {
+        if self.cfg.temp_wallets || self.cfg.intents_vault.is_some() {
             let mut client = self.pool.get().await?;
             let tx = client.transaction().await?;
             repo::funding::expire(&tx).await?;
             tx.commit().await?;
+        }
+        if self.cfg.intents_vault.is_some() {
+            self.ever_settlement_tick().await?;
         }
         if let Err(error) = self.temp_settlement_tick().await {
             tracing::warn!(error=%error, "otc.p2p.temp_settlement_failed");
@@ -2369,13 +2392,80 @@ impl Service {
                 .map(str::to_string)
                 .unwrap_or_else(|| self.cfg.p2p_usdt().to_string()),
         };
+        // A 1Click short payment never becomes an escrow credit. Track the
+        // provider's return to the pre-registered origin even after expiry.
+        // NEAR also needs the origin hash when a wallet closes before submit.
+        if kind == "payment"
+            && (instructions["qr_deposit"] == true || (chain == "near" && reference.is_none()))
+            && instructions.get("funding_id").is_some()
+        {
+            let status = self
+                .near_intents
+                .as_ref()
+                .ok_or(Error::Disabled)?
+                .status(&leg.recipient)
+                .await?;
+            let quote = &status.raw["quoteResponse"];
+            if quote["quote"]["depositAddress"].as_str().is_none_or(|a| {
+                a != leg.recipient
+                    && !(a.starts_with("0x") && a.eq_ignore_ascii_case(&leg.recipient))
+            }) || quote["quoteRequest"]["refundTo"] != leg.sender
+                || quote["quoteRequest"]["refundType"] != "ORIGIN_CHAIN"
+            {
+                return Err(Error::RouteUnavailable);
+            }
+            if status.status == "REFUNDED" {
+                return repo::p2p::fail_polled_attempt(
+                    client,
+                    &attempt,
+                    &json!({"outcome":"refunded","provider":"near-intents","status":status.raw}),
+                )
+                .await;
+            }
+            if status.status == "INCOMPLETE_DEPOSIT" {
+                return repo::p2p::confirm_polled_attempt(
+                    client,
+                    &attempt,
+                    &json!({"provider":"near-intents","status":status.raw}),
+                    Some("INCOMPLETE_DEPOSIT"),
+                )
+                .await;
+            }
+            if chain == "near" && reference.is_none() && status.status == "SUCCESS" {
+                if let Some(hash) =
+                    status.raw["swapDetails"]["originChainTxHashes"][0]["hash"].as_str()
+                {
+                    if !repo::p2p::set_attempt_reference(client, &attempt, hash).await? {
+                        return Err(Error::RouteUnavailable);
+                    }
+                    reference = Some(hash.to_owned());
+                }
+            }
+        }
         let mut reference_persisted = true;
         if reference.is_none() {
             let located = if is_evm_chain {
                 self.locate_ethereum(&leg, &instructions, &evm_net())
                     .await?
             } else if chain == "everscale" {
-                self.locate_everscale(&leg, &instructions).await?
+                let found = self.locate_everscale(&leg, &instructions).await?;
+                if found.is_none()
+                    && instructions["qr_deposit"] == true
+                    && instructions.get("funding_id").is_some()
+                    && client
+                        .query_opt(
+                            "SELECT id FROM otc_offer_funding WHERE id=$1 AND expires_at<=now()",
+                            &[&id],
+                        )
+                        .await?
+                        .is_some()
+                {
+                    if let Some(proof) = self.short_ever_deposit(&leg).await? {
+                        let hash = proof.raw["id"].as_str().ok_or(Error::RouteUnavailable)?;
+                        return self.credit_funding(attempt, id, &proof, Some(hash)).await;
+                    }
+                }
+                found
             } else if chain == "solana" {
                 let eps = self
                     .cfg
