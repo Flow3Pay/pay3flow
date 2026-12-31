@@ -27,11 +27,11 @@ The Node test executes both Wasm modules in a simulated host with recorded
 
 ### NEAR testnet harness
 
-The testnet harness trades native test NEAR for a six-decimal test USDT
-token on NEAR testnet. Only the `testnet` build of the direct OTC escrow
-accepts a NEAR sale. The mainnet contract and the OTC service continue to
-use EVER. The token and the Intents withdrawal contract are test doubles.
-Both wallets sign transactions and both payouts execute on chain.
+The harness trades 0.05 test NEAR for 5.15 units of a six-decimal test USDT
+twice. The first pair settles in the [NEAR Intents Verifier](https://github.com/near/intents/releases/tag/defuse%2Fv0.4.2).
+The second uses the same Verifier to fund the OTC escrow, which handles
+matching, payouts and fees. Only the `testnet` build of the escrow accepts
+a NEAR sale. The mainnet contract and the OTC service continue to use EVER.
 
 To verify the [recorded trade](../experiments/fixtures/near-testnet-order.json)
 with Node alone, run the following from the repository root.
@@ -40,11 +40,13 @@ with Node alone, run the following from the repository root.
 node examples/otc-near-testnet.mjs
 ```
 
-The verifier checks final receipts and reads both registrations at the block
-where the buyer published the mirror order. It compares the buyer's NEAR and
-seller's USDT balances before and after the payouts and checks the final
-`Settled` order. Set `NEAR_TESTNET_RPC_URL` to an archival testnet RPC if the
-public endpoint is rate-limited or lacks historical data.
+The script checks the deployed Verifier's Wasm against the release SHA-256,
+compares the published orders with the signed pair in `execute_intents` and
+checks the final receipts. It also reads both escrow registrations at the
+block where the buyer published the mirror order and checks the final
+`Settled` state. It compares historical NEAR and USDT wallet balances for
+each trade separately. Set `NEAR_TESTNET_RPC_URL` to an archival testnet RPC
+if the public endpoint is rate-limited or lacks historical data.
 
 #### Run a new trade
 
@@ -58,10 +60,13 @@ rustup target add wasm32-unknown-unknown
 (cd otc/contracts/near/test && npm install --no-package-lock && npm run testnet)
 ```
 
-Playwright creates the deployer through the testnet helper and requests a
-top-up at <https://near-faucet.io/>. If that fails, Playwright requests a
-funded seller account through the helper. The deployer funds the buyer and
-deploys the token, mock Intents, direct and swap contracts. The build pins
+Playwright requests a top-up at <https://near-faucet.io/> and uses the NEAR
+testnet helper to create funded deployer, seller and Verifier accounts.
+The seller contributes to storage for the 1.46 MB Verifier. The deployer
+funds the buyer and deploys the test token, direct and swap contracts. The
+harness downloads `defuse.wasm` from the pinned release or uses the file at
+`OTC_TESTNET_DEFUSE_WASM`. It checks the same digest as the local sandbox
+before deploying the contract with zero protocol fees. The build pins
 `OTC_TESTNET_USDT` and `OTC_TESTNET_INTENTS` to those accounts. Use
 `OTC_TESTNET_SKIP_BUILD=1` only with matching artifacts.
 
@@ -70,10 +75,28 @@ Keep this file private. Reruns reuse the wallets and check the deployed code
 hashes. For a fresh deployment after changing the contracts, set
 `OTC_TESTNET_STATE` to a new file in the same ignored directory.
 
+#### Signed orders in NEAR Intents
+
+1. The seller wraps native NEAR at `wrap.testnet` and deposits wNEAR into
+   the Verifier. Each trader registers their own Ed25519 public key.
+2. The seller publishes a signed `token_diff` and a USDT withdrawal in a
+   `simulate_intents` transaction. The signed order is public in the transaction
+   arguments. Its unmatched deltas prevent settlement by itself.
+3. The buyer deposits test USDT and publishes the pair in a second transaction.
+   The buyer signs the opposite deltas, a reference to the seller's UUID in
+   the memo and a native withdrawal. The Verifier reports balanced amounts.
+4. The deployer relays both signed payloads to `execute_intents`. The Verifier
+   matches the deltas atomically, then pays the seller in test USDT and unwraps
+   NEAR for the buyer. The harness checks both debits, both wallet credits and
+   rejection of a replay. Publication uses testnet transaction history, with
+   no separate order book service.
+
+#### Direct OTC escrow
+
 1. The seller calls `sell_near` with 0.05 test NEAR attached. The escrow
    publishes the sale under its order UUID. For this pair the v5 `ever`
    field holds yoctoNEAR and `ever_payee` is the buyer's testnet account.
-2. The buyer withdraws 5.81 test USDT from mock Intents. The withdrawal
+2. The buyer withdraws 5.81 test USDT from the Verifier. The withdrawal
    commits to the seller's UUID and matching terms. The restricted command
    key registers the funded bid. Both sides are visible through
    `registration({id})` until `lock` consumes them.
