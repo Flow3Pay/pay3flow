@@ -7,13 +7,46 @@ use near_sdk::{
 
 #[cfg(not(feature = "swap"))]
 mod escrow;
-#[path = "../../../core/wallets/src/intents_asset.rs"]
+#[path = "../../../../core/wallets/src/intents_asset.rs"]
 mod intents_asset;
 #[cfg(feature = "swap")]
 mod quote;
 
+#[cfg(all(not(feature = "swap"), feature = "testnet"))]
+pub(crate) const INTENTS_ACCOUNT: &str = match option_env!("OTC_TESTNET_INTENTS") {
+    Some(value) => value,
+    None => "otc-intents.testnet",
+};
+#[cfg(all(not(feature = "swap"), not(feature = "testnet")))]
+pub(crate) const INTENTS_ACCOUNT: &str = "intents.near";
+#[cfg(all(not(feature = "swap"), feature = "testnet"))]
+pub(crate) const WRAP_ACCOUNT: &str = "wrap.testnet";
+#[cfg(all(not(feature = "swap"), not(feature = "testnet")))]
+pub(crate) const WRAP_ACCOUNT: &str = "wrap.near";
+#[cfg(all(feature = "swap", feature = "testnet"))]
+pub(crate) const WRAP_ASSET: &str = "nep141:wrap.testnet";
+#[cfg(all(feature = "swap", not(feature = "testnet")))]
+pub(crate) const WRAP_ASSET: &str = "nep141:wrap.near";
+
 fn token(network: &str, symbol: &str) -> &'static str {
     intents_asset::token(network, symbol).expect("unsupported asset")
+}
+
+/// The on-chain NEP-141 contract for a NEAR asset. The test build swaps only
+/// the token account and leaves Intents asset IDs (used to verify signed
+/// quotes) at their mainnet values.
+#[cfg(not(feature = "swap"))]
+fn near_token(symbol: &str) -> &'static str {
+    #[cfg(feature = "testnet")]
+    if symbol == "USDT" {
+        return match option_env!("OTC_TESTNET_USDT") {
+            Some(value) => value,
+            None => "otc-usdt.testnet",
+        };
+    }
+    token("near", symbol)
+        .strip_prefix("nep141:")
+        .expect("near asset")
 }
 fn now() -> u64 {
     env::block_timestamp() / 1_000_000_000

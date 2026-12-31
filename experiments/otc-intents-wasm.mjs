@@ -93,7 +93,7 @@ const wallet = "0:"+"3".repeat(64)
 const cmd = (op, extra={}) => call("command",{id,op,...extra})
 const phase = () => call("order",{id}).phase
 const paid = (success=true) => call("transferred",{id},vault,success?undefined:false)
-const modules = Object.fromEntries(["direct","swap"].map(mode=>[mode,new WebAssembly.Module(readFileSync("contracts/otc-intents/target/otc-"+mode+".wasm"))]))
+const modules = Object.fromEntries(["direct","swap"].map(mode=>[mode,new WebAssembly.Module(readFileSync("otc/contracts/near/target/otc-"+mode+".wasm"))]))
 function start(mode) {
   vault = mode === "direct" ? direct : swap
   wasm = modules[mode]

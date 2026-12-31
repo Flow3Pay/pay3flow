@@ -28,7 +28,7 @@ assert.equal(hash(wnear).toString('hex'), 'b72c26d390b23f4517d091a8aab06b0369d46
 assert.equal(hash(ft).toString('hex'), 'b10ed11ac6d60698c6809ef7e96b578f2e5768354fe4b15d044843c2b6ab8a04')
 assert.equal(hash(defuse).toString('hex'), 'f67f9559b3b512c52dfa11723a28b9119bcf773ac01780370d6409e5f1fb20e5')
 const direct = 'example.near', swap = 'swap.near', token = 'usdt.tether-token.near'
-const wasm = mode => readFileSync('contracts/otc-intents/target/otc-' + mode + '.wasm')
+const wasm = mode => readFileSync('otc/contracts/near/target/otc-' + mode + '.wasm')
 const home = mkdtempSync(join(tmpdir(), 'otc-near-'))
 const read = file => JSON.parse(readFileSync(join(home, file)))
 const local = '127.0.0.1'

@@ -78,7 +78,7 @@ searcher/redis-data/
 otc/otc.local.json
 
 # === Move / Aptos build artifacts ===
-contracts/**/build/
+otc/contracts/**/build/
 
 lefine.pro.ssh.privetkey
 

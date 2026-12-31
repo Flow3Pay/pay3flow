@@ -12,6 +12,7 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 swap = []
+testnet = []
 
 [dependencies]
 near-sdk = "5.24"

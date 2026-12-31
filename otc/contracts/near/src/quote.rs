@@ -76,7 +76,7 @@ impl Proposal {
                     && f["recipientType"] == "INTENTS"
                     && f["refundType"] == "INTENTS"
                     && f["refundFee"] == "0"
-                    && f["destinationAsset"] == "nep141:wrap.near"
+                    && f["destinationAsset"] == WRAP_ASSET
             );
         } else {
             require!(

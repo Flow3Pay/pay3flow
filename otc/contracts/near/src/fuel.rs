@@ -224,16 +224,13 @@ impl Vault {
             Step::Awaiting => {
                 let (asset, amount) = if recover {
                     job.step = Step::Recovering;
-                    (
-                        token("near", &job.symbol).strip_prefix("nep141:").unwrap(),
-                        route.input,
-                    )
+                    (near_token(&job.symbol), route.input)
                 } else {
                     job.step = Step::Withdrawing;
-                    ("wrap.near", job.amount)
+                    (WRAP_ACCOUNT, job.amount)
                 };
                 call(
-                    "intents.near".parse().unwrap(),
+                    INTENTS_ACCOUNT.parse().unwrap(),
                     "ft_withdraw",
                     json!({"token":asset,"receiver_id":env::current_account_id(),"amount":amount}),
                     1,
@@ -243,7 +240,7 @@ impl Vault {
             Step::Unwrap => {
                 job.step = Step::Unwrapping;
                 call(
-                    "wrap.near".parse().unwrap(),
+                    WRAP_ACCOUNT.parse().unwrap(),
                     "near_withdraw",
                     json!({"amount":job.amount}),
                     1,

@@ -15,15 +15,48 @@ The build produces two Wasm files.
 ```sh
 pnpm --dir pay3flow-svelte-frontend install --frozen-lockfile
 rustup target add wasm32-unknown-unknown
-scripts/build-otc-intents.sh
-sha256sum contracts/otc-intents/target/otc-{direct,swap}.wasm
-cargo test --locked --manifest-path contracts/otc-intents/Cargo.toml
-cargo test --locked --manifest-path contracts/otc-intents/Cargo.toml --features swap
+scripts/build-otc-intents.sh mainnet
+sha256sum otc/contracts/near/target/otc-{direct,swap}.wasm
+cargo test --locked --manifest-path otc/contracts/near/Cargo.toml
+cargo test --locked --manifest-path otc/contracts/near/Cargo.toml --features swap
 node experiments/otc-intents-wasm.mjs
 ```
 
 The Node test executes both Wasm modules in a simulated host with recorded
 1Click quotes, simulated NEAR receipts and real Ed25519 verification.
+
+### NEAR testnet harness
+
+The testnet harness deploys the real direct and swap contracts together with
+test-only NEP-141 and mock Intents contracts on NEAR testnet and settles
+trades with on-chain transactions. Build the test-contracts fixtures once,
+then run the harness with Node and a local Chrome or Chromium executable.
+The harness creates one throwaway deployer account through
+`helper.testnet.near.org`, tops it up through <https://near-faucet.io/> using
+Playwright, and creates every contract and wallet account as a subaccount of
+the deployer. It builds the `testnet` wasm variants itself with
+`OTC_TESTNET_USDT` and `OTC_TESTNET_INTENTS` set to the derived token and
+Intents accounts; Intents asset IDs stay at mainnet values so signed 1Click
+quote verification still works. Set `OTC_TESTNET_SKIP_BUILD=1` to reuse the
+existing testnet wasm artifacts. If the public helper is rate-limited, keep
+the existing `.state/testnet.json` (it holds the deployer key) and continue
+from there; delete that file to deploy a fresh set of accounts. Override the
+RPC with `NEAR_TESTNET_RPC_URL` if the default endpoint is unavailable.
+
+The harness verifies access control and sealed account keys, settles a
+direct NEAR USDT trade with fee/cost splits and reserve, and refunds an
+unmatched buy order. For the signed 1Click route it checks that a tampered
+quote is rejected; it settles the recorded fixture only while it is fresh
+and bound to the current escrow account. Because the checked-in fixture is
+bound to `example.near` (and its request deadline passes), on testnet the
+harness verifies rejection instead of settlement; the local sandbox below
+covers the signed-route payout happy path.
+
+```sh
+cargo build --locked --release --target wasm32-unknown-unknown \
+  --manifest-path otc/contracts/near/test-contracts/Cargo.toml
+(cd otc/contracts/near/test && npm install --no-package-lock && node testnet.mjs)
+```
 
 For a local chain test, install the frontend dependencies and put
 [`near-sandbox`](https://github.com/near/near-sandbox-rs) 2.15.3 on PATH
@@ -105,7 +138,7 @@ for mode in swap direct; do
       '{swap:$swap,fee_recipient:$fee,costs_recipient:$costs,execution:$execution,fee_bps:$bps,
         fuel:{minimum:$lo,target:$hi,max_price:$price}}')
   fi
-  near contract deploy "$vault" use-file "contracts/otc-intents/target/otc-$mode.wasm" \
+  near contract deploy "$vault" use-file "otc/contracts/near/target/otc-$mode.wasm" \
     with-init-call new json-args "$init" prepaid-gas '50 Tgas' attached-deposit '0 NEAR' \
     network-config mainnet sign-with-keychain send
   near contract call-function as-read-only "$vault" config json-args '{}' network-config mainnet now
@@ -194,7 +227,7 @@ require a new deployment. Drain open orders first.
    EVER units, routing budget, payer, payee and browser public key or null.
    Amounts are decimal strings. The locked total includes service and
    execution fees.
-   The [direct contract](../contracts/otc-intents/src/escrow.rs) accepts a
+   The [direct contract](../otc/contracts/near/src/escrow.rs) accepts a
    single exact `ft_on_transfer` from the pinned token with sender
    `intents.near`. Before publishing, OTC also checks the origin transfer,
    1Click status and final on-chain credit. A provider status alone cannot
@@ -205,7 +238,7 @@ require a new deployment. Drain open orders first.
    checks the registrations, quantities, explicit targets, destinations and
    uniqueness of the seller deposit. Either order may have been created first.
    A NEAR seller receives the native token. For Ethereum or Solana the
-   [swap contract](../contracts/otc-intents/src/quote.rs) checks the 1Click
+   [swap contract](../otc/contracts/near/src/quote.rs) checks the 1Click
    manager signature, assets, exact output, recipient, refund account,
    deadline and maximum input. It reserves the signed deposit address once.
    Only the escrow can request a reservation. Anyone relaying a different
@@ -236,7 +269,7 @@ the target at least 0.1 NEAR higher and at most 1,001 NEAR. The maximum
 price is a positive integer up to 1,000,000,000. Treat the example
 settings as a sizing exercise. They are immutable after deployment.
 
-- The [escrow](../contracts/otc-intents/src/fuel.rs) keeps independent USDT
+- The [escrow](../otc/contracts/near/src/fuel.rs) keeps independent USDT
   and USDC reserves. Each is capped at the maximum price of two refills
   from minimum to target. With the example settings this is 6 tokens per
   asset. Only earned service fees enter these reserves. Open and cancelled

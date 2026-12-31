@@ -296,14 +296,14 @@ impl Vault {
     /// Only a real withdrawal by Intents to this token receiver can create an
     /// order credit. No balance snapshots or off-chain transaction IDs confer it.
     pub fn ft_on_transfer(&mut self, sender_id: AccountId, amount: U128, msg: String) -> U128 {
-        require!(sender_id.as_str() == "intents.near");
+        require!(sender_id.as_str() == INTENTS_ACCOUNT);
         // The quote commits to the buyer's terms. No transaction or
         // contract storage is needed for an unpaid payment instruction.
         require!(msg.len() <= 96 && amount.0 > 0);
         let mut parts = msg.split(':');
         require!(parts.next() == Some("v5"));
         let symbol = parts.next().unwrap();
-        require!(token("near", symbol) == format!("nep141:{}", env::predecessor_account_id()));
+        require!(near_token(symbol) == env::predecessor_account_id().as_str());
         require!(parts.next().unwrap() == amount.0.to_string());
         require!(
             near_sdk::bs58::decode(parts.next().unwrap())
@@ -559,11 +559,7 @@ impl Vault {
 }
 
 fn transfer(symbol: &str, receiver: AccountId, amount: u128) -> Promise {
-    let token = token("near", symbol)
-        .strip_prefix("nep141:")
-        .unwrap()
-        .parse()
-        .unwrap();
+    let token = near_token(symbol).parse().unwrap();
     call(
         token,
         "storage_deposit",

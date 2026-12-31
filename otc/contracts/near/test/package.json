@@ -1,0 +1,15 @@
+{
+  "name": "otc-intents-testnet",
+  "private": true,
+  "type": "module",
+  "description": "NEAR testnet deployment and settlement harness for the OTC Intents contracts",
+  "scripts": {
+    "testnet": "node testnet.mjs"
+  },
+  "devDependencies": {
+    "@near-js/crypto": "2.5.1",
+    "@near-js/transactions": "2.5.1",
+    "@near-js/utils": "2.5.1",
+    "playwright-core": "1.63.0"
+  }
+}
