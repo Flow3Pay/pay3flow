@@ -16,7 +16,7 @@ let fee_bps = 300
 let max_price = "500000"
 const asBytes = n => Buffer.from(n.toString(16).padStart(32,'0'),'hex').reverse()
 
-function call(method, args, caller = vault, result = undefined) {
+function call(method, args, caller = vault, result = undefined, deposit = 0n) {
   const store = new Map(storage)
   const reg = new Map()
   const calls = []
@@ -42,7 +42,7 @@ function call(method, args, caller = vault, result = undefined) {
     promise_batch_action_transfer: (idx,p) => calls.push({to:receivers[idx], amount:read(16,p)}),
     block_timestamp: () => blockTime * 1_000_000_000n,
     input: r => reg.set(r, Buffer.from(JSON.stringify(args))),
-    attached_deposit: p => write(p, Buffer.alloc(16)),
+    attached_deposit: p => write(p, asBytes(deposit)),
     current_account_id: r => reg.set(r, Buffer.from(vault)),
     predecessor_account_id: r => reg.set(r, Buffer.from(caller)),
     register_len: r => BigInt(reg.get(r)?.length ?? -1),
@@ -93,10 +93,14 @@ const wallet = "0:"+"3".repeat(64)
 const cmd = (op, extra={}) => call("command",{id,op,...extra})
 const phase = () => call("order",{id}).phase
 const paid = (success=true) => call("transferred",{id},vault,success?undefined:false)
-const modules = Object.fromEntries(["direct","swap"].map(mode=>[mode,new WebAssembly.Module(readFileSync("otc/contracts/near/target/otc-"+mode+".wasm"))]))
-function start(mode) {
+const load = mode => new WebAssembly.Module(readFileSync("otc/contracts/near/target/otc-"+mode+".wasm"))
+const modules = { direct: load("direct"), swap: load("swap") }
+for (const method of ["sell_near", "registration", "near_paid"]) {
+  assert.ok(!WebAssembly.Module.exports(modules.direct).some(e => e.name === method))
+}
+function start(mode, contract = modules[mode]) {
   vault = mode === "direct" ? direct : swap
-  wasm = modules[mode]
+  wasm = contract
   storage = new Map()
   blockTime = 1798654000n
   call("new",mode === "direct" ? {swap,fee_recipient,costs_recipient:"costs.near",execution:"1000",fee_bps,fuel:{minimum:String(ONE),target:String(ONE+ONE/10n),max_price}} : {escrow:direct})
@@ -139,6 +143,52 @@ function transfer(recipient,amount,fail=false) {
   assert.throws(()=>call("transferred",{id},"server.near"))
   paid(!fail)
 }
+if (process.argv.includes("--testnet")) {
+  start("direct", load("direct-testnet"))
+  const seller = "seller.testnet", payer = "buyer.testnet", network = "near"
+  const target = "2".repeat(36), budget = "5500000", gross = "5655500"
+  const amount = ONE / 20n, ever = String(amount), symbol = "USDT"
+  const sell = deposit => call("sell_near", {order:target, net}, seller, undefined, deposit)
+  assert.throws(() => sell(0n))
+  sell(amount)
+  assert.throws(() => sell(amount))
+  assert.equal(call("registration", {id:target}).ever, ever)
+  id = "payment.testnet"
+  const registration = {order:"1".repeat(36), id, target, network, buy:true, symbol, net,
+    ever, payer, payee:payer, gross, budget}
+  assert.throws(() => cmd("register", {registration}))
+  const sender_id = process.env.OTC_TESTNET_INTENTS || "otc-intents.testnet"
+  const usdt = process.env.OTC_TESTNET_USDT || "otc-usdt.testnet"
+  call("ft_on_transfer", {sender_id, amount:gross, msg:message(registration,gross)}, usdt)
+  assert.throws(() => cmd("register", {registration:{...registration,target:null}}))
+  cmd("register", {registration})
+  const mirror = {wallet:target, deposit:"sale", payer:seller, payee:seller, network, net, ever, output:budget}
+  const terms = {net, ever, network, symbol, payer, budget, ever_payee:payer, deposit:"buy", mirror}
+  for (const change of [{ever:"1"}, {payee:payer}, {payer:"other.testnet"}]) {
+    assert.throws(() => cmd("lock", {terms:{...terms,mirror:{...mirror,...change}}}))
+  }
+  cmd("lock", {terms})
+  for (const success of [false, true]) {
+    assert.equal(phase(), "Matched")
+    const [payment, callback] = cmd("release")
+    assert.deepEqual(payment, {to:payer, amount:asBytes(amount)})
+    assert.equal(callback.method, "near_paid")
+    assert.throws(() => cmd("release"))
+    assert.throws(() => cmd("progress"))
+    assert.throws(() => call("near_paid", {id}, seller))
+    call("near_paid", {id}, vault, success ? undefined : false)
+  }
+  assert.equal(phase(), "PayoutDue")
+  assert.throws(() => cmd("release"))
+  assert.throws(() => call("near_paid", {id}))
+  const [, payout] = cmd("progress")
+  assert.equal(payout.to, usdt)
+  assert.deepEqual(payout.args, {receiver_id:seller, amount:net})
+  paid()
+  assert.equal(phase(), "FeeDue")
+  console.log("Testnet NEAR order, targeted mirror, native retry and payout isolation passed")
+}
+
 prepare("near","seller.near")
 assert.equal(phase(),"Matched")
 assert.throws(()=>cmd("progress"))
